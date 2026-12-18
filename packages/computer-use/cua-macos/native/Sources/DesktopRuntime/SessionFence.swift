@@ -34,6 +34,17 @@ final class SessionFence {
       else { throw Refusal.stale }
     }
   }
+  var expired: Bool { lock.withLock { !live || ping + .seconds(15) <= .now } }
+
+  // AX queries can block after dispatch reserves the slot. Check again after
+  // those queries and keep the control lane free throughout the OS operation.
+  func checkDispatch(_ id: String, epoch: Int, action: String, activity: Int) throws {
+    try lock.withLock {
+      guard live, ping + .seconds(15) > .now, let s = leases[id], !s.closed,
+        s.epoch == epoch, s.action == action, generation == activity
+      else { throw Refusal.stale }
+    }
+  }
   func stop(_ id: String, epoch: Int?) throws -> Object {
     try lock.withLock {
       guard var s = leases[id], epoch == nil || (epoch ?? 0) >= s.epoch else { throw Refusal.stale }

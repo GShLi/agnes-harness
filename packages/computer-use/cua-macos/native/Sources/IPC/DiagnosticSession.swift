@@ -90,6 +90,11 @@
       try reply(ready, ["proof": session.ready])
 
       let fence = SessionFence()
+      let watchdog = DispatchSource.makeTimerSource(queue: .global(qos: .userInteractive))
+      watchdog.schedule(deadline: .now() + .seconds(1), repeating: .seconds(1))
+      watchdog.setEventHandler { if fence.expired { exit(0) } }
+      watchdog.resume()
+      defer { watchdog.cancel() }
       let arbiter: InputArbiter? =
         try target == nil ? nil : DispatchQueue.main.sync { try InputArbiter(fence) }
       defer { withExtendedLifetime(arbiter) {} }

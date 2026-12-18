@@ -21,11 +21,12 @@ extension AXUIElement {
     return AXUIElementIsAttributeSettable(self, kAXValueAttribute as CFString, &writable)
       == .success && writable.boolValue
   }
-  func write(_ attr: String, _ value: CFTypeRef) throws {
+  func write(_ attr: String, _ value: CFTypeRef, beforeSend: () throws -> Void) throws {
     var writable = DarwinBoolean(false)
     guard AXUIElementIsAttributeSettable(self, attr as CFString, &writable) == .success,
       writable.boolValue
     else { throw Refusal.forbidden }
+    try beforeSend()
     guard AXUIElementSetAttributeValue(self, attr as CFString, value) == .success else {
       throw Refusal.unconfirmed
     }
@@ -104,9 +105,9 @@ struct WindowRef {
       !children.contains(where: { $0.read(kAXRoleAttribute) as? String == kAXSheetRole })
     else { throw Refusal.stale }
   }
-  func restore() throws {
+  func restore(beforeSend: () throws -> Void) throws {
     try validate(minimized: true)
-    try ax.write(kAXMinimizedAttribute, kCFBooleanFalse)
+    try ax.write(kAXMinimizedAttribute, kCFBooleanFalse, beforeSend: beforeSend)
     do { try validate() } catch { throw Refusal.unconfirmed }
   }
   func snapshot(depth: Int, limit: Int) throws -> [Control] {
@@ -150,9 +151,10 @@ struct Control {
     else { throw Refusal.stale }
   }
 
-  func invoke() throws {
+  func invoke(beforeSend: () throws -> Void) throws {
     try validate()
     guard node.actions().contains(kAXPressAction) else { throw Refusal.forbidden }
+    try beforeSend()
     guard AXUIElementPerformAction(node, kAXPressAction as CFString) == .success else {
       throw Refusal.unconfirmed
     }
@@ -169,22 +171,23 @@ struct Control {
     return text
   }
 
-  func replace(expected: String, newValue: String) throws {
+  func replace(expected: String, newValue: String, beforeSend: () throws -> Void) throws {
     guard try editableValue().utf16.elementsEqual(expected.utf16), newValue.utf16.count <= 65536
     else { throw Refusal.stale }
-    try node.write(kAXValueAttribute, newValue as CFString)
+    try node.write(kAXValueAttribute, newValue as CFString, beforeSend: beforeSend)
     guard let result = try? editableValue(), result.utf16.elementsEqual(newValue.utf16) else {
       throw Refusal.unconfirmed
     }
   }
 
-  func select(expected: String, text: String, mode: Selection) throws {
+  func select(expected: String, text: String, mode: Selection, beforeSend: () throws -> Void) throws
+  {
     let range = try selectionRange(text, in: expected, selection: mode)
     var location = CFRange(location: range.location, length: range.length)
     guard try editableValue().utf16.elementsEqual(expected.utf16),
       let payload = AXValueCreate(.cfRange, &location)
     else { throw Refusal.stale }
-    try node.write(kAXSelectedTextRangeAttribute, payload)
+    try node.write(kAXSelectedTextRangeAttribute, payload, beforeSend: beforeSend)
     guard let result = try? editableValue(), result.utf16.elementsEqual(expected.utf16),
       let selected = node.read(kAXSelectedTextRangeAttribute),
       CFGetTypeID(selected) == AXValueGetTypeID(),
@@ -195,7 +198,7 @@ struct Control {
 }
 
 extension Control {
-  func insert(expected: String, text: String) throws {
+  func insert(expected: String, text: String, beforeSend: () throws -> Void) throws {
     guard text.rangeOfCharacter(from: .controlCharacters) == nil,
       try editableValue().utf16.elementsEqual(expected.utf16),
       AXUIElementCreateApplication(window.owner.pid).same(kAXFocusedUIElementAttribute, node),
@@ -207,7 +210,7 @@ extension Control {
       let indices = Range(NSRange(location: range.location, length: 0), in: expected)
     else { throw Refusal.stale }
     let result = expected.replacingCharacters(in: indices, with: text)
-    try node.write(kAXSelectedTextAttribute, text as CFString)
+    try node.write(kAXSelectedTextAttribute, text as CFString, beforeSend: beforeSend)
     guard try editableValue().utf16.elementsEqual(result.utf16) else { throw Refusal.unconfirmed }
   }
 }

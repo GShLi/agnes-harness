@@ -7,7 +7,12 @@ final class FenceTests: XCTestCase {
     let f = SessionFence()
     try f.open("lease", 0)
     try f.dispatch("lease", epoch: 0, action: "write", activity: f.activity) {
+      try f.checkDispatch("lease", epoch: 0, action: "write", activity: 0)
+      f.userInput()
+      XCTAssertThrowsError(try f.checkDispatch("lease", epoch: 0, action: "write", activity: 0))
       let stopped = try f.stop("lease", epoch: 1)
+      XCTAssertThrowsError(
+        try f.checkDispatch("lease", epoch: 0, action: "write", activity: f.activity))
       XCTAssertEqual(stopped["inFlight"] as? [String], ["write"])
       XCTAssertEqual(stopped["cleanup"] as? String, "unknown")
     }

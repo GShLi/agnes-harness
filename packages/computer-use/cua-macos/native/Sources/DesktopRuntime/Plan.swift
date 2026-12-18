@@ -106,10 +106,16 @@ extension Desktop {
     #endif
     let el = try plan.observation.element(plan.request)
     try demand(desktopAvailable() && CGPreflightListenEventAccess() && plan.deadline > .now)
+    let beforeSend = { [access] in
+      try demand(
+        desktopAvailable() && AXIsProcessTrusted() && CGPreflightListenEventAccess()
+          && plan.deadline > .now)
+      try access.checkDispatch(lease, epoch: plan.epoch, action: actionID, activity: plan.activity)
+    }
     let send: () -> Bool = {
       do {
         if plan.mechanism == "AXPress" {
-          try el.control.invoke()
+          try el.control.invoke(beforeSend: beforeSend)
           guard let newValue = ElementState(el.control).value else { return false }
           return newValue != el.value
         }
@@ -122,13 +128,14 @@ extension Desktop {
           case "cursor_after": mode = .after
           default: return false
           }
-          try el.control.select(expected: expected, text: expected, mode: mode)
+          try el.control.select(
+            expected: expected, text: expected, mode: mode, beforeSend: beforeSend)
         } else {
           guard let content, !content.isEmpty, content.utf8.count <= 4096 else { return false }
           if plan.action == "type" {
-            try el.control.insert(expected: expected, text: content)
+            try el.control.insert(expected: expected, text: content, beforeSend: beforeSend)
           } else {
-            try el.control.replace(expected: expected, newValue: content)
+            try el.control.replace(expected: expected, newValue: content, beforeSend: beforeSend)
           }
         }
         return true
