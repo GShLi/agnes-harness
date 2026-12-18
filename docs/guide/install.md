@@ -109,7 +109,7 @@ The Docker sysroot builds addons and PTY helpers independently of the host libc.
 
 Linux L1 command isolation uses bubblewrap with a verified filesystem, process and network boundary. A version check or an available Landlock ABI does not prove that boundary: Landlock is currently diagnostic only, not an AGH command backend. Restricted user namespaces (including container seccomp or distribution security policies) may prevent bubblewrap from working. The default refuses commands when L1 is unavailable. Choosing **full-access** explicitly runs commands without OS confinement. Do not bypass locks or change system security policy merely to suppress a diagnostic.
 
-Credentials use private owned directories (`0700`) and files (`0600`); a desktop secret-service is not required. Computer Use is currently unsupported on Linux because the pinned driver has no admitted Linux platform evidence; a graphical session alone cannot enable it. PTY and the Web workbench do not require a desktop.
+Credentials use private owned directories (`0700`) and files (`0600`); a desktop secret-service is not required. Native Computer Use is unavailable on Linux. PTY and the Web workbench do not require a desktop.
 
 For the local Web gate, provision the pinned browser and libraries once, then run the offline fixture suite:
 

@@ -170,11 +170,11 @@ async function execute(argv: string[], io: MainIO, boot: Partial<LocalBootDeps>)
     io.stdout.write(versionLine(io.agnesVersion))
     return ExitCode.OK
   }
-  if (
-    localMacBuild &&
-    (p.command === 'computer-use' || (p.command === 'doctor' && p.positional[0] === 'computer-use'))
-  )
-    return (await import('./commands/native-computer-use.js')).runNativeCommand(p, io)
+  if (p.command === 'computer-use' || (p.command === 'doctor' && p.positional[0] === 'computer-use')) {
+    if (localMacBuild) return (await import('./commands/native-computer-use.js')).runNativeCommand(p, io)
+    io.stderr.write('Native Computer Use is unavailable in this build.\n')
+    return ExitCode.USAGE
+  }
   if (p.help) {
     const help =
       p.command === 'api'
@@ -346,7 +346,6 @@ async function execute(argv: string[], io: MainIO, boot: Partial<LocalBootDeps>)
     }
     if (p.command === 'config') return await (await branches()).runConfigBranch(p, branchContext)
     if (p.command === 'doctor') return await (await branches()).runDoctorBranch(p, branchContext)
-    if (p.command === 'computer-use') return await (await branches()).runComputerUseBranch(p, branchContext)
     if (p.command === 'conformance') {
       const { conformanceGateway } = await import('./commands/conformance.js')
       const result = await conformanceGateway(p, deps)

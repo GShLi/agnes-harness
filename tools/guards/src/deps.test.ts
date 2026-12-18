@@ -150,7 +150,6 @@ const LAYER: Record<string, number> = {
   '@agnes/distribution': 5.5, // Release composition is above implementations and below Host owners.
   '@agnes/host-common': 6.01,
   '@agnes/host-infrastructure': 6.02,
-  '@agnes/host-computer-use': 6.03,
   '@agnes/host-artifacts': 6.04,
   '@agnes/host-extensions': 6.05,
   '@agnes/host-providers': 6.06,

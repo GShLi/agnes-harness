@@ -30,7 +30,6 @@ import { assembleCompaction } from '@agnes/host-providers/assemble/compaction'
 import { correlatedLogger } from '@agnes/observability'
 import { RELEASE_DEFAULTS } from '@agnes/package-manager'
 import { createNetFetch } from '../adapters/index.js'
-import type { ComputerUseHost } from '../computer-use/index.js'
 import { capabilityEnabled } from '../profile/session-capabilities.js'
 import { createSessionHookPort, readTelemetryConsent } from '../sessions/session-hooks.js'
 import { scopeWithGeneration } from './child-agents.js'
@@ -276,7 +275,6 @@ export async function createKernel(
     operations: import('@agnes/core').Operation[]
     runtimeTarget: RuntimeTargetHost
     skillState: SkillState
-    computerUse: ComputerUseHost
     approvalGrants: ApprovalGrantsPort
     seamSet: SeamSet
     discoveredResources: WeakMap<SessionImpl, readonly ResourceEntry[]>
@@ -286,7 +284,7 @@ export async function createKernel(
 ) {
   const { deps, rollback, clock, activationBarrier } = ctx
   const { publicationDispatch, quietState } = ctx.gates
-  const { proc, presets, providerStage, operations, runtimeTarget, skillState, computerUse } = input
+  const { proc, presets, providerStage, operations, runtimeTarget, skillState } = input
   const { discoveredResources, extensionLeases } = input
   const { adapters } = proc
   const { models, view } = providerStage
@@ -398,7 +396,7 @@ export async function createKernel(
         },
         signal,
       ) ?? {},
-    ...dispatchOptions(computerUse, !!deps.nativeAction),
+    ...dispatchOptions(!!deps.nativeAction),
     ...(ctx.profile.reconcile.point === 'immediate' ? {} : { quiet: quietState }),
     ...(deps.log ? { logger: correlatedLogger(deps.log) } : {}),
     onRunFailure: ({ session, ...failure }) =>
@@ -449,11 +447,7 @@ export async function createKernel(
   }
 }
 
-function dispatchOptions(
-  legacy: ComputerUseHost,
-  native: boolean,
-): Pick<import('@agnes/core').KernelOptions, 'hostToolDispatch'> {
-  if (legacy.hostToolDispatch) return { hostToolDispatch: legacy.hostToolDispatch }
+function dispatchOptions(native: boolean): Pick<import('@agnes/core').KernelOptions, 'hostToolDispatch'> {
   if (!native) return {}
   return {
     hostToolDispatch: {

@@ -55,7 +55,6 @@ it('keeps official extensions and privileged CU tools in the built distribution'
     expect(extensions.status, JSON.stringify(report)).toBe('ok')
     const rows = extensions.detail.map((line: string) => JSON.parse(line))
     for (const id of [
-      'agnes/computer-use',
       'agnes/hooks-runner',
       'agnes/mcp-search',
       'agnes/privacy',
@@ -86,9 +85,7 @@ it('keeps official extensions and privileged CU tools in the built distribution'
       }),
     )
     expect(tools.tools).toContainEqual(expect.objectContaining({ name: 'tool_search' }))
-    // guards-allow-platform: CU tool exposure is supported on macOS; other hosts retain the remaining grant checks.
-    if (process.platform === 'darwin')
-      expect(tools.tools).toContainEqual(expect.objectContaining({ name: 'computer_use' }))
+    expect(tools.tools).not.toContainEqual(expect.objectContaining({ name: 'computer_use' }))
     const result = await runText(['-p', 'call tool_search {"query":"skill remembering"}'])
     expect(result).toContain('Skill remembering')
     expect(result).toContain('Call skill_read with this exact name')

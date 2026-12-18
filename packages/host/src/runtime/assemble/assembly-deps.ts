@@ -2,7 +2,6 @@ import type { KernelOptions, Provider, SandboxSeam } from '@agnes/core'
 import type { Logger } from '@agnes/extension-api'
 import type { TrajectoryAssemblyOptions } from '@agnes/host-artifacts/trajectory-contract'
 import type { ResolvedPackage, ResolvedProfile } from '@agnes/host-common/profile/types'
-import type { HostLockedPackageMutationOptions } from '@agnes/host-computer-use/computer-use/locked-package-mutation-runtime'
 import type { PackageLoader } from '@agnes/host-extensions/assemble/packages'
 import type { ExtensionActivationBarrier } from '@agnes/host-extensions/ext-host/activation-barrier'
 import type { ExtensionIsolationServices } from '@agnes/host-extensions/ext-host/extension-isolation-selector'
@@ -172,6 +171,4 @@ export type AssembleDeps = HostPaths &
      * preserves the legacy text-only path, and cannot mint auxiliary-vision admission.
      */
     requestMedia?: KernelOptions['requestMedia']
-    /** Trusted production mutation ports. Omission leaves locked-package mutation fail closed. */
-    lockedPackageMutations?: HostLockedPackageMutationOptions
   }

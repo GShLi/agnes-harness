@@ -66,21 +66,17 @@ describe('apisFamilies visibility', () => {
     expect(methods.includes('_agnes/v1/extension.ack')).toBe(listed)
   })
 
-  it.each([
-    ['local owner', { authKind: 'local', credentialKind: 'local' }, true],
-    ['remote jwt', { authKind: 'jwt', credentialKind: 'jwt' }, false],
-    ['remote channel', { authKind: 'source-auth', credentialKind: 'channel' }, false],
-    ['mismatched local label', { authKind: 'local', credentialKind: 'sso' }, false],
-  ] as const)('computer-use control methods are listed for %s: %s', (_n, over, listed) => {
-    const methods = methodsOf(apisFamilies(ctx(over)))
-    expect(methods.includes('_agnes/v1/computerUse.permissions.status')).toBe(listed)
-    expect(methods.includes('_agnes/v1/computerUse.permissions.grant')).toBe(listed)
-    expect(methods.includes('_agnes/v1/computerUse.doctor')).toBe(listed)
-    expect(methods.includes('_agnes/v1/computerUse.operation.start')).toBe(listed)
-    expect(methods.includes('_agnes/v1/computerUse.operation.status')).toBe(listed)
-    expect(methods.includes('_agnes/v1/computerUse.operation.cancel')).toBe(listed)
-    expect(methods).toContain('_agnes/v1/computerUse.status')
-  })
+  it.each(['local', 'jwt', 'channel'] as const)(
+    'never advertises retired driver controls to %s',
+    (credentialKind) => {
+      const methods = methodsOf(
+        apisFamilies(
+          ctx({ credentialKind, authKind: credentialKind === 'channel' ? 'source-auth' : credentialKind }),
+        ),
+      )
+      expect(methods.filter((method) => method.startsWith('_agnes/v1/computerUse.'))).toEqual([])
+    },
+  )
 
   it.each([
     ['local owner', { authKind: 'local', credentialKind: 'local' }, true],

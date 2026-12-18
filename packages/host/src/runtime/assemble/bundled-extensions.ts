@@ -152,17 +152,12 @@ export function createBundledExtensions(
     const manifest = authorManifestOf(extensionId)
     // An unreadable manifest declares nothing to reserve: that extension fails to load on its own.
     if (manifest === 'unreadable') continue
-    // Keep the name reserved through migration, including while the optional row is dormant.
-    // Row activation independently checks the release grant and the published instance.
-    const owner =
-      extensionId === RELEASE_DEFAULTS.computerUseExtension &&
-      !ctx.profile.computerUse.enabled &&
-      ctx.deps.nativeAction
-        ? RELEASE_DEFAULTS.nativeActionRow
-        : `ext:${extensionId}`
+    const owner = `ext:${extensionId}`
     for (const name of manifest?.capabilities.tools?.names ?? [])
       reservedTools.set(reservedToolName(name), owner)
   }
+  // Reserve the native tool even when its optional package is absent or disabled.
+  reservedTools.set(reservedToolName(RELEASE_DEFAULTS.nativeActionTool), RELEASE_DEFAULTS.nativeActionRow)
   rowExtensions.activate({
     ports: extPorts,
     platform: extensionPlatform,

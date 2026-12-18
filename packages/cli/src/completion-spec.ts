@@ -13,9 +13,9 @@ export const SUBCOMMANDS: Readonly<Record<string, readonly string[]>> = {
   app: ['clear', 'show', 'preview', 'adopt'],
   approvals: ['grants', 'revoke', 'suggest'],
   completion: [...SHELLS],
-  'computer-use': localMacBuild
-    ? ['native', 'install', 'status', 'demo', 'permissions', 'start', 'uninstall']
-    : ['status', 'install', 'restart', 'rescue', 'operation', 'cancel', 'permissions'],
+  ...(localMacBuild
+    ? { 'computer-use': ['native', 'install', 'status', 'demo', 'permissions', 'start', 'uninstall'] }
+    : {}),
   credentials: ['list', 'rename', 'delete'],
   daemon: ['start', 'stop', 'status'],
   doctor: [
@@ -29,7 +29,7 @@ export const SUBCOMMANDS: Readonly<Record<string, readonly string[]>> = {
     'daemon',
     'binary',
     'code-runtime',
-    'computer-use',
+    ...(localMacBuild ? ['computer-use'] : []),
     'subagents',
   ],
   home: ['info'],
@@ -117,15 +117,7 @@ export const SESSION_KEY_VERBS = [
 /** Flags whose value is an existing session key, completed from the daemon. */
 export const SESSION_FLAGS = ['--resume', '--session'] as const
 /** Flags the parser reads before its flag tables, so the tables do not list them. */
-const SPECIAL_VALUE_FLAGS = [
-  '--agent',
-  '--loop',
-  '--model',
-  '--include',
-  '--skip',
-  '--tools',
-  '--disallowed-tools',
-]
+const SPECIAL_VALUE_FLAGS = ['--agent', '--loop', '--model', '--tools', '--disallowed-tools']
 
 export type CompletionSpec = {
   commands: string[]

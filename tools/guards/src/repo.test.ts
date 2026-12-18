@@ -52,7 +52,6 @@ describe('repo', () => {
       '@agnes/host',
       '@agnes/host-artifacts',
       '@agnes/host-common',
-      '@agnes/host-computer-use',
       '@agnes/host-extensions',
       '@agnes/host-infrastructure',
       '@agnes/host-providers',

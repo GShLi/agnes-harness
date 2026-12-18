@@ -119,7 +119,6 @@
     "@agnes/model-adapters",
     "@agnes/host-common",
     "@agnes/host-infrastructure",
-    "@agnes/host-computer-use",
     "@agnes/host-artifacts",
     "@agnes/host-extensions",
     "@agnes/host-providers",
@@ -240,15 +239,6 @@
     "@agnes/core-ledger",
     "@agnes/package-manager"
   ],
-  "@agnes/host-computer-use": [
-    "@agnes/core",
-    "@agnes/extension-api",
-    "@agnes/host-common",
-    "@agnes/host-infrastructure",
-    "@agnes/protocol",
-    "@agnes/protocol-validation",
-    "@agnes/system-node"
-  ],
   "@agnes/host-artifacts": [
     "@agnes/core",
     "@agnes/extension-api",
@@ -263,7 +253,6 @@
     "@agnes/extension-api",
     "@agnes/host-artifacts",
     "@agnes/host-common",
-    "@agnes/host-computer-use",
     "@agnes/host-infrastructure",
     "@agnes/git-worktree-contract",
     "@agnes/intelligent-ui-contract",

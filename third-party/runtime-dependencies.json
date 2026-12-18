@@ -139,7 +139,6 @@
         "packages/core",
         "packages/extension-api",
         "packages/host",
-        "packages/host-computer-use",
         "packages/host-extensions",
         "packages/host-providers",
         "packages/loop-jev",
@@ -238,7 +237,7 @@
       "source": "https://github.com/nodejs/undici",
       "purpose": "Provides the explicit HTTP dispatcher used by bounded public retrieval.",
       "rationale": "Allows connection policy and redirect handling to stay under Host control instead of relying on ambient global fetch state. Undici 7 dispatchers are compatible with Node 24 built-in fetch; public-fetch retains its independent Undici 8 policy transport.",
-      "consumers": ["packages/host-computer-use", "packages/host-infrastructure", "packages/system-node"]
+      "consumers": ["packages/host-infrastructure", "packages/system-node"]
     },
     {
       "name": "ws",
@@ -277,7 +276,6 @@
         "packages/base",
         "packages/cli",
         "packages/host",
-        "packages/host-computer-use",
         "packages/host-extensions",
         "packages/protocol"
       ]

@@ -45,17 +45,9 @@ const cliRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
 const repoPackages = join(cliRoot, '..')
 const webRoot = join(repoPackages, 'web')
 const require = createRequire(import.meta.url)
-const computerUseNoticeSource = join(repoPackages, 'base', 'extensions', 'computer-use', 'NOTICE')
-const computerUseNoticeRelative = join('THIRD-PARTY-NOTICES', 'computer-use-hermes.txt')
 const jevLoopNoticeSource = join(repoPackages, 'loop-jev', 'NOTICE')
 const jevLoopNoticeRelative = join('THIRD-PARTY-NOTICES', 'jevloop.txt')
 const isDarwin = (): boolean => process.platform === 'darwin' // guards-allow-platform: target native
-
-export async function copyComputerUseNotice(outputDirectory: string): Promise<void> {
-  const destination = join(outputDirectory, computerUseNoticeRelative)
-  await mkdir(dirname(destination), { recursive: true })
-  await copyFile(computerUseNoticeSource, destination)
-}
 
 export async function copyJevLoopNotice(outputDirectory: string): Promise<void> {
   const destination = join(outputDirectory, jevLoopNoticeRelative)
@@ -390,7 +382,6 @@ async function buildLocal(
       }),
     )
   await collectThirdPartyNotices(cliRoot, out, backendBuilds)
-  await copyComputerUseNotice(out)
   await copyJevLoopNotice(out)
   await copySystemRuntime(repoPackages, out, nativeOutput)
   const linux = process.platform === 'linux' // guards-allow-platform: native PTY build target
@@ -403,7 +394,6 @@ async function buildLocal(
     await chmod(join(out, 'native', 'pty-relay'), 0o755)
     if (isDarwin()) {
       await chmod(join(out, 'native', 'macos-process-identity'), 0o755)
-      await chmod(join(out, 'native', 'macos-live-app-identity'), 0o755)
     }
   }
 

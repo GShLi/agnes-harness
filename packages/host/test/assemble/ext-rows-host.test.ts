@@ -143,24 +143,13 @@ describe('ext: rows on the tree', () => {
     })
   })
 
-  it('omits the legacy desktop row when disabled and still converges', async () => {
+  it.each([false, true])('never revives a retired desktop row with legacy enabled=%s', async (enabled) => {
     const h = await createTestHost({
       dataDir: scratch(),
       packageDirs,
-      profileInputs: { user: { name: 'local-dev', computerUse: { enabled: false } } },
+      profileInputs: { user: { name: 'local-dev', computerUse: { enabled } } },
     })
     expect(h.host.extensionRows.current().map((r) => r.id)).not.toContain('ext:agnes/computer-use')
-    expect(h.host.ordinaryConvergence().ok).toBe(true)
-    await h.host.close()
-  })
-
-  it('mounts the legacy row only for explicit legacy opt-in', async () => {
-    const h = await createTestHost({
-      dataDir: scratch(),
-      packageDirs,
-      profileInputs: { user: { name: 'local-dev', computerUse: { enabled: true } } },
-    })
-    expect(h.host.extensionRows.current().map((r) => r.id)).toContain('ext:agnes/computer-use')
     expect(h.host.ordinaryConvergence().ok).toBe(true)
     await h.host.close()
   })
