@@ -4,7 +4,7 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { promisify } from 'node:util'
+import { isDeepStrictEqual, promisify } from 'node:util'
 import { readDaemonDiscovery, resolveDaemonScope } from '@agnes/daemon'
 import { initializeHome } from '@agnes/host'
 import { demoProvider } from '@agnes/package-manager'
@@ -14,12 +14,11 @@ import { expect, it } from 'vitest'
 type ProviderMessage = {
   role: string
   content?: unknown
-  tool_call_id?: string
-  tool_calls?: Array<{ id: string; function: { name: string } }>
 }
 
 async function chatProvider() {
   const actions: string[] = []
+  let expectedWrite: unknown
   const server = createServer(async (req, res) => {
     if (new URL(req.url ?? '/', 'http://fixture').pathname === '/v1/models') {
       res.setHeader('content-type', 'application/json')
@@ -42,8 +41,10 @@ async function chatProvider() {
       actions.push('contradictory prompt')
     const raw = typeof result === 'string' ? result.match(/>(\{.*\})<\/untrusted/)?.[1] : undefined
     const last = raw ? JSON.parse(raw) : undefined
+
     const data = last?.data
     if (last?.ok) actions.push(last.action)
+    if (last?.action === 'set_value' && data?.verification !== 'confirmed') actions.push('unconfirmed')
     const args = !results.length
       ? { action: 'find_apps', query: 'AGH Computer Use' }
       : last?.action === 'find_apps' && data?.apps[0]
@@ -56,7 +57,24 @@ async function chatProvider() {
                 target: data.windows.find((w: { label: string }) => w.label.includes('Sample A'))?.target,
                 mode: 'ax',
               }
-            : undefined
+            : last?.action === 'capture' && data?.input
+              ? {
+                  action: 'set_value',
+                  target: data.target,
+                  observation: data.observation,
+                  element: data.input.element,
+                  textRef: data.input.textRef,
+                }
+              : last?.action === 'set_value' && data?.target
+                ? { action: 'capture', target: data.target, mode: 'ax' }
+                : undefined
+    if (args?.action === 'set_value') expectedWrite = args
+    if (
+      last?.action === 'capture' &&
+      actions.includes('set_value') &&
+      !data?.elements.some((e: { role: string; textRef?: string }) => e.role === 'AXTextArea' && e.textRef)
+    )
+      actions.push('empty')
     const finished =
       !args || results.length > 6 || !body.tools?.some((t) => t.function.name === 'computer_use')
     const delta = finished
@@ -85,6 +103,7 @@ async function chatProvider() {
   if (!address || typeof address === 'string') throw new Error('missing provider address')
   return {
     actions,
+    matches: (input: unknown) => !!expectedWrite && isDeepStrictEqual(input, expectedWrite),
     baseUrl: `http://127.0.0.1:${address.port}/v1`,
 
     close: () =>
@@ -150,12 +169,33 @@ it.skipIf(process.env.AGH_CUA_MACOS_CHAT !== '1')(
       })
       const session = await client.session.new({ cwd: workspace })
 
-      const result = await session.prompt('检查 AGH Computer Use 测试窗口的控件')
+      const approvals: unknown[] = []
+      session.onPermissionRequest(async (request) => {
+        approvals.push(request.toolCall)
+        return {
+          verdict:
+            upstream.actions.join(',') === 'find_apps,get_app,list_windows,capture' &&
+            approvals.length === 1 &&
+            upstream.matches(request.toolCall.rawInput)
+              ? 'allowed-once'
+              : 'rejected',
+        }
+      })
+      const result = await session.prompt('在 AGH Computer Use 测试窗口中输入「你好」')
       expect(result.reason).toBe('completed')
 
       const timeline = JSON.stringify(await session.projectUI(undefined, { surface: 'web' }))
       expect(timeline).toContain('identityStrength')
-      expect(upstream.actions).toEqual(['find_apps', 'get_app', 'list_windows', 'capture'])
+      expect(upstream.actions).toEqual([
+        'find_apps',
+        'get_app',
+        'list_windows',
+        'capture',
+        'set_value',
+        'capture',
+      ])
+      expect(approvals).toHaveLength(1)
+      expect(JSON.stringify(approvals)).not.toContain('你好')
     } finally {
       await upstream.close()
       await client?.close()

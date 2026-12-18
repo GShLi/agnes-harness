@@ -1,10 +1,11 @@
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { outwardApprover } from '@agnes/core-effects/effects/approval-answer'
 import type { ToolContext, ToolPolicyDecision } from '@agnes/extension-api'
-import type { JsonValue } from '@agnes/protocol'
+import type { JsonValue, UserMessage } from '@agnes/protocol'
 import { actionReviewFor } from '../../registry/tools.js'
 import type { SessionImpl } from '../../step/session.js'
-import { sessionUnattended } from '../../step/turn-restore.js'
+import { directRuleMessage, ruleSources } from '../../step/session-rule-source.js'
+import { inputTrigger, sessionUnattended } from '../../step/turn-restore.js'
 import { ToolReviewChanged } from './tool-gate-contract.js'
 import type { PlannedCall } from './tools.js'
 
@@ -58,7 +59,12 @@ export interface ActionReviewPort {
   readonly instanceId: string
   readonly integrity: string
   readonly generation: string
-  prepare(call: ActionReviewCall, input: JsonValue, signal: AbortSignal): Promise<ActionReview>
+  prepare(
+    call: ActionReviewCall,
+    input: JsonValue,
+    signal: AbortSignal,
+    directInput?: Readonly<{ seq: number; text: string }>,
+  ): Promise<ActionReview>
   requestAccess?(call: ActionReviewCall, access: ActionAccess, signal: AbortSignal): Promise<boolean>
   recheck(call: ActionReviewCall, reviewId: string, signal: AbortSignal): Promise<ActionReady>
   commitCheck(call: ActionReviewCall, ready: ActionReady): boolean
@@ -108,6 +114,32 @@ function validate(ready: ActionReady, call: PlannedCall, now: number) {
   if (ready.approval !== required) stale()
 }
 
+// Private review input only. Never copy user text into the call, permit or plugin context.
+async function directInput(s: SessionImpl, call: PlannedCall) {
+  const op = s.op()
+  if (!op || call.name !== 'computer_use') return
+  const row = await inputTrigger(s, op)
+  if (
+    !row ||
+    row.seq <= (s.d.log.parent?.boundarySeq ?? 0) ||
+    (row.lane ?? 'main') !== s.lane ||
+    row.actor.id !== s.d.actor.id ||
+    row.actor.org !== s.d.actor.org ||
+    !directRuleMessage(row, await ruleSources(s))
+  )
+    return
+  const { content } = row.data as UserMessage
+  const part = content[0]
+  if (
+    content.length !== 1 ||
+    part?.type !== 'text' ||
+    part.reference !== undefined ||
+    part.text.length > 2048
+  )
+    return
+  return Object.freeze({ seq: row.seq, text: part.text })
+}
+
 /** The port is looked up by the live Host registration. No authority travels on a ToolDef. */
 export async function prepareAction(s: SessionImpl, call: PlannedCall, signal: AbortSignal) {
   const current = () => s.currentTools().resolve(call.name)
@@ -143,9 +175,10 @@ export async function prepareAction(s: SessionImpl, call: PlannedCall, signal: A
     )
       stale()
   }
+  const source = await directInput(s, call)
   const prepare = () => {
     alive()
-    return port.prepare(identity, structuredClone(call.args) as JsonValue, signal)
+    return port.prepare(identity, structuredClone(call.args) as JsonValue, signal, source)
   }
   let result = await prepare()
   if (result.kind === 'access') {

@@ -2,13 +2,14 @@ import { randomUUID } from 'node:crypto'
 import type { ActionReviewCall, ActionReviewPort } from '@agnes/core'
 import { createRuntime, digest } from '@agnes/cua'
 import { parseRequest } from '@agnes/cua/tool'
-import type { Call } from '@agnes/cua-contract'
+import type { Call, Result } from '@agnes/cua-contract'
 import { createProvider, macDevelopmentDial } from '@agnes/cua-macos'
 import type { ProfileManagedInit } from '@agnes/extension-api'
 import type { RowOrigin } from '@agnes/plugin-runtime/host'
 import { createDesktopAdmission } from './admission.js'
 import { createDesktopBindings } from './bindings.js'
 import { acquireMacDevice } from './mac-device.js'
+import { macInput } from './mac-input.js'
 import { type MacPayload, macArchitecture } from './mac-install.js'
 
 type Authority = { integrity: string; current(): boolean }
@@ -22,7 +23,6 @@ const allowedActions = [
   'invoke',
   'set_value',
   'select_text',
-  'type',
 ] as const
 
 function check(condition: unknown): asserts condition {
@@ -127,7 +127,7 @@ function createRow(
   }
   const review: ActionReviewPort = {
     ...identity,
-    async prepare(id, input, signal) {
+    async prepare(id, input, signal, source) {
       check(current() && !busy && !retiring)
       busy = true
       try {
@@ -147,6 +147,8 @@ function createRow(
         }
         check(active && current() && !retiring)
         touch()
+        check(active.owns(id))
+        active.drafts.prepare(id.toolUseId, r, source)
         return await active.review.prepare(id, input, signal)
       } finally {
         busy = false
@@ -165,7 +167,25 @@ function createRow(
     },
     invocation(token) {
       check(active && current() && !retiring)
-      return active.review.invocation(token)
+      const { drafts, review } = active
+      const invocation = review.invocation(token)
+      return {
+        async invoke(toolUseId, input, signal) {
+          try {
+            const value = await invocation.invoke(toolUseId, input, signal)
+            const result = value as Result
+            if (result.ok && result.action === 'capture') {
+              const draft = drafts.offer(toolUseId, result.data)
+              if (draft)
+                return JSON.parse(JSON.stringify({ ...result, data: { ...result.data, input: draft } }))
+            }
+            return value
+          } finally {
+            if (input && typeof input === 'object' && !Array.isArray(input) && input.action === 'set_value')
+              drafts.clear()
+          }
+        },
+      }
     },
   }
   return { review, lifecycle }
@@ -204,17 +224,16 @@ async function connect(scope: Scope, signal: AbortSignal) {
   let app: string | undefined
   const current = () => live && scope.current()
   const allowed = (value: string) => current() && app === value
+  const drafts = macInput()
   const bindings = createDesktopBindings({
     owner,
+    requireHumanReview: true,
     helperBuild: verified.helperBuild,
     allowedActions,
     current,
     revision: (value) => (allowed(value) ? 1 : 0),
-    content() {
-      throw new Error('NO_DRAFT')
-    },
-    ordinary: (_, r, value) =>
-      allowed(value) && ['invoke', 'set_value', 'select_text', 'type'].includes(r.action),
+    content: (call, ref) => drafts.content(call.toolUseId, ref),
+    ordinary: (_, r, value) => allowed(value) && ['invoke', 'set_value', 'select_text'].includes(r.action),
     ports: {
       async readGrant(call, identity) {
         if (call.session !== owner.session || !allowed(identity)) return { access: 'denied', revision: 0 }
@@ -315,12 +334,21 @@ async function connect(scope: Scope, signal: AbortSignal) {
       current: bindings.current,
       issue: bindings.issue,
       requestAccess: async () => false,
-      summary: (_, r) => r.subject.effects.join(' '),
+      summary: (_, r) =>
+        'Mac · ' + r.subject.effects.join(' ') + ' · 仅允许本次操作。请在本机确认目标与内容。',
     })
     return {
       review,
+      drafts,
+      owns: (next: ActionReviewCall) =>
+        next.session === id.session &&
+        next.lane === id.lane &&
+        next.actor === id.actor &&
+        next.org === id.org &&
+        next.definitionFingerprint === id.definitionFingerprint,
       async close() {
         live = false
+        drafts.clear()
         try {
           await service.close()
         } finally {
