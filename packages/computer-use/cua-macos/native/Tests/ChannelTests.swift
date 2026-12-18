@@ -36,3 +36,19 @@ final class ChannelTests: XCTestCase {
     XCTAssertThrowsError(try pairing.finish(hostProof: Data(repeating: 0, count: 32)))
   }
 }
+
+extension ChannelTests {
+  func testRejectsUnknownFieldsDuplicateKeysAndOutOfRangeNumbers() throws {
+    let ping =
+      #"{"kind":"request","payload":{},"header":{"v":1,"method":"ping","seq":1,"timeoutMs":5000,"requestId":"r","connection":"c"}}"#
+    _ = try Wire.request(Data(ping.utf8), 1)
+    for replacement in [
+      #""seq":1,"\u0073eq":1"#, #""seq":1,"path":"/""#, #""seq":9007199254740992"#, #""seq":true"#,
+      #""seq":1e0"#,
+    ] {
+      let value = ping.replacingOccurrences(of: #""seq":1"#, with: replacement)
+      XCTAssertThrowsError(try Wire.request(Data(value.utf8), 1))
+    }
+    XCTAssertThrowsError(try Wire.request(Data(ping.utf8), 2))
+  }
+}

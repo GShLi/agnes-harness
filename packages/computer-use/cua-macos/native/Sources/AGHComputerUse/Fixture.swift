@@ -9,6 +9,7 @@
       super.init(
         contentRect: NSRect(x: 90 + offset, y: 100 + offset, width: 360, height: 160),
         styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+      animationBehavior = .none
       title = name
       isReleasedWhenClosed = false
       text.isRichText = false
@@ -34,7 +35,14 @@
     }
     DispatchQueue.main.asyncAfter(deadline: .now() + 60) { exit(0) }
     withExtendedLifetime(windows) {
-      FileHandle.standardOutput.write(Data([1]))
+      // Advertise readiness only after AppKit has completed layout on the run loop.
+      DispatchQueue.main.async {
+        for window in windows {
+          window.contentView?.layoutSubtreeIfNeeded()
+          window.displayIfNeeded()
+        }
+        DispatchQueue.main.async { FileHandle.standardOutput.write(Data([1])) }
+      }
       app.run()
     }
   }

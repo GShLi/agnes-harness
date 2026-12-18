@@ -28,15 +28,6 @@
       return try read(file, count: size)
     }
 
-    private static func request(_ data: Data, _ seq: Int) throws -> (Object, Object, Object) {
-      guard let request = try JSONSerialization.jsonObject(with: data) as? Object,
-        request["kind"] as? String == "request",
-        let h = request["header"] as? Object, h["v"] as? Int == 1, h["seq"] as? Int == seq,
-        let id = h["requestId"] as? String, !id.isEmpty, let p = request["payload"] as? Object
-      else { throw Refusal.forbidden }
-      return (h, p, ["kind": "response", "requestId": id, "seq": seq, "ok": true])
-    }
-
     private static func reply(_ response: Object, _ payload: Object) throws {
       var frame = response
       frame["payload"] = payload
@@ -48,7 +39,12 @@
 
     static func readBootstrap(_ initial: FileHandle) throws -> Bootstrap {
       defer { try? initial.close() }
-      let config = try JSONDecoder().decode(Bootstrap.self, from: packet(initial))
+      let bytes = try packet(initial)
+      try Wire.object(bytes).fields([
+        "platform", "protocol", "arch", "device", "desktop", "helperBuild", "manifestDigest",
+        "contractSha256", "secret",
+      ])
+      let config = try JSONDecoder().decode(Bootstrap.self, from: bytes)
       try demand(config.secret.count == 32 && config.helperBuild.hasSuffix("+debug"))
       return config
     }
@@ -58,7 +54,7 @@
       let control = FileHandle(fileDescriptor: 3)
       let config = try bootstrap ?? readBootstrap(FileHandle(fileDescriptor: 4))
       let first = try packet(.standardInput)
-      let (header, hello, response) = try request(first, 1)
+      let (header, hello, response) = try Wire.request(first, 1)
       guard let connection = header["connection"] as? String, connection.count == 64,
         header["method"] as? String == "hello", hello["role"] as? String == "execution",
         hello["min"] as? Int == 1, hello["max"] as? Int == 1,
@@ -74,7 +70,7 @@
         secret: config.secret, firstHello: first, challenge: challenge,
         arch: config.arch, device: config.device, desktop: config.desktop)
       try reply(response, ["challenge": challenge, "proof": pairing.helperProof])
-      let (second, answer, ready) = try request(packet(.standardInput), 2)
+      let (second, answer, ready) = try Wire.request(packet(.standardInput), 2)
       guard second["connection"] as? String == connection, second["method"] as? String == "hello",
         let proof = answer["proof"] as? String, proof.utf8.count == 64,
         proof.allSatisfy({ $0.isASCII && $0.isHexDigit })
@@ -105,7 +101,7 @@
           while true {
             let record = try session.control.open(packet(control))
             seq += 1
-            let (h, p, base) = try request(record, seq)
+            let (h, p, base) = try Wire.request(record, seq)
             try demand(h["connection"] as? String == connection)
             var result = base
             switch try h.string("method") {
@@ -137,7 +133,7 @@
       var sent = 0
       var leases = [String: Object]()
       var desktops = [String: Desktop]()
-      var frozen: Set<String> = []
+      var grantRevisions = [String: Int]()
       func send(_ result: Object) throws {
         sent += 1
         var frame = result
@@ -148,7 +144,7 @@
       while true {
         let packet = try session.work.open(packet(.standardInput))
         seq += 1
-        let (h, p, base) = try request(packet, seq)
+        let (h, p, base) = try Wire.request(packet, seq)
         let method = try h.string("method")
         try demand(h["connection"] as? String == connection)
         var result = base
@@ -165,6 +161,7 @@
             try fence.open(id, epoch)
             leases = leases.filter { (try? fence.check($0.key)) != nil }
             desktops = desktops.filter { leases[$0.key] != nil }
+            grantRevisions = grantRevisions.filter { leases[$0.key] != nil }
             let lease: Object = [
               "id": id, "epoch": epoch, "connection": connection, "ttlMs": 15000,
             ]
@@ -204,11 +201,8 @@
                 let name = try r.string("action")
                 if !["list_apps", "find_apps"].contains(name) {
                   try demand(grant > 0)
-                  let binding = id + ":" + String(grant)
-                  if !frozen.contains(binding) {
-                    try demand(!frozen.contains(where: { $0.hasPrefix(id + ":") }))
-                    frozen.insert(binding)
-                  }
+                  if let prior = grantRevisions[id] { try demand(prior == grant) }
+                  grantRevisions[id] = grant
                 }
                 switch method {
                 case "discover":
