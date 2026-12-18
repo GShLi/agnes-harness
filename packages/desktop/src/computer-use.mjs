@@ -63,6 +63,11 @@ export function computerUseMenu(paths, dialog, zh, execute = promisify(execFile)
     ]
       .filter(Boolean)
       .join(text('、', ', '))
+    if (!missing)
+      return text(
+        '配套应用已获授权，但当前执行进程无法使用权限。请重新启动 Desktop 并检查状态。',
+        'The helper has permission but the current process cannot use it. Restart Desktop and check again.',
+      )
     return text(
       '请打开权限引导并检查' + missing + '。',
       'Open the permission guide and check ' + missing + '.',

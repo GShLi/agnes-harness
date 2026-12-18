@@ -1,11 +1,10 @@
 import { execFile } from 'node:child_process'
 import { userInfo } from 'node:os'
-import { join } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { promisify } from 'node:util'
 import { consoleSession, demo } from './mac-console.js'
 import { probe, withLease } from './mac-device.js'
-import { executable, requireSafe } from './mac-files.js'
+import { requireSafe } from './mac-files.js'
 import { type MacPayload, macArchitecture, macInstaller } from './mac-install.js'
 import { type VerifiedMac, withMacSession } from './mac-session.js'
 
@@ -17,7 +16,7 @@ type IO = {
   stdout: NodeJS.WritableStream & { isTTY?: boolean }
 }
 
-function explain(status: ReturnType<typeof probe>) {
+function explain(status: Awaited<ReturnType<typeof probe>>) {
   const p = status.permissions
   const flag = (value: boolean) => (value ? '已允许' : '未检测到')
   return [
@@ -32,7 +31,9 @@ function explain(status: ReturnType<typeof probe>) {
       ? '请解锁桌面并关闭其他配对或权限窗口后重试。'
       : status.ready
         ? '可运行 agh computer-use demo 自检，或用 agh computer-use start 配对应用。'
-        : '运行 agh computer-use permissions 打开权限引导，按系统提示重启后重新检查。',
+        : p.accessibility && p.inputMonitoring
+          ? '配套应用已获授权，但当前执行进程无法使用权限。请重新启动 AGH 并检查状态。'
+          : '运行 agh computer-use permissions 打开权限引导，按系统提示重启后重新检查。',
   ].join('\n')
 }
 
@@ -91,16 +92,16 @@ async function perform(command: Command, payload: MacPayload, io: IO, json: bool
       )
       return 1
     }
-    let status = probe(verified)
+    let status = await probe(verified)
     if (command === 'permissions') {
       if (!status.available) throw new Error('DESKTOP_UNAVAILABLE')
       print('请在 AGH Computer Use 中设置权限，关闭引导窗口后将重新检测。')
-      await promisify(execFile)(join(verified.app, executable), ['--permissions'], {
+      await promisify(execFile)('/usr/bin/open', ['-n', '-W', verified.app, '--args', '--permissions'], {
         signal,
         env: {},
         maxBuffer: 4096,
       })
-      status = probe(installer.verify())
+      status = await probe(installer.verify())
     }
     if (command !== 'demo' && command !== 'start') {
       print(json ? JSON.stringify(status) : explain(status))

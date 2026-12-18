@@ -220,7 +220,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
   const { id, profile, origin, identity } = scope
   const { generation, instanceId } = identity
   check(origin.mountIdentity)
-  const { verified, release } = acquireMacDevice(scope.payload)
+  const { verified, release } = await acquireMacDevice(scope.payload, signal)
   const owner: Call = {
     actor: id.actor,
     session: id.session,

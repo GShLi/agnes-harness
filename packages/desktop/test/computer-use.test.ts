@@ -10,6 +10,7 @@ it.each([
   'enable',
   'locked',
   'permissions',
+  'child-blocked',
   'disable',
   'disable-cancel',
   'wrong-build',
@@ -73,14 +74,14 @@ it.each([
           }),
         })
       if (mode === 'permissions' && args[1] === 'permissions') throw Object.assign(new Error(), { code: 1 })
-      if (mode === 'permissions' && args[1] === 'status')
+      if ((mode === 'permissions' || mode === 'child-blocked') && args[1] === 'status')
         throw Object.assign(new Error(), {
           code: 1,
           stdout: JSON.stringify({
             installed: true,
             available: true,
             ready: false,
-            permissions: { accessibility: false, inputMonitoring: true },
+            permissions: { accessibility: mode === 'child-blocked', inputMonitoring: true },
           }),
         })
       return { stdout: '{"installed":true,"available":true,"ready":true}' }
@@ -100,6 +101,11 @@ it.each([
     return
   }
   await menu.submenu[0].click()
+  if (mode === 'child-blocked') {
+    expect(messages.at(-1)).toBe('尚未就绪')
+    expect(details.at(-1)).toContain('执行进程')
+    return
+  }
   if (mode === 'permissions') {
     expect(messages.at(-1)).toBe('尚未就绪')
     expect(details.at(-1)).toContain('辅助功能')
