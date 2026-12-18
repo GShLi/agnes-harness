@@ -129,12 +129,17 @@ function createRow(
   const review: ActionReviewPort = {
     ...identity,
     async prepare(id, input, signal, source) {
-      check(current() && !busy && !retiring)
+      if (!opened) return { kind: 'deny', code: 'RESOURCE_UNAVAILABLE' }
+      if (controller.signal.aborted || uncertain) return { kind: 'deny', code: 'RESOURCE_RETIRED' }
+      if (!authority.current()) return { kind: 'deny', code: 'NOT_CURRENT' }
+      if (busy || retiring || (active && !active.owns(id))) return { kind: 'deny', code: 'SESSION_BUSY' }
+      if (!source) return { kind: 'deny', code: 'DIRECT_INPUT_REQUIRED' }
       busy = true
       try {
         const r = parseMacRequest(input)
         if (!active) {
-          check(source && (r.action === 'list_apps' || r.action === 'find_apps'))
+          if (r.action !== 'list_apps' && r.action !== 'find_apps')
+            return { kind: 'deny', code: 'PAIRING_REQUIRED' }
           const sample = r.action === 'find_apps' && r.query === 'AGH Computer Use'
           const serial = ++connection
           const start = connect(
@@ -155,14 +160,25 @@ function createRow(
           pending = start
           try {
             active = await start
+          } catch (error) {
+            signal.throwIfAborted()
+            if (error instanceof Error && error.message === 'DESKTOP_UNAVAILABLE')
+              return { kind: 'deny', code: 'DEVICE_UNAVAILABLE' }
+            return { kind: 'deny', code: 'PAIRING_INCOMPLETE' }
           } finally {
             pending = undefined
           }
         }
         check(active && current() && !retiring)
-        check(active.owns(id) && source)
+        check(active.owns(id))
         touch()
-        active.drafts.prepare(id.toolUseId, r, source)
+        try {
+          active.drafts.prepare(id.toolUseId, r, source)
+        } catch (error) {
+          if (error instanceof Error && error.message === 'NO_DRAFT')
+            return { kind: 'deny', code: 'NO_DRAFT' }
+          throw error
+        }
         return await active.review.prepare(id, input, signal)
       } finally {
         busy = false

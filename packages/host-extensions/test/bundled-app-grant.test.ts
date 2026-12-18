@@ -297,6 +297,31 @@ const chatProvider = {
 const denied = (fn: () => unknown) =>
   expect(fn).toThrow(expect.objectContaining({ code: AGNES_ERRORS.CAPABILITY_DENIED }))
 
+it('keeps an ungranted native row out of managed startup during a bundle upgrade', async () => {
+  const identity = {
+    id: '@agnes/computer-use',
+    ref: 'file:./bundled-plugins/computer-use',
+    row: 'ext:agnes.computer-use/main',
+    exportName: 'main',
+  }
+  const installed = release(identity).directory
+  writeFileSync(join(installed, 'index.mjs'), 'export const main = { apply() {} } // older build')
+  let started = false
+  await expect(
+    harness({
+      identity,
+      installed,
+      definition: {
+        async start() {
+          started = true
+          throw new Error('missing lifecycle')
+        },
+      },
+    }),
+  ).rejects.toMatchObject({ code: AGNES_ERRORS.CAPABILITY_DENIED })
+  expect(started).toBe(false)
+})
+
 it('package with the bundledApp host grant gets bundledApp with a platform-chosen stateDirectory', async () => {
   const app = await harness({})
   const grant = app.init().bundledApp

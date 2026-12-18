@@ -56,8 +56,8 @@ async function run(scenario: string) {
     prepare: async () =>
       scenario === 'access' && !grants
         ? { kind: 'access', subjectRevision: 'scope' }
-        : scenario === 'deny'
-          ? { kind: 'deny', code: 'blocked' }
+        : scenario === 'deny' || scenario === 'unpaired'
+          ? { kind: 'deny', code: scenario === 'unpaired' ? 'PAIRING_INCOMPLETE' : 'private-failure-detail' }
           : prepared,
     requestAccess: async () => {
       grants++
@@ -165,12 +165,16 @@ it.each(['step', 'covered', 'access', 'not_sent', 'read'])(
     if (scenario === 'not_sent') expect(r.result).toMatchObject({ code: 'TOOL_DISPATCH_NOT_SENT' })
   },
 )
-it.each(['drift', 'revoked', 'deny', 'reject', 'mandatory', 'expired'])(
+it.each(['drift', 'revoked', 'deny', 'unpaired', 'reject', 'mandatory', 'expired'])(
   'withholds intent and permit on %s',
   async (scenario) => {
     const r = await run(scenario)
-    expect(r.approvals).toEqual(['mandatory', 'deny', 'expired'].includes(scenario) ? [] : [ready.summary])
+    expect(r.approvals).toEqual(
+      ['mandatory', 'deny', 'unpaired', 'expired'].includes(scenario) ? [] : [ready.summary],
+    )
     expect(r.result).toMatchObject({ isError: true })
+    if (scenario === 'unpaired') expect(JSON.stringify(r.result)).toContain('pairing did not complete')
+    if (scenario === 'deny') expect(JSON.stringify(r.result)).not.toContain('private-failure-detail')
     expect(r.intent).toBeUndefined()
     expect(r.proofs).toEqual([])
     expect(r.sent).toEqual([])

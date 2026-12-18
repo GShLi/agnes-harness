@@ -6,7 +6,7 @@ import type {
   ProfileManagedDefinition,
 } from '@agnes/extension-api'
 import { CHANNEL_CONFIG_SCHEMA, channelKind, channelServiceCapabilities } from '@agnes/extension-api'
-import type { HostCapabilityGrant } from '@agnes/package-manager'
+import { type HostCapabilityGrant, RELEASE_DEFAULTS } from '@agnes/package-manager'
 import { grantKey, type RowOrigin, type RowOriginLookup } from '@agnes/plugin-runtime/host'
 import type { JsonValue, PluginCapabilities } from '@agnes/protocol'
 import { rpcError } from '@agnes/protocol'
@@ -325,8 +325,18 @@ export function installProfileRuntime(
         )
       if (!descriptor || descriptor.artifact.kind !== 'in-process' || row.capabilities?.store !== true)
         throw rpcError('CAPABILITY_DENIED')
+      const grants = deps.hostGrants?.(row.origin)
+      // An installed snapshot can outlive its release grant during an upgrade.
+      // Keep it dormant before it can acquire the managed process marker. A
+      // failed start without a shutdown handler would fence the replacement.
+      if (row.origin.rowId === RELEASE_DEFAULTS.nativeActionRow && grants?.nativeAction !== true)
+        return {
+          async get(): Promise<never> {
+            throw rpcError('CAPABILITY_DENIED')
+          },
+        }
       const bundledApp =
-        deps.bundledApp && deps.hostGrants?.(row.origin).bundledApp === true
+        deps.bundledApp && grants?.bundledApp === true
           ? { host: deps.bundledApp, packageId: row.origin.packageId, service: definition.id }
           : undefined
       const legacyChannelServices =
@@ -343,7 +353,7 @@ export function installProfileRuntime(
         ...(meta ? { channelMeta: meta } : {}),
         ...(bundledApp ? { bundledApp } : {}),
         definition:
-          deps.hostGrants?.(row.origin).nativeAction === true
+          grants?.nativeAction === true
             ? {
                 ...definition,
                 async start(init: import('@agnes/extension-api').ProfileManagedInit) {

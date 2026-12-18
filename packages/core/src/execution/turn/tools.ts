@@ -57,7 +57,7 @@ import { toolFilterRule } from '../../step/tool-filter.js'
 import { dispatchable } from '../../step/tool-recovery.js'
 import { hasClarificationCallback } from '../../step/turn-restore.js'
 import { stepVerifyInput, toolVerifyInput } from '../../step/verify-input.js'
-import { prepareAction } from './action-review.js'
+import { actionReviewFeedback, prepareAction } from './action-review.js'
 import { deferredMarker } from './deferred-marker.js'
 import { catalogDispatch, searchCatalogAdmission, visibleCatalog } from './mcp-catalog.js'
 import { toolMemoryPort } from './memory-approval.js'
@@ -460,13 +460,13 @@ export async function approveAndExecute(
     if (native) {
       try {
         action = await prepareAction(s, call, o.signal ?? s.ac.signal)
-      } catch {
+      } catch (error) {
         return {
           result: await refuse(
             s,
             call.toolUseId,
             'ACTION_REVIEW_DENIED',
-            'Action review unavailable or denied. Check the target again.',
+            actionReviewFeedback(error),
             decisionId,
           ),
         }

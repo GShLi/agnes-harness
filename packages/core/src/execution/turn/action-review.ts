@@ -78,6 +78,27 @@ function validRef(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0 && value.length <= 512
 }
 
+// Never expose exceptions or arbitrary provider denial strings to the model.
+const reviewHints = new Map([
+  ['NOT_CURRENT', 'The active tool changed. Start a new conversation after checking plugin status.'],
+  ['DIRECT_INPUT_REQUIRED', 'A direct message in an attended conversation is required.'],
+  ['RESOURCE_RETIRED', 'The connection is closing or its shutdown is unconfirmed. Check plugin status.'],
+  [
+    'RESOURCE_UNAVAILABLE',
+    'The plugin runtime did not start. Restart the desktop app and start a new conversation.',
+  ],
+  ['SESSION_BUSY', 'Another pairing is in progress. Stop the previous connection before switching sessions.'],
+  ['DEVICE_UNAVAILABLE', 'Check device availability and required permissions in the local status menu.'],
+  ['PAIRING_INCOMPLETE', 'Local pairing did not complete. Check the local picker before trying again.'],
+  ['PAIRING_REQUIRED', 'Pair with an application before requesting this action.'],
+  ['NO_DRAFT', 'Use a fresh observation of one empty field and quoted input from this user turn.'],
+])
+class ReviewRefusal extends Error {}
+export function actionReviewFeedback(error: unknown) {
+  const hint = error instanceof ReviewRefusal ? reviewHints.get(error.message) : undefined
+  return hint ?? 'Action review failed before dispatch. Do not infer that the target app denied access.'
+}
+
 function stale(): never {
   throw new ToolReviewChanged('Action review is invalid or expired. Check the target again.')
 }
@@ -145,13 +166,13 @@ export async function prepareAction(s: SessionImpl, call: PlannedCall, signal: A
   const current = () => s.currentTools().resolve(call.name)
   const def = current()
   const port = def && actionReviewFor(def)
+  if (sessionUnattended(s)) throw new ReviewRefusal('DIRECT_INPUT_REQUIRED')
   if (
     !port ||
     typeof s.d.hostToolDispatch?.dispatch !== 'function' ||
-    sessionUnattended(s) ||
     def?.definitionFingerprint !== call.definitionFingerprint
   )
-    stale()
+    throw new ReviewRefusal('NOT_CURRENT')
   const { generation, instanceId, integrity } = port
   const identity: ActionReviewCall = Object.freeze({
     session: s.key,
@@ -188,7 +209,8 @@ export async function prepareAction(s: SessionImpl, call: PlannedCall, signal: A
     result = await prepare()
   }
   alive()
-  if (result.kind === 'deny' || result.kind === 'access') stale()
+  if (result.kind === 'deny') throw new ReviewRefusal(result.code)
+  if (result.kind === 'access') stale()
   const ready = Object.freeze(structuredClone(result))
   validate(ready, call, s.d.clock())
   const requiresPerson = ready.kind === 'write' && ready.approval !== 'covered'
