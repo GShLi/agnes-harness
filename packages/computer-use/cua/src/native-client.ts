@@ -264,8 +264,29 @@ function session(
       const timeout = setTimeout(dispose, Math.max(0, deadline - performance.now()))
       let abandoned = false
       const abort = () => {
+        if (abandoned) return
         abandoned = true
         reject(new Error('CANCELLED'))
+        // Cancelling an invocation must also retire a plan waiting in the device
+        // process. An explicit interrupt already owns its own control exchange.
+        if (method === 'execute' && leaseId && actionId && signal.aborted) {
+          const state = leases.get(leaseId)
+          if (state && !state.stopped) {
+            state.stopped = true
+            const epoch = ++state.epoch
+            invalidate(leaseId)
+            void rpc<StopResult>(
+              'cancel',
+              { leaseId, actionId, epoch },
+              AbortSignal.timeout(3000),
+              leaseId,
+              3000,
+              actionId,
+            ).then((result) => {
+              if (result.epoch < epoch || result.cleanup !== 'clear' || result.inFlight.length) dispose()
+            }, dispose)
+          }
+        }
         if (method === 'open' || channel === 'control') dispose()
       }
       const clear = () => {

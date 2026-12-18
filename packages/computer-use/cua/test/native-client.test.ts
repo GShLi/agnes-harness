@@ -132,6 +132,7 @@ function fixture(fault = '') {
             })
             break
           case 'execute':
+            if (fault === 'pending-write') break
             reply({
               actionId: 'id',
               effectId: 'ef',
@@ -271,6 +272,26 @@ describe('private native client', () => {
       effectId: 'ef',
       token: 'permit',
     }
+    const stalled = fixture('pending-write')
+    const pending = await stalled.dial(spec, signal)
+    const other = await pending.open(ctx, signal)
+    await pending.prepare(
+      {
+        ...op,
+        lease: other,
+        basis,
+        request: { action: 'launch_app', newInstance: true, app: 'a', interaction: 'background' },
+      },
+      signal,
+    )
+    const abort = new AbortController()
+    const outstanding = pending.execute(other, exec, abort.signal)
+    abort.abort()
+    await expect(outstanding).rejects.toThrow('CANCELLED')
+    expect(stalled.seen).toContain('cancel')
+    await expect(pending.probe(other, undefined, signal)).rejects.toThrow()
+    await pending.dispose()
+
     await expect(c.execute(lease, { ...exec, operationId: 'other' }, signal)).rejects.toThrow()
     expect(await c.execute(lease, exec, signal)).toMatchObject({ code: 'OK' })
     await expect(c.execute(lease, exec, signal)).rejects.toThrow()
