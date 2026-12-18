@@ -148,3 +148,32 @@ export function requestSchema(view: View): TSchema {
     required: ['action'],
   })
 }
+
+// A flat object for model adapters that do not support a union at the tool root.
+// The executable schema and Host still validate the exact action variants.
+export function macModelSchema(): TSchema {
+  return closed({
+    action: choices(
+      'list_apps',
+      'find_apps',
+      'get_app',
+      'list_windows',
+      'capture',
+      'set_value',
+      'invoke',
+      'select_text',
+    ),
+    query: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
+    app: Type.Optional(ref),
+    ensureRunning: Type.Optional(Type.Literal(false)),
+    interaction: Type.Optional(Type.Literal('background')),
+    instance: Type.Optional(ref),
+    target: Type.Optional(ref),
+    mode: Type.Optional(Type.Literal('ax')),
+    ...tree,
+    observation: Type.Optional(ref),
+    element: Type.Optional(ref),
+    textRef: Type.Optional(ref),
+    selection: Type.Optional(choices('text', 'cursor_before', 'cursor_after')),
+  })
+}

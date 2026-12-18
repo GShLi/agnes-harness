@@ -1,1 +1,4 @@
-export function buildComputerUsePayload(options?: { buildClient?: boolean }): Promise<void>
+export function buildComputerUsePayload(options?: {
+  buildClient?: boolean
+  pairedMacOutput?: string
+}): Promise<void>

@@ -4,7 +4,11 @@ This optional plugin registers the `computer_use` tool and a profile resource na
 `aghdesktop`. The package contains the tool and its web presentation. It carries
 no device credentials or executable desktop helper.
 
-This development build cannot operate a live desktop. Activation requires a trusted
-Host with a verified matching helper, an admitted profile and an approved action
-set. A local debug helper supports protocol diagnostics only. Installing the package
-does not start a helper or authorize applications.
+Installation alone never starts a helper or authorizes an application.
+The local macOS development build requires a matching verified helper,
+a trusted bundled plugin and an attended local-dev session. Start with
+`list_apps` to choose an application on the Mac. Window titles and control
+labels from that application may be sent to the configured model. Use only
+non-sensitive test windows. A write requires one-time review. Use Esc or the
+menu bar stop control to disconnect. Other builds require their own Host
+integration and grants.

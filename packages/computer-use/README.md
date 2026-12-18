@@ -83,6 +83,13 @@ node tools/toolchain/run.mjs --filter @agnes/cua-macos verify --configuration de
 node tools/toolchain/run.mjs exec vitest run packages/computer-use/cua-macos/test/session.e2e.test.ts --maxWorkers=1
 ```
 
+To test the TextEdit picker action separately, run
+`AGH_CUA_TEXTEDIT=1 node tools/toolchain/run.mjs --filter @agnes/cua-macos build:native --configuration debug`.
+This requires Accessibility permission for XCTest. Add `AGH_CUA_TEXTEDIT_WRITE=1`
+to fill that new temporary document with “你好” and verify the value. An edited
+document may stay open. This test exercises the AX driver directly and does
+not click either consent dialog.
+
 ### Scope of the debug helper
 
 - `--diagnostic-ipc` opens a diagnostic lease with no desktop capabilities.
@@ -95,7 +102,11 @@ node tools/toolchain/run.mjs exec vitest run packages/computer-use/cua-macos/tes
   Mac, then choose a running app. The client can see its window titles and control
   labels. Each write requires a second local decision. Stop from the menu bar or
   press Escape. This path disables pixels and requires a human for acceptance.
-- Both paths require a trusted caller to bind the installation, current grant,
+- `--model-session` shows a separate picker for attended conversations. Selecting
+  the new TextEdit option creates an empty temporary file and checks the document
+  URL and new process identity. The user must allow the tool call in AGH and
+  confirm the exact change on the Mac. No screenshot mode is enabled.
+- All control paths require a trusted caller to bind the installation, current grant,
   allowed actions and single-use permit. The distribution test exercises the
   plugin review flow with synthetic authority and a staged helper. It does not
   establish production trust or authorize other apps.

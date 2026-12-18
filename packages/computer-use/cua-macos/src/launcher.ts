@@ -62,22 +62,27 @@ function executable(install: MacInstallation, spec: LaunchSpec) {
 // Development-only. The signed sample mode owns a pair of temporary windows.
 // The pairing secret travels in a private, one-use descriptor.
 export type DevelopmentTarget =
-  | { kind: 'sample' }
+  | { kind: 'sample'; onExit?: () => void }
+  | { kind: 'model'; onExit: () => void }
   | { kind: 'local-user'; showPairingCode: (code: string) => void; onExit?: () => void }
 
 export function macDevelopmentDial(
   install: MacInstallation,
   target: DevelopmentTarget = { kind: 'sample' },
 ): NativeDial {
-  const interactive = target.kind === 'local-user'
+  const interactive = target.kind !== 'sample'
   return async (spec, signal) => {
     signal.throwIfAborted()
     const bin = executable(install, spec)
     const secret = randomBytes(32)
-    const child = spawn(bin, [interactive ? '--pair-session' : '--sample-session'], {
-      stdio: ['pipe', 'pipe', 'ignore', 'pipe', 'pipe', interactive ? 'pipe' : 'ignore'],
-      env: {},
-    })
+    const child = spawn(
+      bin,
+      [target.kind === 'model' ? '--model-session' : interactive ? '--pair-session' : '--sample-session'],
+      {
+        stdio: ['pipe', 'pipe', 'ignore', 'pipe', 'pipe', interactive ? 'pipe' : 'ignore'],
+        env: {},
+      },
+    )
     const { stdout, stdin } = child
     const control = child.stdio[3] as Duplex
     const bootstrap = child.stdio[4] as Duplex
@@ -96,7 +101,7 @@ export function macDevelopmentDial(
     }
     child.once('error', close)
     child.once('exit', close)
-    if (target.kind === 'local-user' && target.onExit) child.once('exit', target.onExit)
+    if (target.onExit) child.once('exit', target.onExit)
     if (!stdin || !stdout || !control || !bootstrap) {
       close()
       throw new Error('CONTROL_LOST')
@@ -114,7 +119,7 @@ export function macDevelopmentDial(
           ),
         ),
       )
-      if (target.kind === 'local-user') {
+      if (interactive) {
         if (!confirmation) throw new Error('CONTROL_LOST')
         const timeout = AbortSignal.timeout(90000)
         const lost = new AbortController()
@@ -123,7 +128,7 @@ export function macDevelopmentDial(
         confirmation.once('close', end)
         confirmation.once('error', end)
         try {
-          target.showPairingCode(sha(secret).slice(0, 8))
+          if (target.kind === 'local-user') target.showPairingCode(sha(secret).slice(0, 8))
           const [ack] = await once(confirmation, 'data', {
             signal: AbortSignal.any([timeout, signal, lost.signal]),
           })

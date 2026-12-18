@@ -16,6 +16,8 @@ case ["--self-test"]:
       try PermissionGuideController.check()
       print("agh-cu-guide-v1")
     } catch { exit(77) }
+  case ["--model-session"]:
+    do { try LocalPairing.start(model: true) } catch { exit(77) }
   case ["--pair-session"]:
     do { try LocalPairing.start() } catch { exit(77) }
   case ["--sample-session"]:

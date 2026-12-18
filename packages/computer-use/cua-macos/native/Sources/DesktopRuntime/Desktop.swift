@@ -38,6 +38,7 @@ final class Desktop {
   let app = ref(), instance = ref()
   let label: String
   let ownedSample: Bool
+  let model: Bool
   let build: String
   let access: SessionFence
   let key: SymmetricKey
@@ -47,13 +48,15 @@ final class Desktop {
   var sequence = 0
   var captures = [ContinuousClock.Instant]()
   init(
-    process: ProcessRef, ownedSample: Bool, build: String, access: SessionFence, key: SymmetricKey
+    process: ProcessRef, ownedSample: Bool, build: String, access: SessionFence, key: SymmetricKey,
+    model: Bool = false
   )
     throws
   {
     self.process = process
     self.label = short(try process.validate().localizedName ?? process.bundle)
     self.ownedSample = ownedSample
+    self.model = model
     self.build = build
     self.access = access
     self.key = key
@@ -216,7 +219,7 @@ final class Desktop {
       for el in nodes { try el.validate() }
     }
     sequence += 1
-    let duration = mode == "ax" ? 15000 : 8000
+    let duration = mode == "ax" ? (model ? 30000 : 15000) : 8000
     let rev = [
       "desktopEpoch": 1, "controlEpoch": epoch, "grantRevision": grant, "targetRevision": 1,
       "geometryRevision": 1, "fenceEpoch": epoch, "observationSeq": sequence, "routeRevision": 1,

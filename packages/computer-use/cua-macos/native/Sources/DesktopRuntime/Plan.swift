@@ -62,16 +62,17 @@ extension Desktop {
     try demand(plans.count < 32)
     let id = ref()
     let version = ref()
+    let duration = model ? 15000 : 10000
     plans[id] = DevicePlan(
       lease: lease, epoch: epoch, operation: try p.string("operationId"), version: version,
       mechanism: mechanism, action: action, observation: obs, request: r, basis: basis,
-      deadline: min(.now + .seconds(10), obs.expires), activity: access.activity)
+      deadline: min(.now + .milliseconds(duration), obs.expires), activity: access.activity)
     return [
       "planId": id, "planRevision": version, "capabilityRevision": 1, "basis": basis,
       "helperBuild": build,
       "way": "background", "mechanism": mechanism, "effects": [action],
       "targetDigest": try p.string("targetDigest"),
-      "argumentDigest": try p.string("argumentDigest"), "expiresInMs": 10000,
+      "argumentDigest": try p.string("argumentDigest"), "expiresInMs": duration,
     ]
   }
 
@@ -111,6 +112,10 @@ extension Desktop {
     } else {
       try demand(p["content"] == nil)
     }
+    // AGH's per-action approval is itself a user interaction. For model sessions
+    // start the final input fence before showing the mandatory native review.
+    // The exact target and field are validated on both sides of that dialog.
+    let activity = model && !ownedSample ? access.activity : plan.activity
     #if DEBUG
       if !ownedSample { try demand(LocalPairing.approve(plan, content: content)) }
     #else
@@ -125,7 +130,7 @@ extension Desktop {
       try demand(
         desktopAvailable() && AXIsProcessTrusted() && CGPreflightListenEventAccess()
           && plan.deadline > .now)
-      try access.checkDispatch(lease, epoch: plan.epoch, action: actionID, activity: plan.activity)
+      try access.checkDispatch(lease, epoch: plan.epoch, action: actionID, activity: activity)
     }
     let send: () -> Bool = {
       do {
@@ -160,7 +165,7 @@ extension Desktop {
     }
     observations[plan.observation.target] = nil
     let confirmed = try access.dispatch(
-      lease, epoch: plan.epoch, action: actionID, activity: plan.activity, body: send)
+      lease, epoch: plan.epoch, action: actionID, activity: activity, body: send)
     return [
       "actionId": actionID, "effectId": effect, "operationId": plan.operation, "way": "background",
       "mechanism": plan.mechanism, "code": confirmed ? "OK" : "UNKNOWN_OUTCOME",

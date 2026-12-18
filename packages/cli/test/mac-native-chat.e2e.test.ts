@@ -30,8 +30,14 @@ async function chatProvider() {
     const body = JSON.parse(Buffer.concat(chunks).toString()) as {
       model: string
       messages: ProviderMessage[]
-      tools?: Array<{ function: { name: string } }>
+      tools?: Array<{ function: { name: string; parameters: unknown; description: string } }>
     }
+    const tool = body.tools?.find((t) => t.function.name === 'computer_use')?.function
+    if (
+      tool &&
+      (!tool.description.includes('data.input') || JSON.stringify(tool.parameters).includes('launch_app'))
+    )
+      actions.push('wrong Mac tool view')
     const results = body.messages.filter((m) => m.role === 'tool')
     const result = results.at(-1)?.content
     if (

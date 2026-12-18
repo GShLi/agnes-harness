@@ -74,6 +74,7 @@ function createRow(
   let busy = false
   let uncertain = false
   let active: Awaited<ReturnType<typeof connect>> | undefined
+  let connection = 0
   let pending: ReturnType<typeof connect> | undefined
   let timer: NodeJS.Timeout | undefined
   const current = () => opened && !controller.signal.aborted && !uncertain && authority.current()
@@ -133,9 +134,22 @@ function createRow(
       try {
         const r = parseRequest(input, 'text')
         if (!active) {
-          check(r.action === 'find_apps' && r.query === 'AGH Computer Use')
+          check(source && (r.action === 'list_apps' || r.action === 'find_apps'))
+          const sample = r.action === 'find_apps' && r.query === 'AGH Computer Use'
+          const serial = ++connection
           const start = connect(
-            { payload, profile, origin, identity, id, current, stop: () => void drain() },
+            {
+              payload,
+              profile,
+              origin,
+              identity,
+              id,
+              sample,
+              current,
+              stop: () => {
+                if (serial === connection) void drain()
+              },
+            },
             AbortSignal.any([signal, controller.signal]),
           )
           pending = start
@@ -146,8 +160,8 @@ function createRow(
           }
         }
         check(active && current() && !retiring)
+        check(active.owns(id) && source)
         touch()
-        check(active.owns(id))
         active.drafts.prepare(id.toolUseId, r, source)
         return await active.review.prepare(id, input, signal)
       } finally {
@@ -197,6 +211,7 @@ type Scope = {
   origin: RowOrigin
   identity: Pick<ActionReviewPort, 'generation' | 'instanceId' | 'integrity'>
   id: ActionReviewCall
+  sample: boolean
   current(): boolean
   stop(): void
 }
@@ -262,7 +277,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
           consume: bindings.consume,
           grantCurrent: (_, revision) => current() && !!app && revision === 1,
         },
-        { kind: 'sample' },
+        scope.sample ? { kind: 'sample', onExit: scope.stop } : { kind: 'model', onExit: scope.stop },
       ),
     )
     const conn = await provider.connect(

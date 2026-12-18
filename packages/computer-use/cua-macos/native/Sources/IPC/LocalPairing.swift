@@ -5,7 +5,7 @@
   /// fixture. Only the local user's selection can identify a third-party process.
   public enum LocalPairing {
     private static var stopButton: NSStatusItem?
-    public static func start() throws {
+    public static func start(model: Bool = false) throws {
       let app = NSApplication.shared
       app.setActivationPolicy(.accessory)
       app.finishLaunching()
@@ -19,9 +19,10 @@
       guard proc_pidpath(parent, &buffer, UInt32(buffer.count)) > 0 else { throw Refusal.forbidden }
       let client = URL(fileURLWithPath: String(cString: buffer))
       let candidates = ProcessRef.running().filter { $0.pid != parent && $0.pid != getpid() }
-      guard !candidates.isEmpty else { throw Refusal.unavailable }
+      guard model || !candidates.isEmpty else { throw Refusal.unavailable }
       let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 420, height: 28))
       picker.addItem(withTitle: "请选择一个测试应用…")
+      if model { picker.addItem(withTitle: "用“文本编辑”新建临时空白文档（请另存）") }
       for target in candidates {
         picker.addItem(withTitle: "\(target.bundle) (PID \(target.pid))")
       }
@@ -35,6 +36,14 @@
 
         按 Esc 或点击菜单栏的“停止控制”可结束连接。
         """
+      if model {
+        alert.messageText = "允许 AGH 在当前对话中访问一个应用？"
+        alert.informativeText = """
+          启动进程 \(client.path) (PID \(parent))
+          请仅在刚刚发起 AGH 桌面请求时允许。所选进程的窗口标题、控件标签和状态会发给当前模型，可能由外部服务处理。不会共享截图。请关闭含敏感信息的窗口。
+          每次写入都需在 AGH 和本机分别确认。按 Esc 或点击菜单栏的“停止控制”结束。空闲两分钟后断开。
+          """
+      }
       alert.addButton(withTitle: "取消")
       alert.addButton(withTitle: "允许本次连接")
       alert.accessoryView = picker
@@ -42,7 +51,13 @@
       guard alert.runModal() == .alertSecondButtonReturn, picker.indexOfSelectedItem > 0,
         getppid() == parent, desktopAvailable()
       else { throw Refusal.forbidden }
-      let selection = candidates[picker.indexOfSelectedItem - 1]
+      let selection: ProcessRef
+      if model && picker.indexOfSelectedItem == 1 {
+        selection = try TextEditDocument.open()
+      } else {
+        selection = candidates[picker.indexOfSelectedItem - (model ? 2 : 1)]
+      }
+      guard getppid() == parent, desktopAvailable() else { throw Refusal.forbidden }
       let target = try selection.validate()
       let stop = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
       guard let button = stop.button else { throw Refusal.unavailable }
@@ -54,7 +69,7 @@
       try ready.write(contentsOf: Data([1]))
       try ready.close()
       DispatchQueue.global().async {
-        do { try DiagnosticSession.run(target: target, bootstrap: bootstrap) } catch { exit(77) }
+        do { try DiagnosticSession.run(target: target, bootstrap: bootstrap, model: model) } catch { exit(77) }
       }
       app.run()
     }

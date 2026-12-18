@@ -1,9 +1,38 @@
+import AppKit
 import CoreGraphics
 import XCTest
 
 @testable import DesktopRuntime
 
 final class RuntimeTests: XCTestCase {
+  #if DEBUG
+    @MainActor
+    func testNewTextEditDocument() throws {
+      try XCTSkipUnless(ProcessInfo.processInfo.environment["AGH_CUA_TEXTEDIT"] == "1")
+      try XCTSkipUnless(AXIsProcessTrusted(), "The test process needs Accessibility access")
+      let editor = try TextEditDocument.open()
+      let window = try XCTUnwrap(editor.windows().first)
+      defer {
+        if (try? editor.windows().count) == 1,
+          (window.ax.read(kAXEditedAttribute) as? Bool) != true {
+          _ = try? editor.validate().terminate()
+        }
+      }
+      let fields = try window.snapshot(depth: 10, limit: 200).filter { $0.role == kAXTextAreaRole }
+      XCTAssertEqual(fields.count, 1)
+      let field = try XCTUnwrap(fields.first)
+      XCTAssertEqual(field.node.read(kAXValueAttribute) as? String, "")
+      var editable = DarwinBoolean(false)
+      XCTAssertEqual(AXUIElementIsAttributeSettable(field.node, kAXValueAttribute as CFString, &editable), .success)
+      XCTAssertTrue(editable.boolValue)
+      if ProcessInfo.processInfo.environment["AGH_CUA_TEXTEDIT_WRITE"] == "1" {
+        let identity = try WindowIdentity(window)
+        try field.replace(expected: "", newValue: "你好", beforeSend: { try identity.check() })
+        XCTAssertEqual(field.node.read(kAXValueAttribute) as? String, "你好")
+      }
+    }
+  #endif
+
   func testWindowMaskUsesTopLeftCoordinatesAndRejectsOutsideRectangles() throws {
     let buffer = try XCTUnwrap(
       CGContext(

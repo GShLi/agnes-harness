@@ -357,7 +357,7 @@ async function buildLocal(
   const webOut = join(out, 'web')
   await mkdir(join(out, 'native'), { recursive: true })
   await copyRipgrep(out)
-  await copyBundledPlugins(out, payloadVersion)
+  await copyBundledPlugins(out, payloadVersion, macCua)
   await copyBundledExamples(out, payloadVersion)
   const defines = await runtimeDefines(version, distribution)
   await copyPluginPackRuntime(out, { define: defines, plugins: [bundleJitiTransform] })

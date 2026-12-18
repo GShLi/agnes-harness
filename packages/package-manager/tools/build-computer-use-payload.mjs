@@ -6,11 +6,12 @@ import { buildPresentations } from '../../../tools/presentation-build.mjs'
 
 const directory = fileURLToPath(new URL('../bundled-plugins/computer-use/', import.meta.url))
 const source = fileURLToPath(new URL('../../computer-use/', import.meta.url))
-export async function buildComputerUsePayload({ buildClient = true } = {}) {
+export async function buildComputerUsePayload({ buildClient = true, pairedMacOutput } = {}) {
   const license = await readFile(join(source, 'computer-use/node_modules/@sinclair/typebox/license'), 'utf8')
 
   const result = await build({
     entryPoints: [join(source, 'computer-use/src/index.ts')],
+    define: { __AGH_PAIRED_MAC__: pairedMacOutput ? 'true' : 'false' },
     format: 'esm',
     platform: 'browser',
     target: 'es2023',
@@ -31,7 +32,7 @@ export async function buildComputerUsePayload({ buildClient = true } = {}) {
   }
   if (buildClient) await buildPresentations({ names: ['computer-use'] })
   await copyFile(join(source, 'cua-ui/src/agnes.client.json'), join(directory, 'src/agnes.client.json'))
-  const entry = join(directory, 'index.mjs')
+  const entry = join(pairedMacOutput ?? directory, 'index.mjs')
   const temp = entry + '.' + process.pid + '.tmp'
   await writeFile(temp, result.outputFiles[0].contents)
   await rename(temp, entry)

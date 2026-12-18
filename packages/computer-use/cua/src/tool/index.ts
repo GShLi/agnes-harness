@@ -3,6 +3,8 @@ import { CloneType, type TSchema } from '@sinclair/typebox'
 import { Check } from '@sinclair/typebox/value'
 import { requestSchema, type View } from './schema.js'
 
+export { macModelSchema } from './schema.js'
+
 const text = requestSchema('text')
 const vision = requestSchema('vision')
 
