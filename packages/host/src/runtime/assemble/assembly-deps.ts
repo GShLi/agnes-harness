@@ -32,7 +32,10 @@ export type AssemblyCause = Readonly<{
 
 export type AssembleDeps = HostPaths &
   TrajectoryAssemblyOptions & {
-    nativeAction?: (origin: import('@agnes/plugin-runtime/host').RowOrigin) =>
+    nativeAction?: (
+      origin: import('@agnes/plugin-runtime/host').RowOrigin,
+      authority: { integrity: string; current(): boolean },
+    ) =>
       | {
           review: import('@agnes/core').ActionReviewPort
           lifecycle: NonNullable<import('@agnes/extension-api').ProfileManagedInit['nativeActionLifecycle']>

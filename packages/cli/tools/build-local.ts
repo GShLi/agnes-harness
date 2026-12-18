@@ -378,7 +378,7 @@ async function buildLocal(
   const workerSource = existsSync(join(cliRoot, 'launch', 'worker-entry.ts'))
     ? join(cliRoot, 'launch', 'worker-entry.ts')
     : join(repoPackages, 'daemon', 'src', 'worker', 'main.ts')
-  backendBuilds.push(await bundle(workerSource, join(out, 'worker-main.mjs'), defines))
+  backendBuilds.push(await bundle(workerSource, join(out, 'worker-main.mjs'), cliDefines))
   // The public entry names are tiny bootstraps: a module cannot use a compile cache enabled while
   // it is already loading, so each enables it before importing its large bundle.
   for (const name of ['agnes', 'daemon', 'worker'])

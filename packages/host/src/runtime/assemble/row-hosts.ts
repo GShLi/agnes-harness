@@ -38,7 +38,7 @@ export function createRowHosts(
   let sideModels: () => readonly SideModelEntry[] = () => []
   const { subscribeSideModels, notifySideModels } = modelSubscriptions()
   const hostGrants = optionalRowGrants(ctx, pluginCatalogue)
-  const nativeAction = nativeRow(ctx, hostGrants)
+  const nativeAction = nativeRow(ctx, hostGrants, pluginCatalogue)
   const extensionInfo = {
     agnesVersion: deps.agnesVersion ?? '0.0.0',
     apiVersion: API_VERSION,
@@ -288,12 +288,19 @@ function modelSubscriptions() {
   return { subscribeSideModels, notifySideModels }
 }
 
-function nativeRow(ctx: AssemblyContext, grants: ReturnType<typeof optionalRowGrants>) {
-  return (origin: import('@agnes/plugin-runtime/host').RowOrigin) =>
-    !ctx.profile.computerUse.enabled &&
-    origin.mountIdentity &&
-    origin.rowRevision &&
-    grants(origin).nativeAction === true
-      ? ctx.deps.nativeAction?.(origin)
-      : undefined
+function nativeRow(
+  ctx: AssemblyContext,
+  grants: ReturnType<typeof optionalRowGrants>,
+  catalogue: RuntimePluginCatalogue,
+) {
+  return (origin: import('@agnes/plugin-runtime/host').RowOrigin) => {
+    if (!ctx.deps.nativeAction || !origin.mountIdentity || !origin.rowRevision) return
+    const integrity = catalogue.get(origin.packageId, origin.snapshotId)?.snapshot.integrity
+    const current = () =>
+      !ctx.profile.computerUse.enabled &&
+      !ctx.profile.explicitComputerUsePolicy &&
+      catalogue.get(origin.packageId, origin.snapshotId)?.snapshot.integrity === integrity &&
+      grants(origin).nativeAction === true
+    if (integrity && current()) return ctx.deps.nativeAction(origin, { integrity, current })
+  }
 }

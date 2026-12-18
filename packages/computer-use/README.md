@@ -9,8 +9,12 @@ profiles keep their configuration. Legacy approvals and artifacts are separate.
 For a local terminal session, see [macOS 安装、权限引导与操作](cua-macos/README.md).
 The explicit `build:mac-cua` workspace build routes `agh computer-use` to the
 verified Mac app before profile or daemon startup. Each write to the app chosen
-by the user requires a local confirmation. Regular builds and model sessions
-retain their existing routing.
+by the user requires a local confirmation. Regular builds retain their existing routing.
+With the optional plugin explicitly installed and trusted, an attended local-dev
+session can also use the paired debug app. An explicit desktop policy blocks this
+development path. The gated chat test uses a loopback protocol fixture, an isolated
+daemon and two real AppKit windows. Run it after installing the matching helper
+with `AGH_CUA_MACOS_CHAT=1 node tools/toolchain/run.mjs exec vitest run packages/cli/test/mac-native-chat.e2e.test.ts --maxWorkers=1`.
 
 ## What runs here
 

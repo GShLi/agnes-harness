@@ -277,7 +277,7 @@ export async function assembleRequestPrefix(
   merged.sections = hookContext.sections
   if (
     !s.computerUseAllowed({ route: ctx.model.route, model: ctx.model.model }) &&
-    t.snapshot.byName.has('computer_use')
+    t.snapshot.byName.get('computer_use')?.meta.requiresImageInput === true
   )
     merged.sections.push({
       id: 'core:computer-use-model',

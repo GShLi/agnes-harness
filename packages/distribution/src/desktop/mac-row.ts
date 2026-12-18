@@ -1,0 +1,337 @@
+import { randomUUID } from 'node:crypto'
+import type { ActionReviewCall, ActionReviewPort } from '@agnes/core'
+import { createRuntime, digest } from '@agnes/cua'
+import { parseRequest } from '@agnes/cua/tool'
+import type { Call } from '@agnes/cua-contract'
+import { createProvider, macDevelopmentDial } from '@agnes/cua-macos'
+import type { ProfileManagedInit } from '@agnes/extension-api'
+import type { RowOrigin } from '@agnes/plugin-runtime/host'
+import { createDesktopAdmission } from './admission.js'
+import { createDesktopBindings } from './bindings.js'
+import { acquireMacDevice } from './mac-device.js'
+import { type MacPayload, macArchitecture } from './mac-install.js'
+
+type Authority = { integrity: string; current(): boolean }
+type Lifecycle = NonNullable<ProfileManagedInit['nativeActionLifecycle']>
+const allowedActions = [
+  'list_apps',
+  'find_apps',
+  'get_app',
+  'list_windows',
+  'capture',
+  'invoke',
+  'set_value',
+  'select_text',
+  'type',
+] as const
+
+function check(condition: unknown): asserts condition {
+  if (!condition) throw new Error('NATIVE_UNAVAILABLE')
+}
+async function unavailable(): Promise<never> {
+  throw new Error('UNAVAILABLE')
+}
+
+// One managed resource per verified executable mount. The Host supplies both
+// the package digest and a live grant check, never the optional plugin.
+export function macNativeAction(payload: MacPayload, profile: string) {
+  const rows = new Map<string, ReturnType<typeof createRow>>()
+  return (origin: RowOrigin, authority: Authority) => {
+    if (
+      origin.packageId !== '@agnes/computer-use' ||
+      origin.rowId !== 'ext:agnes.computer-use/main' ||
+      origin.exportName !== 'main' ||
+      origin.trustTier !== 'third-party' ||
+      !origin.rowRevision ||
+      !origin.mountIdentity ||
+      !origin.snapshotId ||
+      !authority.integrity ||
+      !authority.current()
+    )
+      return
+    const key = digest([origin.snapshotId, origin.rowRevision, origin.mountIdentity, authority.integrity])
+    let row = rows.get(key)
+    if (!row) {
+      row = createRow(payload, profile, origin, authority, key, () => rows.delete(key))
+      rows.set(key, row)
+    }
+    return row
+  }
+}
+
+function createRow(
+  payload: MacPayload,
+  profile: string,
+  origin: RowOrigin,
+  authority: Authority,
+  generation: string,
+  retire: () => void,
+) {
+  const instanceId = randomUUID()
+  const identity = { generation, instanceId, integrity: authority.integrity }
+  const controller = new AbortController()
+  let opened = false
+  let busy = false
+  let uncertain = false
+  let active: Awaited<ReturnType<typeof connect>> | undefined
+  let pending: ReturnType<typeof connect> | undefined
+  let timer: NodeJS.Timeout | undefined
+  const current = () => opened && !controller.signal.aborted && !uncertain && authority.current()
+  const touch = () => {
+    clearTimeout(timer)
+    timer = setTimeout(() => void drain(), 120000)
+    timer.unref()
+  }
+  let retiring: Promise<void> | undefined
+  function drain() {
+    if (retiring) return retiring
+    clearTimeout(timer)
+    retiring = Promise.resolve()
+      .then(async () => {
+        const session = active ?? (await pending?.catch(() => undefined))
+        active = undefined
+        pending = undefined
+        try {
+          await session?.close()
+        } catch {
+          uncertain = true
+        }
+      })
+      .finally(() => {
+        retiring = undefined
+      })
+    return retiring
+  }
+  const lifecycle: Lifecycle = {
+    async open(signal) {
+      signal.throwIfAborted()
+      check(!controller.signal.aborted && authority.current())
+      opened = true
+      signal.addEventListener(
+        'abort',
+        () => {
+          controller.abort()
+          void drain()
+        },
+        { once: true },
+      )
+    },
+    snapshot: () => ({ enabled: current(), paired: !!active, cleanup: uncertain ? 'unknown' : 'clear' }),
+    async close() {
+      opened = false
+      controller.abort()
+      await drain()
+      if (!uncertain) retire()
+      return { state: uncertain ? 'unknown' : 'settled' }
+    },
+  }
+  const review: ActionReviewPort = {
+    ...identity,
+    async prepare(id, input, signal) {
+      check(current() && !busy && !retiring)
+      busy = true
+      try {
+        const r = parseRequest(input, 'text')
+        if (!active) {
+          check(r.action === 'find_apps' && r.query === 'AGH Computer Use')
+          const start = connect(
+            { payload, profile, origin, identity, id, current, stop: () => void drain() },
+            AbortSignal.any([signal, controller.signal]),
+          )
+          pending = start
+          try {
+            active = await start
+          } finally {
+            pending = undefined
+          }
+        }
+        check(active && current() && !retiring)
+        touch()
+        return await active.review.prepare(id, input, signal)
+      } finally {
+        busy = false
+      }
+    },
+    recheck(...args) {
+      check(active && current() && !retiring)
+      return active.review.recheck(...args)
+    },
+    commitCheck(...args) {
+      return !!active && current() && !retiring && active.review.commitCheck(...args)
+    },
+    issuePermit(...args) {
+      check(active && current() && !retiring)
+      return active.review.issuePermit(...args)
+    },
+    invocation(token) {
+      check(active && current() && !retiring)
+      return active.review.invocation(token)
+    },
+  }
+  return { review, lifecycle }
+}
+
+type Scope = {
+  payload: MacPayload
+  profile: string
+  origin: RowOrigin
+  identity: Pick<ActionReviewPort, 'generation' | 'instanceId' | 'integrity'>
+  id: ActionReviewCall
+  current(): boolean
+  stop(): void
+}
+
+async function connect(scope: Scope, signal: AbortSignal) {
+  const { id, profile, origin, identity } = scope
+  const { generation, instanceId } = identity
+  check(origin.mountIdentity)
+  const { verified, release } = acquireMacDevice(scope.payload)
+  const owner: Call = {
+    actor: id.actor,
+    session: id.session,
+    lane: id.lane,
+    profile,
+    generation,
+    definitionFingerprint: id.definitionFingerprint,
+    device: 'mac',
+    desktop: 'console',
+    rootId: randomUUID(),
+    toolUseId: id.toolUseId,
+    cancelEpoch: 0,
+    permissionMode: 'step',
+  }
+  let live = true
+  let app: string | undefined
+  const current = () => live && scope.current()
+  const allowed = (value: string) => current() && app === value
+  const bindings = createDesktopBindings({
+    owner,
+    helperBuild: verified.helperBuild,
+    allowedActions,
+    current,
+    revision: (value) => (allowed(value) ? 1 : 0),
+    content() {
+      throw new Error('NO_DRAFT')
+    },
+    ordinary: (_, r, value) =>
+      allowed(value) && ['invoke', 'set_value', 'select_text', 'type'].includes(r.action),
+    ports: {
+      async readGrant(call, identity) {
+        if (call.session !== owner.session || !allowed(identity)) return { access: 'denied', revision: 0 }
+        return {
+          access: 'granted',
+          identity,
+          revision: 1,
+          term: { lifetime: 'session', session: owner.session },
+          scope: { mode: 'step', operations: 'ordinary', readModes: ['ax'], destinations: ['model'] },
+        }
+      },
+      advance: unavailable,
+      loadHandoff: unavailable,
+      revoke: unavailable,
+      changeGrant: unavailable,
+      park: unavailable,
+      evidence: { append: unavailable, list: unavailable, fetch: unavailable, invalidate: unavailable },
+    },
+  })
+  try {
+    const provider = createProvider(
+      macDevelopmentDial(
+        {
+          ...verified,
+          allowedActions,
+          consume: bindings.consume,
+          grantCurrent: (_, revision) => current() && !!app && revision === 1,
+        },
+        { kind: 'sample' },
+      ),
+    )
+    const conn = await provider.connect(
+      {
+        platform: 'darwin',
+        arch: macArchitecture(),
+        device: owner.device,
+        desktop: owner.desktop,
+        helperBuild: verified.helperBuild,
+        manifestDigest: verified.manifestDigest,
+        protocol: 1,
+      },
+      signal,
+    )
+    const service = createRuntime(
+      {
+        ...bindings.ports,
+        async publish(...args) {
+          const data = await bindings.ports.publish(...args)
+          if ('apps' in data && data.apps.length) {
+            check(data.apps.length === 1 && data.apps[0]?.app && (!app || data.apps[0].app === app))
+            app = data.apps[0].app
+          }
+          return data
+        },
+      },
+      conn,
+    )
+    const view = {
+      activation: origin.mountIdentity,
+      incarnation: instanceId,
+      epoch: 1,
+      fingerprint: id.definitionFingerprint,
+      generation,
+      profile,
+      session: id.session,
+      lane: id.lane,
+      actor: id.actor,
+    }
+    const review = createDesktopAdmission({
+      ...identity,
+      service,
+      bind(next) {
+        check(next.org === id.org && current())
+        return { call: { ...owner, toolUseId: next.toolUseId }, view }
+      },
+      publication: () => {
+        const valid = current()
+        return {
+          ...view,
+          packageId: origin.packageId,
+          rowId: origin.rowId,
+          exportName: origin.exportName,
+          runtime: 'in-process',
+          toolName: 'computer_use',
+          definitionCount: 1,
+          abi: 1,
+          canonicalSource: true,
+          pairedDigest: true,
+          releaseGrant: valid,
+          enabled: valid,
+          currentOwner: valid,
+          published: valid,
+          ready: valid,
+          desktopEligible: live,
+          ambiguousShutdown: false,
+        }
+      },
+      current: bindings.current,
+      issue: bindings.issue,
+      requestAccess: async () => false,
+      summary: (_, r) => r.subject.effects.join(' '),
+    })
+    return {
+      review,
+      async close() {
+        live = false
+        try {
+          await service.close()
+        } finally {
+          bindings.close()
+          release()
+        }
+      },
+    }
+  } catch (error) {
+    bindings.close()
+    release()
+    throw error
+  }
+}
