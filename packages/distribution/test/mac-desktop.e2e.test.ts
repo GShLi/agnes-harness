@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { createHash, createPublicKey, randomUUID } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -17,7 +17,7 @@ const base = fileURLToPath(
 )
 const sha = (v: Buffer) => createHash('sha256').update(v).digest('hex')
 
-it.skipIf(process.platform !== 'darwin' || !existsSync(join(base, 'staged/manifest.json')))(
+it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
   'operates the staged macOS helper through the reviewed plugin and invalidates a prepared write on revocation',
   async () => {
     const read = (name: string) => readFileSync(join(base, 'staged', name))

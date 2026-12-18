@@ -11,7 +11,8 @@
     "typecheck": "tsc -b",
     "build:native": "node scripts/build-native.mjs",
     "stage": "node scripts/stage.mjs",
-    "verify": "node scripts/verify.mjs"
+    "verify": "node scripts/verify.mjs",
+    "test:native": "node scripts/acceptance.mjs"
   },
   "dependencies": {
     "@agnes/cua-contract": "workspace:*",

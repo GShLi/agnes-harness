@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { createHash, randomUUID, verify } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -12,7 +12,7 @@ const dir = fileURLToPath(new URL(`../dist/native/darwin-${process.arch}/`, impo
 const sha = (data: Buffer) => createHash('sha256').update(data).digest('hex')
 const stage = (name: string) => readFileSync(join(dir, 'staged', name))
 
-it.skipIf(process.platform !== 'darwin' || !existsSync(join(dir, 'staged/manifest.json')))(
+it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
   'runs the signed app against two isolated AppKit windows and verifies background changes',
   async () => {
     const raw = stage('manifest.json')
@@ -95,6 +95,8 @@ it.skipIf(process.platform !== 'darwin' || !existsSync(join(dir, 'staged/manifes
           })
         const apps = await read({ action: 'list_apps' })
         if (!('apps' in apps.data) || apps.data.apps.length !== 1) throw new Error('No isolated app')
+        const query = apps.data.apps[0].label
+        expect((await read({ action: 'find_apps', query })).data).toEqual(apps.data)
         const selected = await read({
           action: 'get_app',
           app: apps.data.apps[0].app,
@@ -108,6 +110,8 @@ it.skipIf(process.platform !== 'darwin' || !existsSync(join(dir, 'staged/manifes
         expect(windows.map((w) => w.label).sort()).toEqual(['Sample A', 'Sample B'])
         const target = windows.find((w) => w.label === 'Sample A')?.target ?? ''
         const other = windows.find((w) => w.label === 'Sample B')?.target ?? ''
+        const caps = await conn.probe(lease, target, signal)
+        expect(caps.map((item) => item.action)).toEqual(expect.arrayContaining(allowedActions))
         const capture = async (target: string) => {
           const shot = await read({ action: 'capture', mode: 'ax', target })
           if (!('elements' in shot.data) || !shot.rev) throw new Error('No tree')
@@ -163,7 +167,7 @@ it.skipIf(process.platform !== 'darwin' || !existsSync(join(dir, 'staged/manifes
           textRef: 'draft',
         } as const
         await run(before, write, 'Hello 👩🏽‍🔬\n世界')
-        await expect(run(before, write, 'duplicate')).rejects.toThrow()
+        await expect(run(before, write, 'duplicate')).rejects.toThrow('STALE_TARGET')
         const after = await capture(target)
         const editor = after.elements.find((e) => e.role === 'AXTextArea')
         expect(editor?.textRef).toBeTruthy()
@@ -184,6 +188,29 @@ it.skipIf(process.platform !== 'darwin' || !existsSync(join(dir, 'staged/manifes
           observation: fresh.observation,
           element: checkbox.element,
         })
+        const checkBoxRef = (tree: typeof before) => {
+          const box = tree.elements.find((e) => e.role === 'AXCheckBox')
+          if (!box) throw new Error('Missing checkbox')
+          return { target, observation: tree.observation, element: box.element }
+        }
+        const observed = await capture(target)
+        const ref = checkBoxRef(observed)
+        const actions = await read({ action: 'list_actions', ...ref })
+        if (!('actions' in actions.data)) throw new Error('Missing actions')
+        const { actionRef, schemaRevision } = actions.data.actions[0]
+        const schema = await read({ action: 'get_action_schema', ...ref, actionRef })
+        expect(schema.data).toMatchObject({ name: 'AXPress', schemaRevision, actionRef })
+        const press = { action: 'perform_action', ...ref, actionRef, schemaRevision } as const
+        await expect(run(observed, { ...press, schemaRevision: randomUUID() })).rejects.toThrow('DENIED')
+        await run(observed, press)
+        const next = await capture(target)
+        await run(next, {
+          action: 'click',
+          ...checkBoxRef(next),
+          button: 'left',
+          count: 1,
+          interaction: 'background',
+        })
         const untouched = protectedTree.elements.find((e) => e.role === 'AXTextArea')
         await expect(
           run(
@@ -196,11 +223,21 @@ it.skipIf(process.platform !== 'darwin' || !existsSync(join(dir, 'staged/manifes
             },
             'overwrite',
           ),
-        ).rejects.toThrow()
+        ).rejects.toThrow('DENIED')
         const image = await read({ action: 'capture', mode: 'som', target, maxEdge: 640 })
         expect(image.privateImage?.slice(0, 4)).toEqual(Buffer.from([137, 80, 78, 71]))
         image.privateImage?.fill(0)
+        const current = await capture(target)
+        const wait = { action: 'wait', target, after: current.observation, condition: 'tree' } as const
+        expect((await read({ ...wait, timeoutMs: 200 })).data).toMatchObject({
+          changed: false,
+          matched: false,
+          timedOut: true,
+        })
+        const pending = expect(read({ ...wait, timeoutMs: 4000 })).rejects.toThrow('CANCELLED')
+        await new Promise((resolve) => setTimeout(resolve, 100))
         const stop = await conn.interrupt({ leaseId: lease.id, epoch: 1 }, 'revoke', signal)
+        await pending
         expect(stop).toMatchObject({ cleanup: 'clear', inFlight: [] })
         await expect(capture(target)).rejects.toThrow()
         await conn.close(lease, signal)
