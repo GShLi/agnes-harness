@@ -10,6 +10,7 @@ import type {
   WriteOp,
 } from '@agnes/cua-contract'
 import { assertReadPayload, assertReadResult } from '@agnes/cua-contract/wire'
+import { retain } from './history.js'
 import { accessFor, verifySend } from './policy.js'
 import { check, type Pending } from './review.js'
 
@@ -115,6 +116,7 @@ export async function write(
       : undefined
   if (content !== undefined)
     check(Buffer.byteLength(content) <= 4096 && (action !== 'type' || !/[\r\n\t]/u.test(content)))
+  await retain(p, commit, conn, ports, 'before', signal)
   await revalidate()
   signal.throwIfAborted()
   let receipt: Receipt = {
@@ -214,6 +216,7 @@ export async function write(
       )
       verified = verifySend(evidence)
     }
+    await retain(p, commit, conn, ports, 'after', signal)
     const latest = await ports.readGrant(call, subject.appIdentity, signal)
     check(
       accessFor(call.permissionMode, subject.appIdentity, latest, call.session) === 'granted' &&

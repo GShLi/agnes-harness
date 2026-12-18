@@ -139,7 +139,7 @@ export function createDesktopEvidence(authority: EvidenceAuthority) {
   async function save(
     input: Principal,
     data: EvidenceStep,
-    take: () => Promise<Uint8Array>,
+    take: (checkConsent: () => void) => Promise<Uint8Array>,
     signal: AbortSignal,
     requested?: Shot,
   ) {
@@ -178,7 +178,14 @@ export function createDesktopEvidence(authority: EvidenceAuthority) {
     if (!written.changes || initial !== 'pending') return
     let pixels: Uint8Array | undefined
     try {
-      pixels = await take()
+      pixels = await take(() => {
+        signal.throwIfAborted()
+        const row = db.prepare('SELECT state FROM desktop_history WHERE id=?').get(id)
+        check(
+          row?.state === 'pending' &&
+            state(s, { id, meta, expires, consent, state: 'pending' }, binding) === 'pending',
+        )
+      })
       signal.throwIfAborted()
       const status = state(s, { id, meta, expires, consent, state: 'pending' }, binding)
       if (status !== 'pending') return clear(id, status)

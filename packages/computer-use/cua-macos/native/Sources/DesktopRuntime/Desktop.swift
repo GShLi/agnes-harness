@@ -73,6 +73,7 @@ final class Desktop {
         "canRequest": true, "canExecute": true, "status": "supported", "limits": Object(),
       ]
       if let variant { row["variant"] = variant }
+      if variant == "vision" && ownedSample { row["limits"] = ["historyMaskVersion": 1] }
       items.append(row)
     }
     for action in ["list_apps", "find_apps", "get_app"] { add(action, "NSWorkspace") }
@@ -181,7 +182,14 @@ final class Desktop {
     try demand(["ax", "vision", "som"].contains(mode) && scopes.contains(mode))
     let depth = r["depth"] == nil ? 8 : try r.number("depth")
     let limit = r["limit"] == nil ? 200 : try r.number("limit")
-    let controls = mode == "vision" ? [] : try identity.window.snapshot(depth: depth, limit: limit)
+    let history = scopes.contains("historyScreenshots")
+    if history {
+      try demand(
+        ownedSample && mode == "vision" && scopes == ["vision", "historyScreenshots"]
+          && (r["maxEdge"] as? Int) == 320 && r["depth"] == nil && r["limit"] == nil)
+    }
+    let controls =
+      mode == "vision" && !history ? [] : try identity.window.snapshot(depth: depth, limit: limit)
     let nodes = controls.map(ElementState.init)
     var frame: Frame?
     if mode != "ax" {
@@ -189,8 +197,21 @@ final class Desktop {
       captures.removeAll { $0 + .seconds(3600) <= .now }
       try demand(captures.count < 120)
       captures.append(.now)
+      var reveal: CGRect?
+      if history {
+        // The isolated sample contains exactly one non-sensitive checkbox.
+        // No text, window decorations or other pixels may leave this process.
+        let boxes = nodes.filter { $0.control.role == kAXCheckBoxRole }
+        guard boxes.count == 1, let rect = boxes[0].frame, identity.rect.contains(rect),
+          rect.width <= 190, rect.height <= 36,
+          !nodes.contains(where: {
+            $0.control.role == kAXTextAreaRole && ($0.frame?.intersects(rect) ?? true)
+          })
+        else { throw Refusal.forbidden }
+        reveal = rect
+      }
       frame = try identity.window.captureBlocking(
-        maxEdge: r["maxEdge"] == nil ? 1456 : try r.number("maxEdge"))
+        maxEdge: r["maxEdge"] == nil ? 1456 : try r.number("maxEdge"), reveal: reveal)
       try identity.check()
       for el in nodes { try el.validate() }
     }
@@ -203,7 +224,7 @@ final class Desktop {
     let obs = Observation(
       target: target, window: identity, elements: nodes, depth: depth, limit: limit, revision: rev,
       expires: .now + .milliseconds(duration))
-    observations[target] = obs
+    if !history { observations[target] = obs }
     var result: Object = [
       "mode": mode, "target": target, "observation": obs.id, "validForMs": duration,
       "integrity": "partial", "truncated": true,

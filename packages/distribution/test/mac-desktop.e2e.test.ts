@@ -1,15 +1,16 @@
 import { execFileSync } from 'node:child_process'
-import { createHash, createPublicKey, randomUUID } from 'node:crypto'
+import { createHash, createPublicKey, randomBytes, randomUUID } from 'node:crypto'
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
 import { createToolDefinition } from '@agnes/computer-use'
 import { validateDistribution } from '@agnes/computer-use/host'
 import { createProvider, macDevelopmentDial } from '@agnes/cua-macos'
 import { syntheticCall as call, syntheticDesktop } from '@agnes/cua-testkit'
 import { expect, it } from 'vitest'
-import { createDesktopBindings, createDesktopGrants } from '../src/desktop/index.js'
+import { createDesktopBindings, createDesktopEvidence, createDesktopGrants } from '../src/desktop/index.js'
 import { metadata, setup } from './fixtures/desktop.js'
 
 const base = fileURLToPath(
@@ -46,6 +47,7 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
       },
     )
     const dir = mkdtempSync(join(realpathSync(tmpdir()), 'agh-plugin-'))
+    const db = new DatabaseSync(':memory:')
     try {
       execFileSync('/usr/bin/unzip', ['-q', join(base, 'staged/helper.zip'), '-d', dir])
       const app = join(dir, bundle.manifest.entry)
@@ -72,6 +74,20 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
           await assembly.control(call.session, 'stop', signal)
         },
       })
+      const history = createDesktopEvidence({
+        db,
+        key: randomBytes(32),
+        visible: (owner) => owner.session === call.session,
+        authorize: (_, step) =>
+          step.appIdentity === identity
+            ? {
+                revision: 1,
+                grantRevision: revision,
+                readPixels: true,
+                historyScreenshots: true,
+              }
+            : undefined,
+      })
       const bindings = createDesktopBindings({
         owner: call,
         helperBuild,
@@ -83,7 +99,7 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
           return '已确认的测试文字'
         },
         ordinary: (_, request) => request.action === 'set_value' || request.action === 'invoke',
-        ports: { ...syntheticDesktop().ports, readGrant: grants.readGrant },
+        ports: { ...syntheticDesktop().ports, evidence: history, readGrant: grants.readGrant },
       })
       const provider = createProvider(
         macDevelopmentDial({
@@ -138,6 +154,7 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
       const { review, lifecycle } = native
       const tool = createToolDefinition('text')
       let seq = 0
+      let written = ''
       async function run(input: Record<string, string | boolean>, revoke = false) {
         const invocation = { ...id, toolUseId: randomUUID() }
         let prepared = await review.prepare(invocation, input, signal)
@@ -174,6 +191,10 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
         } as never)
         const value = JSON.parse(result.content[0].text)
         expect(value).toMatchObject({ ok: true, action: input.action })
+        if (input.action === 'set_value') {
+          written = invocation.toolUseId
+          expect(JSON.stringify(result)).not.toMatch(/privateImage|historyScreenshots|imageRef|iVBOR/)
+        }
         return value.data
       }
       try {
@@ -199,15 +220,28 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
           textRef: 'approved-text',
         })
         expect(result.verification).toBe('confirmed')
+        const photos = await history.list(call, written)
+        expect(photos).toMatchObject([
+          { phase: 'before', state: 'available' },
+          { phase: 'after', state: 'available' },
+        ])
+        const ticket = history.issue(call, photos[0].id, 'thumb')
+        const image = await history.fetch(call, photos[1].id, 'detail', signal)
+        expect(image.subarray(0, 4)).toEqual(Buffer.from([137, 80, 78, 71]))
+        expect(Buffer.from(image).readUInt32BE(16)).toBeLessThanOrEqual(320)
+        image.fill(0)
         const after = await run(capture)
         expect(after.elements.find((e: { role: string }) => e.role === 'AXTextArea').textRef).toBeTruthy()
         const box = after.elements.find((e: { role: string }) => e.role === 'AXCheckBox')
         await run({ action: 'invoke', target, observation: after.observation, element: box.element }, true)
+        expect(() => history.redeem(call, ticket, signal)).toThrow()
+        expect((await history.list(call, written)).map((p) => p.state)).toEqual(['revoked', 'revoked'])
       } finally {
         bindings.close()
         expect(await lifecycle.close('exit')).toEqual({ state: 'settled' })
       }
     } finally {
+      db.close()
       rmSync(dir, { recursive: true, force: true })
     }
   },

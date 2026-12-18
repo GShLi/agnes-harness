@@ -34,7 +34,7 @@ extension WindowRef {
     return match
   }
 
-  func capture(maxEdge: Int) async throws -> Frame {
+  func capture(maxEdge: Int, reveal: CGRect?) async throws -> Frame {
     guard (8...1456).contains(maxEdge) else { throw Refusal.forbidden }
     let source = try await resolve()
     let filter = SCContentFilter(desktopIndependentWindow: source)
@@ -57,8 +57,15 @@ extension WindowRef {
     guard after.windowID == source.windowID, after.frame == bounds, after.title == source.title,
       ContinuousClock.now < start + .seconds(3), image.width == config.width,
       image.height == config.height,
-      hasContent(image),
-      let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]),
+      hasContent(image)
+    else { throw Refusal.unavailable }
+    let safe: CGImage
+    if let reveal {
+      safe = try maskedWindow(image, bounds: bounds, reveal: reveal)
+    } else {
+      safe = image
+    }
+    guard let png = NSBitmapImageRep(cgImage: safe).representation(using: .png, properties: [:]),
       png.count <= 4 * 1024 * 1024
     else { throw Refusal.unavailable }
     return Frame(
@@ -87,11 +94,11 @@ extension WindowRef {
     var frame: Frame?
     let done = DispatchSemaphore(value: 0)
   }
-  func captureBlocking(maxEdge: Int) throws -> Frame {
+  func captureBlocking(maxEdge: Int, reveal: CGRect?) throws -> Frame {
     let box = ResultBox()
     let task = Task.detached {
       defer { box.done.signal() }
-      box.frame = try? await self.capture(maxEdge: maxEdge)
+      box.frame = try? await self.capture(maxEdge: maxEdge, reveal: reveal)
     }
     defer { task.cancel() }
     guard box.done.wait(timeout: .now() + 3.5) == .success, let result = box.frame else {
@@ -99,4 +106,29 @@ extension WindowRef {
     }
     return result
   }
+}
+
+// AX and SCWindow use upper-left screen coordinates. Core Graphics uses a
+// lower-left drawing origin. Round inward so edge pixels remain concealed.
+func maskedWindow(_ image: CGImage, bounds: CGRect, reveal: CGRect) throws -> CGImage {
+  guard !bounds.isEmpty, bounds.contains(reveal), !reveal.isEmpty,
+    let canvas = CGContext(
+      data: nil, width: image.width, height: image.height,
+      bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+  else { throw Refusal.forbidden }
+  let extent = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+  let xScale = extent.width / bounds.width
+  let yScale = extent.height / bounds.height
+  let visible = CGRect(
+    x: (reveal.minX - bounds.minX) * xScale, y: (bounds.maxY - reveal.maxY) * yScale,
+    width: reveal.width * xScale, height: reveal.height * yScale
+  ).insetBy(dx: 2, dy: 2)
+  guard !visible.isEmpty else { throw Refusal.forbidden }
+  canvas.setFillColor(gray: 0.2, alpha: 1)
+  canvas.fill(extent)
+  canvas.clip(to: visible)
+  canvas.draw(image, in: extent)
+  guard let masked = canvas.makeImage() else { throw Refusal.unavailable }
+  return masked
 }

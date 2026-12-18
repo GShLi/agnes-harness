@@ -540,7 +540,7 @@ export interface EvidenceStore {
   record?(
     owner: Principal,
     step: EvidenceStep,
-    captureMasked: () => Promise<Uint8Array>,
+    captureMasked: (checkConsent: () => void) => Promise<Uint8Array>,
     signal: AbortSignal,
   ): Promise<void>
   append(owner: Principal, meta: Shot & EvidenceStep, maskedBytes: Uint8Array): Promise<void>
