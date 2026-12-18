@@ -2,7 +2,14 @@ import type { Action, Request } from '@agnes/cua-contract'
 import type { TSchema } from '@sinclair/typebox'
 import { Value } from '@sinclair/typebox/value'
 import { describe, expect, it } from 'vitest'
-import { parseRequest, toolDescription, toolSchema } from '../src/tool/index.js'
+import {
+  macModelSchema,
+  macToolSchema,
+  parseMacRequest,
+  parseRequest,
+  toolDescription,
+  toolSchema,
+} from '../src/tool/index.js'
 
 const target = 'w'
 const observation = 'o'
@@ -70,6 +77,50 @@ describe('computer_use tool', () => {
         expect(() => parseRequest(forged, view)).toThrow('INVALID_REQUEST')
       }
     }
+  })
+
+  it('exposes only the fields of the selected Mac action under a single object root', () => {
+    const schema = macModelSchema()
+    expect(Object.keys(schema.properties)).toEqual(['request'])
+    const executable = macToolSchema()
+    const list = examples.list_apps
+    const actions = [
+      list,
+      examples.find_apps,
+      examples.get_app,
+      examples.list_windows,
+      examples.capture,
+      examples.set_value,
+      examples.invoke,
+      { action: 'select_text', ...element, textRef: 'location', selection: 'text' },
+    ]
+    for (const request of actions) {
+      expect(Value.Check(schema, { request }), request.action).toBe(true)
+      for (const args of [request, { request }]) {
+        expect(Value.Check(executable, args)).toBe(true)
+        expect(parseMacRequest(args)).toEqual(request)
+      }
+      expect(Value.Check(schema, { request: { ...request, pid: 1 } })).toBe(false)
+      for (const [key, value] of Object.entries(request)) {
+        if (key !== 'action')
+          expect(Value.Check(schema, { request: { ...list, [key]: value } }), key).toBe(false)
+      }
+    }
+    for (const args of [
+      { request: list, query: '' },
+      { request: { ...list, query: 'unrelated' } },
+      { request: list, action: 'set_value' },
+      { ...list, query: 'unrelated' },
+      { request: examples.launch_app },
+    ]) {
+      expect(Value.Check(schema, args)).toBe(false)
+      expect(Value.Check(executable, args)).toBe(false)
+      expect(() => parseMacRequest(args)).toThrow('INVALID_REQUEST')
+    }
+    expect(Value.Check(schema, { request: { ...list, app: null } })).toBe(false)
+    expect(Value.Check(schema, { request: { action: 'get_app' } })).toBe(false)
+    expect(Value.Check(schema, { request: { ...examples.get_app, ensureRunning: true } })).toBe(false)
+    expect(Value.Check(schema, { request: { action: 'capture', target, mode: 'ax' } })).toBe(true)
   })
 
   it('removes every visual variant from text discovery and execution', () => {

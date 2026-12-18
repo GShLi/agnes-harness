@@ -3,11 +3,12 @@ import { isDeepStrictEqual as equal } from 'node:util'
 import { type NativePublication, pluginGate, type ViewBinding } from '@agnes/computer-use/host'
 import type { ActionPermitProof, ActionReady, ActionReviewCall, ActionReviewPort } from '@agnes/core'
 import { digest } from '@agnes/cua'
-import { parseRequest } from '@agnes/cua/tool'
+import { parseMacRequest, parseRequest } from '@agnes/cua/tool'
 import type { Call, Commit, ComputerUseService, Ready, Review } from '@agnes/cua-contract'
 import type { JsonValue } from '@agnes/protocol'
 
 export interface DesktopAdmissionOptions {
+  pairedMac?: true
   integrity: string
   generation: string
   instanceId: string
@@ -76,7 +77,9 @@ export function createDesktopAdmission(options: DesktopAdmissionOptions): Action
     instanceId,
     async prepare(id, input, signal) {
       const { call, view } = binding(id)
-      const request = parseRequest(input, id.imageInput ? 'vision' : 'text')
+      const request = options.pairedMac
+        ? parseMacRequest(input)
+        : parseRequest(input, id.imageInput ? 'vision' : 'text')
       const review = await service.prepare(call, request, signal)
       if (review.kind === 'deny') return review
       if (review.kind === 'access') {

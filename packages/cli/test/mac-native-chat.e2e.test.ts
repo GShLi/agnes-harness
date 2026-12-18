@@ -10,6 +10,7 @@ import { readDaemonDiscovery, resolveDaemonScope } from '@agnes/daemon'
 import { initializeHome } from '@agnes/host'
 import { demoProvider } from '@agnes/package-manager'
 import { createClient, memoryJournal } from '@agnes/sdk'
+import { Ajv2020 } from 'ajv/dist/2020.js'
 import { expect, it } from 'vitest'
 
 type ProviderMessage = {
@@ -31,12 +32,20 @@ async function chatProvider() {
     const body = JSON.parse(Buffer.concat(chunks).toString()) as {
       model: string
       messages: ProviderMessage[]
-      tools?: Array<{ function: { name: string; parameters: unknown; description: string } }>
+      tools?: Array<{
+        function: { name: string; parameters: Record<string, unknown>; description: string }
+      }>
     }
     const tool = body.tools?.find((t) => t.function.name === 'computer_use')?.function
+    const accepts = tool && new Ajv2020({ strict: false }).compile(tool.parameters)
     if (
       tool &&
-      (!tool.description.includes('data.input') || JSON.stringify(tool.parameters).includes('launch_app'))
+      accepts &&
+      (!tool.description.includes('data.input') ||
+        JSON.stringify(tool.parameters).includes('launch_app') ||
+        !accepts({ request: { action: 'list_apps' } }) ||
+        accepts({ request: { action: 'list_apps', query: 'extra' } }) ||
+        accepts({ request: { action: 'list_apps' }, instance: 'extra' }))
     )
       actions.push('wrong Mac tool view')
     const results = body.messages.filter((m) => m.role === 'tool')
@@ -75,7 +84,9 @@ async function chatProvider() {
               : last?.action === 'set_value' && data?.target
                 ? { action: 'capture', target: data.target, mode: 'ax' }
                 : undefined
-    if (args?.action === 'set_value') expectedWrite = args
+    const input = { request: args }
+    if (args && accepts && !accepts(input)) actions.push('invalid advertised action')
+    if (args?.action === 'set_value') expectedWrite = input
     if (
       last?.action === 'capture' &&
       actions.includes('set_value') &&
@@ -92,7 +103,7 @@ async function chatProvider() {
               index: 0,
               id: 'call-' + results.length,
               type: 'function',
-              function: { name: 'computer_use', arguments: JSON.stringify(args) },
+              function: { name: 'computer_use', arguments: JSON.stringify(input) },
             },
           ],
         }

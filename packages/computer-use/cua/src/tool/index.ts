@@ -1,10 +1,11 @@
 import type { ReadOp, Request } from '@agnes/cua-contract'
 import { CloneType, type TSchema } from '@sinclair/typebox'
 import { Check } from '@sinclair/typebox/value'
-import { requestSchema, type View } from './schema.js'
+import { macActions, requestSchema, type View } from './schema.js'
 
-export { macModelSchema } from './schema.js'
+export { macModelSchema, macToolSchema } from './schema.js'
 
+const mac = macActions()
 const text = requestSchema('text')
 const vision = requestSchema('vision')
 
@@ -66,6 +67,28 @@ function checkData(value: unknown, depth = 0): void {
     if (!descriptor?.enumerable || !Object.hasOwn(descriptor, 'value')) invalid()
     checkData(descriptor.value, depth + 1)
   }
+}
+
+// Preserve the original envelope for Core's argument digest. Unwrap only
+// to classify and prepare an action, never to discard unknown fields.
+function macBody(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || !Object.hasOwn(raw, 'request')) return raw
+  const proto = Object.getPrototypeOf(raw)
+  const field = Object.getOwnPropertyDescriptor(raw, 'request')
+  if (
+    (proto !== Object.prototype && proto !== null) ||
+    Reflect.ownKeys(raw).length !== 1 ||
+    !field?.enumerable ||
+    !Object.hasOwn(field, 'value')
+  )
+    return invalid()
+  return field.value
+}
+
+export function parseMacRequest(raw: unknown): Request {
+  const request = parseRequest(macBody(raw), 'text')
+  if (!Check(mac, request)) invalid()
+  return request
 }
 
 export function parseRequest(raw: unknown, view: View): Request {

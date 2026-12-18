@@ -149,31 +149,37 @@ export function requestSchema(view: View): TSchema {
   })
 }
 
-// A flat object for model adapters that do not support a union at the tool root.
-// The executable schema and Host still validate the exact action variants.
+// Providers require an object at the root. Keep the discriminated union one
+// level below it so unrelated action fields never share a property list.
+export function macActions() {
+  return Type.Union([
+    closed({ action: Type.Literal('list_apps') }),
+    closed({ action: Type.Literal('find_apps'), query: Type.String({ minLength: 1, maxLength: 128 }) }),
+    closed({
+      action: Type.Literal('get_app'),
+      app: ref,
+      ensureRunning: Type.Literal(false),
+      interaction: Type.Literal('background'),
+    }),
+    closed({ action: Type.Literal('list_windows'), instance: ref }),
+    closed({ action: Type.Literal('capture'), ...target, mode: Type.Literal('ax'), ...tree }),
+    closed({ action: Type.Literal('set_value'), ...element, textRef: ref }),
+    closed({ action: Type.Literal('invoke'), ...element }),
+    closed({
+      action: Type.Literal('select_text'),
+      ...element,
+      textRef: ref,
+      selection: choices('text', 'cursor_before', 'cursor_after'),
+    }),
+  ])
+}
+
 export function macModelSchema(): TSchema {
-  return closed({
-    action: choices(
-      'list_apps',
-      'find_apps',
-      'get_app',
-      'list_windows',
-      'capture',
-      'set_value',
-      'invoke',
-      'select_text',
-    ),
-    query: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
-    app: Type.Optional(ref),
-    ensureRunning: Type.Optional(Type.Literal(false)),
-    interaction: Type.Optional(Type.Literal('background')),
-    instance: Type.Optional(ref),
-    target: Type.Optional(ref),
-    mode: Type.Optional(Type.Literal('ax')),
-    ...tree,
-    observation: Type.Optional(ref),
-    element: Type.Optional(ref),
-    textRef: Type.Optional(ref),
-    selection: Type.Optional(choices('text', 'cursor_before', 'cursor_after')),
-  })
+  return closed({ request: macActions() })
+}
+
+// Existing conversations may still use the original flat arguments. Keep
+// those exact variants executable, but advertise only the new representation.
+export function macToolSchema(): TSchema {
+  return Type.Union([macModelSchema(), ...macActions().anyOf], { type: 'object' })
 }

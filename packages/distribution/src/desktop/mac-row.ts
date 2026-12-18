@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { ActionReviewCall, ActionReviewPort } from '@agnes/core'
 import { createRuntime, digest } from '@agnes/cua'
-import { parseRequest } from '@agnes/cua/tool'
+import { parseMacRequest } from '@agnes/cua/tool'
 import type { Call, Result } from '@agnes/cua-contract'
 import { createProvider, macDevelopmentDial } from '@agnes/cua-macos'
 import type { ProfileManagedInit } from '@agnes/extension-api'
@@ -132,7 +132,7 @@ function createRow(
       check(current() && !busy && !retiring)
       busy = true
       try {
-        const r = parseRequest(input, 'text')
+        const r = parseMacRequest(input)
         if (!active) {
           check(source && (r.action === 'list_apps' || r.action === 'find_apps'))
           const sample = r.action === 'find_apps' && r.query === 'AGH Computer Use'
@@ -195,8 +195,7 @@ function createRow(
             }
             return value
           } finally {
-            if (input && typeof input === 'object' && !Array.isArray(input) && input.action === 'set_value')
-              drafts.clear()
+            if (parseMacRequest(input).action === 'set_value') drafts.clear()
           }
         },
       }
@@ -318,6 +317,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
       actor: id.actor,
     }
     const review = createDesktopAdmission({
+      pairedMac: true,
       ...identity,
       service,
       bind(next) {
