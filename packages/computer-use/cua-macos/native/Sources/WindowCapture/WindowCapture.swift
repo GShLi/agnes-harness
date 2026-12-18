@@ -79,3 +79,24 @@ func hasContent(_ image: CGImage) -> Bool {
     data[i + 3] != 0 && (data[i] > 2 || data[i + 1] > 2 || data[i + 2] > 2)
   }
 }
+
+// Run ScreenCaptureKit asynchronously while the serial AX worker awaits its
+// bounded result. The independent control reader can still revoke the lease.
+extension WindowRef {
+  private final class ResultBox {
+    var frame: Frame?
+    let done = DispatchSemaphore(value: 0)
+  }
+  func captureBlocking(maxEdge: Int) throws -> Frame {
+    let box = ResultBox()
+    let task = Task.detached {
+      defer { box.done.signal() }
+      box.frame = try? await self.capture(maxEdge: maxEdge)
+    }
+    defer { task.cancel() }
+    guard box.done.wait(timeout: .now() + 3.5) == .success, let result = box.frame else {
+      throw Refusal.unavailable
+    }
+    return result
+  }
+}

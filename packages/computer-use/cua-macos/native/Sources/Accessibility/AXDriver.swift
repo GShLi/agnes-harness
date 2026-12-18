@@ -170,3 +170,21 @@ struct Control {
     else { throw Refusal.unconfirmed }
   }
 }
+
+extension Control {
+  func insert(expected: String, text: String) throws {
+    guard text.rangeOfCharacter(from: .controlCharacters) == nil,
+      try editableValue().utf16.elementsEqual(expected.utf16),
+      AXUIElementCreateApplication(window.owner.pid).same(kAXFocusedUIElementAttribute, node),
+      let selected = node.read(kAXSelectedTextRangeAttribute),
+      CFGetTypeID(selected) == AXValueGetTypeID()
+    else { throw Refusal.forbidden }
+    var range = CFRange()
+    guard AXValueGetValue(selected as! AXValue, .cfRange, &range), range.length == 0,
+      let indices = Range(NSRange(location: range.location, length: 0), in: expected)
+    else { throw Refusal.stale }
+    let result = expected.replacingCharacters(in: indices, with: text)
+    try node.write(kAXSelectedTextAttribute, text as CFString)
+    guard try editableValue().utf16.elementsEqual(result.utf16) else { throw Refusal.unconfirmed }
+  }
+}
