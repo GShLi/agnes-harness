@@ -90,24 +90,28 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
           targetDigest: 'target',
           argumentDigest: 'args',
         }
-        const read = (request: ReadOp) =>
-          conn.read({ ...bound, operationId: randomUUID(), request }, signal).catch((e) => {
+        const reader = (lease: typeof bound.lease) => (request: ReadOp) =>
+          conn.read({ ...bound, lease, operationId: randomUUID(), request }, signal).catch((e) => {
             throw new Error('conn.read ' + request.action + ' ' + e.message)
           })
-        const apps = await read({ action: 'list_apps' })
-        if (!('apps' in apps.data) || apps.data.apps.length !== 1) throw new Error('No isolated app')
-        const query = apps.data.apps[0].label
-        expect((await read({ action: 'find_apps', query })).data).toEqual(apps.data)
-        const selected = await read({
-          action: 'get_app',
-          app: apps.data.apps[0].app,
-          ensureRunning: false,
-          interaction: 'background',
-        })
-        if (!('instance' in selected.data)) throw new Error('No instance')
-        const list = await read({ action: 'list_windows', instance: selected.data.instance })
-        if (!('windows' in list.data)) throw new Error('No windows')
-        const windows = list.data.windows
+        const read = reader(lease)
+        async function discover(read: ReturnType<typeof reader>) {
+          const apps = await read({ action: 'list_apps' })
+          if (!('apps' in apps.data) || apps.data.apps.length !== 1) throw new Error('No isolated app')
+          const query = apps.data.apps[0].label
+          expect((await read({ action: 'find_apps', query })).data).toEqual(apps.data)
+          const selected = await read({
+            action: 'get_app',
+            app: apps.data.apps[0].app,
+            ensureRunning: false,
+            interaction: 'background',
+          })
+          if (!('instance' in selected.data)) throw new Error('No instance')
+          const list = await read({ action: 'list_windows', instance: selected.data.instance })
+          if (!('windows' in list.data)) throw new Error('No windows')
+          return list.data.windows
+        }
+        const windows = await discover(read)
         expect(windows.map((w) => w.label).sort()).toEqual(['Sample A', 'Sample B'])
         const target = windows.find((w) => w.label === 'Sample A')?.target ?? ''
         const other = windows.find((w) => w.label === 'Sample B')?.target ?? ''
@@ -230,6 +234,13 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
         const press = { action: 'perform_action', ...ref, actionRef, schemaRevision } as const
         await expect(run(observed, { ...press, schemaRevision: randomUUID() })).rejects.toThrow('DENIED')
         await run(observed, press)
+        const watcher = await conn.open({ ...call, lane: 'monitor' }, signal)
+        const watch = reader(watcher)
+        const watching = (await discover(watch)).find((w) => w.label === 'Sample A')?.target ?? ''
+        expect(watching).not.toBe(target)
+        await expect(watch({ action: 'capture', mode: 'ax', target })).rejects.toThrow('STALE_TARGET')
+        const prior = await watch({ action: 'capture', mode: 'ax', target: watching })
+        if (!('observation' in prior.data)) throw new Error('Missing watched tree')
         const next = await capture(target)
         await run(next, {
           action: 'click',
@@ -238,6 +249,15 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
           count: 1,
           interaction: 'background',
         })
+        const changed = await watch({
+          action: 'wait',
+          target: watching,
+          after: prior.data.observation,
+          condition: 'tree',
+          timeoutMs: 1000,
+        })
+        expect(changed.data).toMatchObject({ matched: true, changed: true, timedOut: false })
+        await conn.close(watcher, signal)
         const untouched = protectedTree.elements.find((e) => e.role === 'AXTextArea')
         await expect(
           run(
@@ -258,6 +278,16 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
         expect(vision.data).not.toHaveProperty('elements')
         expect(vision.privateImage?.slice(0, 4)).toEqual(Buffer.from([137, 80, 78, 71]))
         vision.privateImage?.fill(0)
+        if (!('observation' in vision.data)) throw new Error('Missing observation')
+        await expect(
+          read({
+            action: 'wait',
+            target,
+            after: vision.data.observation,
+            condition: 'tree',
+            timeoutMs: 350,
+          }),
+        ).rejects.toThrow('STALE_TARGET')
         const current = await capture(target)
         const wait = { action: 'wait', target, after: current.observation, condition: 'tree' } as const
         expect((await read({ ...wait, timeoutMs: 200 })).data).toMatchObject({

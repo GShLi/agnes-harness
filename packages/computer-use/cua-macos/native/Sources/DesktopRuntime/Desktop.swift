@@ -46,7 +46,9 @@ final class Desktop {
   var plans = [String: DevicePlan]()
   var sequence = 0
   var captures = [ContinuousClock.Instant]()
-  init(process: ProcessRef, ownedSample: Bool, build: String, access: SessionFence, key: SymmetricKey)
+  init(
+    process: ProcessRef, ownedSample: Bool, build: String, access: SessionFence, key: SymmetricKey
+  )
     throws
   {
     self.process = process
@@ -148,15 +150,9 @@ final class Desktop {
       guard scopes.contains("ax"), let obs = observations[target], obs.id == r["after"] as? String,
         obs.revision["grantRevision"] == grant, (r["condition"] as? String ?? "tree") == "tree"
       else { throw Refusal.stale }
-      let until = ContinuousClock.now + .milliseconds(min(try r.number("timeoutMs"), 30000))
-      var changed = false
-      repeat {
+      let changed = try obs.treeChanged(timeout: r.number("timeoutMs")) {
         try access.check(lease, epoch)
-        try identity.check()
-        changed = obs.elements.contains { (try? $0.validate()) == nil }
-        if changed { break }
-        Thread.sleep(forTimeInterval: 0.04)
-      } while ContinuousClock.now + .milliseconds(100) < until
+      }
       if changed { observations[target] = nil }
       return Reply(payload: [
         "data": ["matched": changed, "changed": changed, "timedOut": !changed]
@@ -205,7 +201,7 @@ final class Desktop {
       "geometryRevision": 1, "fenceEpoch": epoch, "observationSeq": sequence, "routeRevision": 1,
     ]
     let obs = Observation(
-      target: target, window: identity, elements: nodes, revision: rev,
+      target: target, window: identity, elements: nodes, depth: depth, limit: limit, revision: rev,
       expires: .now + .milliseconds(duration))
     observations[target] = obs
     var result: Object = [

@@ -92,6 +92,8 @@ struct Observation {
   let target: String
   let window: WindowIdentity
   let elements: [ElementState]
+  let depth: Int
+  let limit: Int
   let revision: [String: Int]
   let expires: ContinuousClock.Instant
   var rev: Object {
