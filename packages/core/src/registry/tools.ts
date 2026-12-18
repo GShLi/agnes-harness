@@ -389,22 +389,9 @@ function attestExecutionDomain(meta: ToolSource): ExecutionDomain {
       throw new CoreError('E_TOOLDEF_META', 'host-native-action requires authenticated Host review')
     return domain
   }
-  if (port !== undefined || (domain !== 'workspace' && domain !== 'host-computer-use'))
+  // The legacy domain remains readable on persisted calls only.
+  if (port !== undefined || domain !== 'workspace')
     throw new CoreError('E_TOOLDEF_META', 'invalid execution domain')
-  if (
-    domain === 'host-computer-use' &&
-    !(
-      meta.trust === 'builtin' &&
-      presentString(meta.packageIdentity, IDENTITY_LIMIT) &&
-      presentString(meta.source, IDENTITY_LIMIT) &&
-      presentString(meta.packageVersion, VERSION_LIMIT)
-    )
-  )
-    throw new CoreError('E_TOOLDEF_META', 'host-computer-use requires Host execution-domain attestation', {
-      source: meta.source,
-      trust: meta.trust,
-      packageIdentity: meta.packageIdentity,
-    })
   return domain
 }
 

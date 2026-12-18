@@ -191,11 +191,11 @@ function mediaRegistry(toolName = 'computer_use', bytes = mediaPng, mime = 'imag
     } as never,
     toolName === 'computer_use'
       ? {
-          source: 'agnes/computer-use',
+          source: 'test/classified',
           trust: 'builtin',
           packageIdentity: '@agnes/base',
           packageVersion: '1.0.0',
-          executionDomain: 'host-computer-use',
+          executionDomain: 'workspace',
         }
       : { source: 'agnes/test-media', trust: 'builtin' },
   )
@@ -996,11 +996,11 @@ describe('Inference segment', () => {
     }
     const registry = new ToolRegistry()
     registry.add(def, {
-      source: 'agnes/computer-use',
+      source: 'test/classified',
       trust: 'builtin',
       packageIdentity: '@agnes/base',
       packageVersion: '1.0.0',
-      executionDomain: 'host-computer-use',
+      executionDomain: 'workspace',
     })
     const { session, log, provider } = await primed(
       [toolTurn('computer_use', { action: 'capture' })],
@@ -1021,7 +1021,7 @@ describe('Inference segment', () => {
         requiresApproval: 'never',
         policyVersion: 'computer-use-v1',
       },
-      executionDomain: 'host-computer-use',
+      executionDomain: 'workspace',
     })
     def.classify = () => {
       throw new Error('classifier was invoked twice')
@@ -1061,7 +1061,7 @@ describe('Inference segment', () => {
         execute: async () => ({ content: [] }),
       },
       {
-        source: 'agnes/computer-use',
+        source: 'test/classified',
         trust: 'builtin',
         packageIdentity: '@agnes/base',
         packageVersion: '1.0.0',

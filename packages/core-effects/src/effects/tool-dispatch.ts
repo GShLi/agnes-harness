@@ -385,12 +385,15 @@ export function assertToolDispatchAvailable(
   executionDomain: ExecutionDomain,
   hostPort: HostToolDispatchPort | undefined,
 ): void {
+  if (executionDomain === 'host-computer-use')
+    throw new CoreError('E_SEAM_MISSING', 'retired desktop dispatch port')
   if (executionDomain !== 'workspace' && typeof hostPort?.dispatch !== 'function')
     throw new CoreError('E_SEAM_MISSING', `${executionDomain} dispatch port`)
 }
 
 /** Dispatches one already-authorized attempt and returns only Core-minted phase observations. */
 export async function dispatchTool(input: DispatchInput): Promise<HostDispatchObservation> {
+  assertToolDispatchAvailable(input.executionDomain, input.hostPort)
   if (input.executionDomain === 'host-native-action' && input.attempt !== 1)
     throw new CoreError('E_EXECUTE_PERMIT', 'native action cannot be replayed')
   if (input.hostPort?.preflight) {
@@ -465,7 +468,6 @@ export async function dispatchTool(input: DispatchInput): Promise<HostDispatchOb
     }
   }
 
-  assertToolDispatchAvailable(input.executionDomain, input.hostPort)
   let invoked = false
   const invoke = async () => {
     if (invoked) throw new CoreError('E_EXECUTE_PERMIT', 'Host dispatch port invoked the tool more than once')

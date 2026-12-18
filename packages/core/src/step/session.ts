@@ -528,7 +528,7 @@ export interface SessionDeps
     signal: AbortSignal,
   ) => Promise<import('@agnes/extension-api').ToolPolicySelection>
   approvalMode?: ApprovalMode
-  /** Host-private attestation boundary for host-computer-use dispatches. */
+  /** Host-private attestation boundary for native dispatches. */
   hostToolDispatch?: HostToolDispatchPort
   logger: Logger
   onRunFailure?: RunFailureSink
@@ -1852,7 +1852,7 @@ export class SessionImpl {
     })
   }
 
-  /** Caller guard: host-computer-use must prove its private port exists before effect/intent. */
+  /** Caller guard: a native action must prove its private port exists before effect/intent. */
   assertToolDispatchAvailable(executionDomain: ExecutionDomain): void {
     assertToolDispatchAvailable(executionDomain, this.d.hostToolDispatch)
   }

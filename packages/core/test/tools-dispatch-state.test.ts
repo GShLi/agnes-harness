@@ -14,6 +14,7 @@ import { ToolRegistry } from '../src/registry/tools.js'
 import { fakeProvider, textTurn, toolTurn } from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
 import { actor, openSession, readTool, testFsOps } from './helpers/open-session.js'
+import { reviewedAction } from './helpers/reviewed-action.js'
 
 const parameters = Type.Object({})
 const imageModel: ModelRecord = {
@@ -55,13 +56,7 @@ function computerTool(execute: ToolDef<typeof parameters>['execute']): ToolDef<t
 
 function computerRegistry(def: ToolDef): ToolRegistry {
   const registry = new ToolRegistry()
-  registry.add(def, {
-    source: 'agnes/computer-use',
-    trust: 'builtin',
-    packageIdentity: '@agnes/base',
-    packageVersion: '1.0.0-test',
-    executionDomain: 'host-computer-use',
-  })
+  registry.add(def, reviewedAction())
   return registry
 }
 
@@ -161,7 +156,7 @@ describe('durable tool dispatch state', () => {
     expect(toolStates(opened.opWrites()).map((call) => call.status)).not.toContain('responded')
   })
 
-  it.each(['workspace', 'host-computer-use'] as const)(
+  it.each(['workspace', 'host-native-action'] as const)(
     'settles a platform pre-effect rejection without uncertainty in %s',
     async (domain) => {
       let executions = 0
@@ -517,7 +512,7 @@ describe('durable tool dispatch state', () => {
     },
   )
 
-  it('retries a Host-attested not_sent once under the same effect intent', async () => {
+  it('does not repeat a reviewed native action even when the Host attests not_sent', async () => {
     const attempts: number[] = []
     let executions = 0
     const hostToolDispatch: HostToolDispatchPort = {
@@ -539,8 +534,8 @@ describe('durable tool dispatch state', () => {
 
     await opened.session.runToolsPhase()
 
-    expect(attempts).toEqual([1, 2])
-    expect(executions).toBe(1)
+    expect(attempts).toEqual([1])
+    expect(executions).toBe(0)
     const intents = (await opened.log.scan({ type: 'effect/intent', limit: 20 })).filter(
       (row) => (row.data as { kind?: unknown }).kind === 'tool',
     )
@@ -555,9 +550,9 @@ describe('durable tool dispatch state', () => {
     )
     expect(states).toContainEqual(
       expect.objectContaining({
+        dispatchAttempt: 1,
+        dispatchPhase: 'not_sent',
         status: 'completed',
-        dispatchAttempt: 2,
-        dispatchPhase: 'responded',
       }),
     )
   })
@@ -743,7 +738,7 @@ describe('durable tool dispatch state', () => {
 
     expect(executions).toBe(0)
     expect((await opened.log.scan({ type: 'tool/result', limit: 10 }))[0]?.data).toMatchObject({
-      code: 'HOST_DISPATCH_UNAVAILABLE',
+      code: 'ACTION_REVIEW_DENIED',
       isError: true,
     })
     expect(
@@ -754,9 +749,10 @@ describe('durable tool dispatch state', () => {
   })
 
   it('does not settle an unrelated pending effect through a forged recovered attempt', async () => {
-    const opened = await ready(
-      computerRegistry(computerTool(async () => ({ content: [{ type: 'text', text: 'must not run' }] }))),
-    )
+    // Only workspace tools can have a recoverable second attempt.
+    const registry = new ToolRegistry()
+    registry.add(readTool(), { source: 'test', trust: 'builtin' })
+    const opened = await ready(registry)
     const op = opened.session.op() as OpStateObj
     if (op.phase.kind !== 'tools') throw new Error('expected tools phase')
     const call = op.phase.batch.calls[0]

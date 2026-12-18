@@ -942,7 +942,7 @@ export async function approveAndExecute(
           message:
             error instanceof ToolReviewChanged
               ? error.message
-              : 'host-computer-use dispatch is unavailable during recovered attempt',
+              : 'Host dispatch is unavailable during recovered attempt',
           outcome: 'error',
         },
         o,
@@ -954,7 +954,7 @@ export async function approveAndExecute(
         s,
         call.toolUseId,
         'HOST_DISPATCH_UNAVAILABLE',
-        'host-computer-use dispatch is unavailable',
+        'Host dispatch is unavailable',
         decisionId,
         settled(),
       ),
@@ -1246,77 +1246,75 @@ export async function approveAndExecute(
     // Every synthesized failure of this call goes through here, so each commits its `[nested result]` note.
     const settleFailed = (at: ExecuteAttempt, phase: 'not_sent' | 'may_have_sent', input: SyntheticFailure) =>
       settleSyntheticDispatch(s, call, effect, at, phase, decisionId, input, o)
-    let attempt: ExecuteAttempt = initialAttempt
+    const attempt: ExecuteAttempt = initialAttempt
     let observation: HostDispatchObservation
     let timedOut = false
     let cancelled = false
     // The call itself, which `withTimeout` stops waiting for the moment a cancel lands.
     let dispatched: Promise<HostDispatchObservation> | undefined
-    while (true) {
-      if (ac.signal.aborted) {
-        return {
-          result: await settleFailed(attempt, 'not_sent', {
-            code: 'CANCELLED',
-            message: 'cancelled before dispatch',
-            outcome: 'aborted',
-            cancelledBy: s.d.actor,
-          }),
-        }
+    if (ac.signal.aborted) {
+      return {
+        result: await settleFailed(attempt, 'not_sent', {
+          code: 'CANCELLED',
+          message: 'cancelled before dispatch',
+          outcome: 'aborted',
+          cancelledBy: s.d.actor,
+        }),
       }
-      if (firstDispatchCommitted) firstDispatchCommitted = false
-      else if (call.executionDomain === 'workspace')
-        await s.transition([], (cur) =>
-          updateCall(cur, call.toolUseId, {
-            status: 'dispatched',
-            effectId: effect.effectId,
-            dispatchAttempt: attempt,
-            dispatchPhase: 'may_have_sent',
-          }),
-        )
+    }
+    if (!firstDispatchCommitted && call.executionDomain === 'workspace')
+      await s.transition([], (cur) =>
+        updateCall(cur, call.toolUseId, {
+          status: 'dispatched',
+          effectId: effect.effectId,
+          dispatchAttempt: attempt,
+          dispatchPhase: 'may_have_sent',
+        }),
+      )
+    try {
+      // Deliberately not the injected timers: those drive the writer lease, and a test that freezes
+      // them to hold a lease still has to be able to watch a tool run out of time.
+      dispatched = invokeAttempt(attempt)
+      // Bounded by its own timeout, so the loop step deadline does not run under it.
+      const waited = s.loopScope.beginWait()
       try {
-        // Deliberately not the injected timers: those drive the writer lease, and a test that freezes
-        // them to hold a lease still has to be able to watch a tool run out of time.
-        dispatched = invokeAttempt(attempt)
-        // Bounded by its own timeout, so the loop step deadline does not run under it.
-        const waited = s.loopScope.beginWait()
+        observation = await withTimeout(dispatched, timeoutMs, call.name, ac.signal)
+      } finally {
+        waited()
+        await sideCall?.close()
+      }
+    } catch (error) {
+      timedOut = error instanceof Error && error.message.startsWith('timeout:')
+      cancelled = !timedOut && ac.signal.aborted
+      observation = { phase: 'may_have_sent', error }
+      // A cooperative stop can return a truthful receipt after the abort wins the race.
+      // Retain that receipt; do not replace an already committed effect with generic cancellation.
+      if (
+        cancelled &&
+        s.controls.interrupting &&
+        (stopRequestedBy(s) || (policy.isReadOnly && !policy.isDestructive && policy.replay !== 'never')) &&
+        dispatched &&
+        (await settlesWithin(dispatched, STOPPED_CALL_REST_MS))
+      ) {
         try {
-          observation = await withTimeout(dispatched, timeoutMs, call.name, ac.signal)
-        } finally {
-          waited()
-          await sideCall?.close()
-        }
-      } catch (error) {
-        timedOut = error instanceof Error && error.message.startsWith('timeout:')
-        cancelled = !timedOut && ac.signal.aborted
-        observation = { phase: 'may_have_sent', error }
-        // A cooperative stop can return a truthful receipt after the abort wins the race.
-        // Retain that receipt; do not replace an already committed effect with generic cancellation.
-        if (
-          cancelled &&
-          s.controls.interrupting &&
-          (stopRequestedBy(s) || (policy.isReadOnly && !policy.isDestructive && policy.replay !== 'never')) &&
-          dispatched &&
-          (await settlesWithin(dispatched, STOPPED_CALL_REST_MS))
-        ) {
-          try {
-            observation = await dispatched
-          } catch {
-            /* no receipt: keep dispatch uncertainty */
-          }
+          observation = await dispatched
+        } catch {
+          /* no receipt: keep dispatch uncertainty */
         }
       }
-      if (observation.phase === 'rejected_before_effect') {
-        const diagnostic: JsonValue = { ...observation.error, effect: 'none' }
-        return {
-          result: await settleFailed(attempt, 'not_sent', {
-            code: 'TOOL_REJECTED_BEFORE_EFFECT',
-            message: `${observation.error.message}\n${JSON.stringify(diagnostic)}`,
-            structured: diagnostic,
-            outcome: 'error',
-          }),
-        }
+    }
+    if (observation.phase === 'rejected_before_effect') {
+      const diagnostic: JsonValue = { ...observation.error, effect: 'none' }
+      return {
+        result: await settleFailed(attempt, 'not_sent', {
+          code: 'TOOL_REJECTED_BEFORE_EFFECT',
+          message: `${observation.error.message}\n${JSON.stringify(diagnostic)}`,
+          structured: diagnostic,
+          outcome: 'error',
+        }),
       }
-      if (observation.phase !== 'not_sent') break
+    }
+    if (observation.phase === 'not_sent') {
       await s.transition([], (cur) =>
         updateCall(cur, call.toolUseId, {
           status: 'dispatch_pending',
@@ -1325,33 +1323,13 @@ export async function approveAndExecute(
           dispatchPhase: 'not_sent',
         }),
       )
-      if (native || attempt === 2)
-        return {
-          result: await settleFailed(attempt, 'not_sent', {
-            code: 'TOOL_DISPATCH_NOT_SENT',
-            message: native
-              ? 'Action was not dispatched'
-              : 'transport did not accept the tool call after two attempts',
-            outcome: 'error',
-          }),
-        }
-      if (parent.aborted)
-        return {
-          result: await settleFailed(attempt, 'not_sent', {
-            code: 'CANCELLED',
-            message: 'cancelled before dispatch retry',
-            outcome: 'aborted',
-            cancelledBy: s.d.actor,
-          }),
-        }
-      attempt = 2
-      await s.transition([], (cur) =>
-        updateCall(cur, call.toolUseId, {
-          status: 'dispatch_pending',
-          effectId: effect.effectId,
-          dispatchAttempt: attempt,
+      return {
+        result: await settleFailed(attempt, 'not_sent', {
+          code: 'TOOL_DISPATCH_NOT_SENT',
+          message: 'Action was not dispatched',
+          outcome: 'error',
         }),
-      )
+      }
     }
     if (call.executionDomain !== 'workspace')
       await s.transition([], (cur) =>

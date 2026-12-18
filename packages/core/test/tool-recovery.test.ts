@@ -156,13 +156,19 @@ describe('tool recovery classifier', () => {
     expect(classifyToolRecovery({ ...input, reconciliation: 'not-applied' })).toBe('retry-same-effect')
   })
 
-  it('permits only attempt two for a durably proven not-sent attempt one', () => {
+  it('never redispatches a retired desktop call, even if it was not sent', () => {
     const base = {
       mode: 'resume' as const,
       policy: policy({ isReadOnly: false, isDestructive: true, replay: 'never' }),
       policyBinding: 'trusted' as const,
       hasMatchingResult: false,
     }
+    expect(
+      classifyToolRecovery({
+        ...base,
+        call: { status: 'planned', replay: 'never', executionDomain: 'host-computer-use' },
+      }),
+    ).toBe('unknown')
     expect(
       classifyToolRecovery({
         ...base,
@@ -175,7 +181,7 @@ describe('tool recovery classifier', () => {
           dispatchPhase: 'not_sent',
         },
       }),
-    ).toBe('retry-same-effect')
+    ).toBe('unknown')
     expect(
       classifyToolRecovery({
         ...base,

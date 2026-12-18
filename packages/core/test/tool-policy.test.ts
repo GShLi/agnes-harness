@@ -31,15 +31,15 @@ function dynamic(classify: NonNullable<ToolDef['classify']>): ToolDef {
 }
 
 const provenance = {
-  source: 'agnes/computer-use',
+  source: 'test/classified',
   trust: 'builtin' as const,
   packageIdentity: '@agnes/base',
   packageVersion: '1.0.0',
-  executionDomain: 'host-computer-use' as const,
+  executionDomain: 'workspace' as const,
 }
 
 describe('resolved tool-call policy envelope', () => {
-  it('classifies once and binds a canonical hash, definition fingerprint, and Host domain', () => {
+  it('classifies once and binds a canonical hash, definition fingerprint, and execution domain', () => {
     const classify = vi.fn((args: { action?: string }) => ({
       isReadOnly: args.action === 'capture',
       isDestructive: args.action !== 'capture',
@@ -68,7 +68,7 @@ describe('resolved tool-call policy envelope', () => {
       },
       policyHash: expect.stringMatching(/^[0-9a-f]{64}$/),
       definitionFingerprint: tool.definitionFingerprint,
-      executionDomain: 'host-computer-use',
+      executionDomain: 'workspace',
     })
     expect(Object.isFrozen(envelope)).toBe(true)
     expect(Object.isFrozen(envelope.resolvedPolicy)).toBe(true)
@@ -147,7 +147,7 @@ describe('resolved tool-call policy envelope', () => {
         replay: 'safe',
         requiresApproval: 'never',
         approvalScopes: [],
-        executionDomain: 'host-computer-use',
+        executionDomain: 'host-native-action',
       })) as NonNullable<ToolDef['classify']>,
       ...(['isConcurrencySafe', 'isOpenWorld'] as const).map(
         (field) =>
