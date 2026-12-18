@@ -59,6 +59,14 @@ it.each([
   },
 )
 
+it('keeps locally paired macOS helpers out of release builds', () => {
+  const args = parseBuildArgs(['--with-mac-cua'])
+  expect(resolveBuildTarget(args, '0.0.0')).toMatchObject({ macCua: true, distribution: 'dev' })
+  for (const channel of ['sea', 'desktop', 'npm'])
+    expect(() => resolveBuildTarget(args, '0.0.0', channel)).toThrow(/local development/)
+  expect(() => resolveBuildTarget(args, '1.0.0')).toThrow(/local development/)
+})
+
 it.each(['dev', 'npm', 'sea', 'desktop'])(
   'parses --distribution %s alongside other options',
   (distribution) => {

@@ -380,6 +380,9 @@ importers:
       '@agnes/daemon':
         specifier: workspace:*
         version: link:../daemon
+      '@agnes/distribution':
+        specifier: workspace:*
+        version: link:../distribution
       '@agnes/error-sanitization':
         specifier: workspace:*
         version: link:../error-sanitization
@@ -994,6 +997,9 @@ importers:
       '@agnes/cua-contract':
         specifier: workspace:*
         version: link:../computer-use/cua-contract
+      '@agnes/cua-macos':
+        specifier: workspace:*
+        version: link:../computer-use/cua-macos
       '@agnes/extension-api':
         specifier: workspace:*
         version: link:../extension-api
@@ -1010,9 +1016,6 @@ importers:
         specifier: workspace:*
         version: link:../protocol
     devDependencies:
-      '@agnes/cua-macos':
-        specifier: workspace:*
-        version: link:../computer-use/cua-macos
       '@agnes/cua-testkit':
         specifier: workspace:*
         version: link:../computer-use/cua-testkit

@@ -152,6 +152,7 @@
     "@agnes/channels"
   ],
   "@agnes/cli": [
+    "@agnes/distribution",
     "@agnes/core-common",
     "@agnes/system-node",
     "@agnes/protocol",
@@ -393,6 +394,7 @@
   "@agnes/cua-windows": ["@agnes/cua-contract", "@agnes/cua"],
   "@agnes/cua-linux": ["@agnes/cua-contract", "@agnes/cua"],
   "@agnes/distribution": [
+    "@agnes/cua-macos",
     "@agnes/cua",
     "@agnes/cua-contract",
     "@agnes/computer-use",

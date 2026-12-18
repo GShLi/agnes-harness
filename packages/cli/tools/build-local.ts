@@ -33,6 +33,7 @@ import { beginRuntimeDirectory } from '../../base/tools/runtime-directory.js'
 import { buildInfo } from './build-info.mjs'
 import { bundledManifests } from './bundled-manifests.mjs'
 import { copyBundledExamples, copyBundledPlugins } from './bundled-payload.js'
+import { buildMacPayload } from './mac-cua-payload.js'
 import { copyPluginPackRuntime } from './plugin-pack-runtime.js'
 import { PUBLIC_PACKAGE_VERSION } from './release-version.mjs'
 import { copyRipgrep } from './ripgrep.js'
@@ -345,7 +346,12 @@ export async function buildLocalWeb(webOut: string): Promise<readonly BuildResul
 
 async function buildLocal(
   out: string,
-  { version, payloadVersion, distribution }: ReturnType<typeof resolveBuildMetadata>,
+  {
+    version,
+    payloadVersion,
+    distribution,
+    macCua,
+  }: ReturnType<typeof resolveBuildMetadata> & { macCua?: boolean },
   nativeOutput?: string,
 ): Promise<void> {
   const webOut = join(out, 'web')
@@ -358,7 +364,14 @@ async function buildLocal(
 
   // This is the normal package executable. SEA keeps its own build path and embedded-manifest
   // defines; sharing the source entry here keeps command routing and trusted loader behavior equal.
-  const backendBuilds = [await bundle(join(cliRoot, 'src', 'bin.ts'), join(out, 'agnes-main.mjs'), defines)]
+  const cliDefines = {
+    ...defines,
+    __AGH_LOCAL_MAC_CUA__: macCua ? 'true' : 'false',
+    __AGH_MAC_PAYLOAD__: macCua ? buildMacPayload(repoPackages) : 'null',
+  }
+  const backendBuilds = [
+    await bundle(join(cliRoot, 'src', 'bin.ts'), join(out, 'agnes-main.mjs'), cliDefines),
+  ]
   backendBuilds.push(
     await bundle(join(cliRoot, 'launch', 'daemon-entry.ts'), join(out, 'daemon-main.mjs'), defines),
   )
@@ -399,7 +412,7 @@ async function buildLocal(
 
 const BUILD_DISTRIBUTIONS = ['dev', 'npm', 'sea', 'desktop'] as const
 type BuildDistribution = (typeof BUILD_DISTRIBUTIONS)[number]
-type BuildArgs = { out?: string; version?: string; distribution?: BuildDistribution }
+type BuildArgs = { macCua?: boolean; out?: string; version?: string; distribution?: BuildDistribution }
 
 function isBuildDistribution(value: string | undefined): value is BuildDistribution {
   return BUILD_DISTRIBUTIONS.some((distribution) => distribution === value)
@@ -409,6 +422,10 @@ export function parseBuildArgs(args: readonly string[]): BuildArgs {
   const parsed: BuildArgs = {}
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]
+    if (arg === '--with-mac-cua' && !parsed.macCua) {
+      parsed.macCua = true
+      continue
+    }
     if (arg === '--output-dir') {
       const value = args[index + 1]
       if (value === undefined || !isAbsolute(value))
@@ -462,14 +479,21 @@ export function resolveBuildMetadata({
 }
 
 export function resolveBuildTarget(args: BuildArgs, declaredVersion: string, envDistribution?: string) {
+  const metadata = resolveBuildMetadata({
+    declaredVersion,
+    versionOverride: args.version,
+    distributionOverride: args.distribution,
+    envDistribution,
+  })
+  if (
+    args.macCua &&
+    (metadata.distribution !== 'dev' || declaredVersion !== '0.0.0' || args.version !== undefined)
+  )
+    throw new Error('Mac Computer Use is restricted to local development builds')
   return {
     out: args.out ?? join(cliRoot, 'dist', 'local'),
-    ...resolveBuildMetadata({
-      declaredVersion,
-      versionOverride: args.version,
-      distributionOverride: args.distribution,
-      envDistribution,
-    }),
+    ...metadata,
+    ...(args.macCua ? { macCua: true } : {}),
   }
 }
 

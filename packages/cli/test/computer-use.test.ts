@@ -8,6 +8,7 @@ import {
   computerUseStatusCommand,
   doctorComputerUseCommand,
   validateComputerUseOperationArgs,
+  validateNativeCommand,
   validateComputerUseRescueArgs,
   validateComputerUseStatusArgs,
   validateDoctorComputerUseArgs,
@@ -58,6 +59,21 @@ const client = () => ({
 })
 
 describe('computer-use CLI status', () => {
+  it('validates native commands before touching the desktop or starting a daemon', () => {
+    const command = (...args: string[]) => validateNativeCommand(parseArgs(['computer-use', ...args]))
+    expect(command('native', 'status', '--json')).toBe('status')
+    expect(command('install')).toBe('install')
+    expect(command('permissions', 'status')).toBe('status')
+    for (const args of [
+      ['native', 'start', '--connect', 'other'],
+      ['demo', 'unexpected'],
+      ['uninstall', '--force'],
+      ['start', '--permission', 'full-access'],
+      ['native', 'restart'],
+    ]) {
+      expect(() => command(...args)).toThrow(UsageError)
+    }
+  })
   it('runs standalone rescue without RPC and refuses a live daemon', async () => {
     const parsed = parseArgs([
       'computer-use',

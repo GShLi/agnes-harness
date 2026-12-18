@@ -52,6 +52,9 @@
       "path": "../cli-tui"
     },
     {
+      "path": "../distribution"
+    },
+    {
       "path": "../host"
     },
     {

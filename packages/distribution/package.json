@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./desktop/mac": "./src/desktop/mac.ts",
     "./desktop": "./src/desktop/index.ts",
     "./refinement-model": "./src/refinement-model.ts"
   },
@@ -12,11 +13,11 @@
     "typecheck": "tsc -b"
   },
   "devDependencies": {
-    "@agnes/cua-macos": "workspace:*",
     "@agnes/cua-testkit": "workspace:*"
   },
   "dependencies": {
     "@agnes/cua": "workspace:*",
+    "@agnes/cua-macos": "workspace:*",
     "@agnes/cua-contract": "workspace:*",
     "@agnes/computer-use": "workspace:*",
     "@agnes/ai": "workspace:*",

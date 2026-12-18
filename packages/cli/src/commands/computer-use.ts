@@ -433,3 +433,28 @@ export async function doctorComputerUseCommand(
     exitCode: report.status === 'ready' ? 0 : report.status === 'unreachable' ? 2 : 1,
   }
 }
+
+const localCommands = ['status', 'install', 'uninstall', 'permissions', 'start', 'demo'] as const
+export function validateNativeCommand(parsed: ParsedArgs) {
+  const args = parsed.positional[0] === 'native' ? parsed.positional.slice(1) : parsed.positional
+  const name = args.join(' ') || 'status'
+  const normalized =
+    name === 'permissions status' ? 'status' : name === 'permissions grant' ? 'permissions' : name
+  const command = localCommands.find((item) => item === normalized)
+  const unsupported = Object.entries(parsed).some(
+    ([key, value]) =>
+      !['positional', 'command', 'json', 'rest'].includes(key) && value !== undefined && value !== false,
+  )
+  if (
+    parsed.command !== 'computer-use' ||
+    !command ||
+    unsupported ||
+    parsed.rest.length ||
+    args.some((x) => !x || /\s/.test(x)) ||
+    (parsed.json && ['permissions', 'start', 'uninstall'].includes(command))
+  )
+    throw new UsageError(
+      'agh computer-use [native] install | status | permissions | start | demo | uninstall',
+    )
+  return command
+}
