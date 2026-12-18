@@ -99,6 +99,11 @@ extension Desktop {
     guard let raw = Data(base64Encoded: try p.string("token")),
       HMAC<SHA256>.isValidAuthenticationCode(raw, authenticating: signed, using: key)
     else { throw Refusal.forbidden }
+    #if DEBUG
+      if !ownedSample { try demand(LocalPairing.approve(plan, content: content)) }
+    #else
+      throw Refusal.unavailable
+    #endif
     let el = try plan.observation.element(plan.request)
     try demand(desktopAvailable() && CGPreflightListenEventAccess() && plan.deadline > .now)
     let send: () -> Bool = {

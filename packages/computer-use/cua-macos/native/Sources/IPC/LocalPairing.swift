@@ -1,0 +1,97 @@
+#if DEBUG
+  import AppKit
+
+  /// The interactive development path is deliberately separate from the automated
+  /// fixture. Only the local user's selection can identify a third-party process.
+  public enum LocalPairing {
+    private static var stopButton: NSStatusItem?
+    public static func start() throws {
+      let app = NSApplication.shared
+      app.setActivationPolicy(.accessory)
+      app.finishLaunching()
+      guard Bundle.main.bundleIdentifier == "ai.agnes.computer-use.debug",
+        getppid() > 1, desktopAvailable(), AXIsProcessTrusted(), CGPreflightListenEventAccess()
+      else { throw Refusal.forbidden }
+      let initial = FileHandle(fileDescriptor: 4)
+      let bootstrap = try DiagnosticSession.readBootstrap(initial)
+      let parent = getppid()
+      var buffer = [CChar](repeating: 0, count: 4096)
+      guard proc_pidpath(parent, &buffer, UInt32(buffer.count)) > 0 else { throw Refusal.forbidden }
+      let client = URL(fileURLWithPath: String(cString: buffer))
+      let candidates = ProcessRef.running().filter { $0.pid != parent && $0.pid != getpid() }
+      guard !candidates.isEmpty else { throw Refusal.unavailable }
+      let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 420, height: 28))
+      picker.addItem(withTitle: "请选择一个测试应用…")
+      for target in candidates {
+        picker.addItem(withTitle: "\(target.bundle) (PID \(target.pid))")
+      }
+      let alert = NSAlert()
+      alert.messageText = "允许本次 Mac 应用测试？"
+      alert.informativeText = """
+        客户端进程 \(client.path) (PID \(parent))
+        配对码 \(sha(bootstrap.secret).prefix(8))
+
+        请核对启动方和配对码。允许后，所选应用的窗口标题和控件标签将提供给客户端。每次写入需单独确认。禁止在含敏感内容的应用中测试。不会共享屏幕图像。
+
+        按 Esc 或点击菜单栏的“停止控制”可结束连接。
+        """
+      alert.addButton(withTitle: "取消")
+      alert.addButton(withTitle: "允许本次连接")
+      alert.accessoryView = picker
+      app.activate()
+      guard alert.runModal() == .alertSecondButtonReturn, picker.indexOfSelectedItem > 0,
+        getppid() == parent, desktopAvailable()
+      else { throw Refusal.forbidden }
+      let selection = candidates[picker.indexOfSelectedItem - 1]
+      let target = try selection.validate()
+      let stop = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+      guard let button = stop.button else { throw Refusal.unavailable }
+      button.title = "停止控制 · \(selection.bundle)"
+      button.target = app
+      button.action = #selector(NSApplication.terminate(_:))
+      stopButton = stop
+      let ready = FileHandle(fileDescriptor: 5)
+      try ready.write(contentsOf: Data([1]))
+      try ready.close()
+      DispatchQueue.global().async {
+        do { try DiagnosticSession.run(target: target, bootstrap: bootstrap) } catch { exit(77) }
+      }
+      app.run()
+    }
+
+    static func approve(_ plan: DevicePlan, content: String?) -> Bool {
+      guard let element = try? plan.observation.element(plan.request),
+        (content?.utf8.count ?? 0) <= 512
+      else { return false }
+      return DispatchQueue.main.sync {
+        guard desktopAvailable(), plan.deadline > .now else { return false }
+        let alert = NSAlert()
+        alert.messageText = "允许一次 \(plan.action) 操作？"
+        alert.informativeText = """
+          应用 \(plan.observation.window.window.owner.bundle)
+          窗口标题（应用提供） \(short(plan.observation.window.title))
+          控件 \(element.control.role) · \(element.label)
+          操作方式 \(plan.mechanism)
+          """
+        if let content {
+          let box = NSScrollView(frame: NSRect(x: 0, y: 0, width: 420, height: 112))
+          let text = NSTextView(frame: box.bounds)
+          text.isEditable = false
+          text.isRichText = false
+          text.string = content
+          box.documentView = text
+          box.hasVerticalScroller = true
+          alert.accessoryView = box
+        }
+        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: "允许一次")
+        let timeout = Timer(timeInterval: 7, repeats: false) { _ in
+          if NSApp.modalWindow === alert.window { NSApp.abortModal() }
+        }
+        RunLoop.main.add(timeout, forMode: .modalPanel)
+        defer { timeout.invalidate() }
+        return alert.runModal() == .alertSecondButtonReturn
+      }
+    }
+  }
+#endif

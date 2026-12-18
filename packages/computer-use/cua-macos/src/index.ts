@@ -55,4 +55,4 @@ export function createProvider(dial?: NativeDial): Provider {
     },
   })
 }
-export { type MacInstallation, macDevelopmentDial } from './launcher.js'
+export { type DevelopmentTarget, type MacInstallation, macDevelopmentDial } from './launcher.js'

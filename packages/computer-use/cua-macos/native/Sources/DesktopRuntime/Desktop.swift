@@ -37,7 +37,7 @@ final class Desktop {
   let process: ProcessRef
   let app = ref(), instance = ref()
   let label: String
-  let pixels: Bool
+  let ownedSample: Bool
   let build: String
   let access: SessionFence
   let key: SymmetricKey
@@ -46,12 +46,12 @@ final class Desktop {
   var plans = [String: DevicePlan]()
   var sequence = 0
   var captures = [ContinuousClock.Instant]()
-  init(process: ProcessRef, pixels: Bool, build: String, access: SessionFence, key: SymmetricKey)
+  init(process: ProcessRef, ownedSample: Bool, build: String, access: SessionFence, key: SymmetricKey)
     throws
   {
     self.process = process
     self.label = short(try process.validate().localizedName ?? process.bundle)
-    self.pixels = pixels
+    self.ownedSample = ownedSample
     self.build = build
     self.access = access
     self.key = key
@@ -77,7 +77,7 @@ final class Desktop {
     guard permissions.accessibility else { return items }
     add("list_windows", "AXWindows")
     add("capture", "AXTree", "ax")
-    if pixels && permissions.screen {
+    if ownedSample && permissions.screen {
       add("capture", "SCWindow", "vision")
       add("capture", "SCWindowAX", "som")
     }
@@ -189,7 +189,7 @@ final class Desktop {
     let nodes = controls.map(ElementState.init)
     var frame: Frame?
     if mode != "ax" {
-      try demand(pixels)
+      try demand(ownedSample)
       captures.removeAll { $0 + .seconds(3600) <= .now }
       try demand(captures.count < 120)
       captures.append(.now)

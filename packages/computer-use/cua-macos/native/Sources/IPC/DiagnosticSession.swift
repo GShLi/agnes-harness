@@ -6,7 +6,7 @@
   // Inherited pipes only. The diagnostic mode has no app or desktop authority.
   public enum DiagnosticSession {
     private typealias Object = [String: Any]
-    private struct Bootstrap: Decodable {
+    public struct Bootstrap: Decodable {
       let secret: Data
       let arch, device, desktop, helperBuild, manifestDigest, contractSha256: String
     }
@@ -46,11 +46,17 @@
           withUnsafeBytes(of: UInt32(bytes.count).bigEndian) { Data($0) } + bytes)
     }
 
-    public static func run(target: NSRunningApplication? = nil, sample: Bool = false) throws {
-      let control = FileHandle(fileDescriptor: 3)
-      let initial = FileHandle(fileDescriptor: 4)
+    static func readBootstrap(_ initial: FileHandle) throws -> Bootstrap {
+      defer { try? initial.close() }
       let config = try JSONDecoder().decode(Bootstrap.self, from: packet(initial))
-      try initial.close()
+      try demand(config.secret.count == 32 && config.helperBuild.hasSuffix("+debug"))
+      return config
+    }
+    public static func run(
+      target: NSRunningApplication? = nil, sample: Bool = false, bootstrap: Bootstrap? = nil
+    ) throws {
+      let control = FileHandle(fileDescriptor: 3)
+      let config = try bootstrap ?? readBootstrap(FileHandle(fileDescriptor: 4))
       let first = try packet(.standardInput)
       let (header, hello, response) = try request(first, 1)
       guard let connection = header["connection"] as? String, connection.count == 64,
@@ -165,7 +171,7 @@
             leases[id] = lease
             if let selected {
               desktops[id] = try Desktop(
-                process: selected, pixels: sample, build: config.helperBuild, access: fence,
+                process: selected, ownedSample: sample, build: config.helperBuild, access: fence,
                 key: pairing.key)
             }
             result["payload"] = lease

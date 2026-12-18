@@ -1,5 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash, createHmac, randomBytes } from 'node:crypto'
+import { once } from 'node:events'
 import { readFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Duplex } from 'node:stream'
@@ -60,18 +61,27 @@ function executable(install: MacInstallation, spec: LaunchSpec) {
 
 // Development-only. The signed sample mode owns a pair of temporary windows.
 // The pairing secret travels in a private, one-use descriptor.
-export function macDevelopmentDial(install: MacInstallation): NativeDial {
+export type DevelopmentTarget =
+  | { kind: 'sample' }
+  | { kind: 'local-user'; showPairingCode: (code: string) => void }
+
+export function macDevelopmentDial(
+  install: MacInstallation,
+  target: DevelopmentTarget = { kind: 'sample' },
+): NativeDial {
+  const interactive = target.kind === 'local-user'
   return async (spec, signal) => {
     signal.throwIfAborted()
     const bin = executable(install, spec)
     const secret = randomBytes(32)
-    const child = spawn(bin, ['--sample-session'], {
-      stdio: ['pipe', 'pipe', 'ignore', 'pipe', 'pipe'],
+    const child = spawn(bin, [interactive ? '--pair-session' : '--sample-session'], {
+      stdio: ['pipe', 'pipe', 'ignore', 'pipe', 'pipe', interactive ? 'pipe' : 'ignore'],
       env: {},
     })
     const { stdout, stdin } = child
     const control = child.stdio[3] as Duplex
     const bootstrap = child.stdio[4] as Duplex
+    const confirmation = child.stdio.at(5) as Duplex | null | undefined
     let closed = false
     function close() {
       if (closed) return
@@ -79,6 +89,7 @@ export function macDevelopmentDial(install: MacInstallation): NativeDial {
       secret.fill(0)
       stdin?.destroy()
       stdout?.destroy()
+      confirmation?.destroy()
       bootstrap?.destroy()
       control?.destroy()
       if (child.exitCode === null) child.kill()
@@ -102,6 +113,26 @@ export function macDevelopmentDial(install: MacInstallation): NativeDial {
           ),
         ),
       )
+      if (target.kind === 'local-user') {
+        if (!confirmation) throw new Error('CONTROL_LOST')
+        const timeout = AbortSignal.timeout(90000)
+        const lost = new AbortController()
+        const end = () => lost.abort()
+        confirmation.once('end', end)
+        confirmation.once('close', end)
+        confirmation.once('error', end)
+        try {
+          target.showPairingCode(sha(secret).slice(0, 8))
+          const [ack] = await once(confirmation, 'data', {
+            signal: AbortSignal.any([timeout, signal, lost.signal]),
+          })
+          if (!Buffer.isBuffer(ack) || ack.length !== 1 || ack[0] !== 1) throw new Error('PAIRING_REQUIRED')
+        } finally {
+          confirmation.off('end', end)
+          confirmation.off('close', end)
+          confirmation.destroy()
+        }
+      }
       const connection = await createNativeDial(async () => ({
         verifiedPeer: spec,
         role: 'execution',

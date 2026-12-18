@@ -9,6 +9,8 @@ case ["--self-test"]:
   guard Permissions.denied.allowed.isEmpty else { exit(1) }
   print("agh-cu-v1")
 #if DEBUG
+  case ["--pair-session"]:
+    do { try LocalPairing.start() } catch { exit(77) }
   case ["--sample-session"]:
     do { try sampleSession() } catch { exit(77) }
   case ["--sample-windows"]:
