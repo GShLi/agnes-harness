@@ -1,6 +1,6 @@
 import type { SkillFeedEntry } from '@agnes/resource-control-web/types'
 import { usePushStack } from '@agnes/web-ui'
-import { type ReactNode, useEffect } from 'react'
+import { useEffect } from 'react'
 import type { PluginView } from './admin-view.js'
 import { CapabilityDetail } from './capabilities.js'
 import { ExternalLifecyclePage } from './external-lifecycle.js'
@@ -34,7 +34,6 @@ export function PluginsPushPages({
   onInstallSkill,
   t,
   summaries,
-  computerUse,
 }: {
   route: PluginsRoute
   view: PluginView | undefined
@@ -42,8 +41,6 @@ export function PluginsPushPages({
   onInstallSkill?: (entry: SkillFeedEntry) => void
   t: Text
   summaries: CapabilitySummaries
-  /** Drawn only while the computer-use page is open. */
-  computerUse(): ReactNode
 }) {
   const pages = usePushStack()
   // An older link names a built-in by its tab: put the list's address in its place and open the
@@ -97,9 +94,6 @@ export function PluginsPushPages({
           view={view}
           t={t}
           summary={summaries[capability]}
-          computerUse={
-            capability === 'computer-use' && pages.stack.includes(capability) ? computerUse() : null
-          }
         />
       ))}
       <PluginPages view={view} />

@@ -9,13 +9,7 @@ import type {
 } from '@agnes/protocol'
 import { mountPluginAdmin, type PluginAdminViewContext } from '@agnes/web-admin/admin/plugins/admin'
 import type { AdminContext } from '@agnes/web-admin/admin/plugins/types'
-import {
-  ComputerUseCapability,
-  PushStack,
-  type SettingsComputerUseView,
-  SkillDetailContent,
-  setAdvancedSettingsShown,
-} from '@agnes/web-ui'
+import { PushStack, SkillDetailContent, setAdvancedSettingsShown } from '@agnes/web-ui'
 import { act, createElement } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
@@ -288,7 +282,9 @@ describe('plugins page route', () => {
   })
 
   it('lists only the built-ins that are not configured in settings', () => {
-    expect(CAPABILITIES).toEqual(['search', 'computer-use', 'subagents'])
+    expect(CAPABILITIES).toEqual(['search', 'subagents'])
+    expect(pluginsRoute({ tab: 'plugins.computer-use' })).toEqual({ tab: 'plugins' })
+    expect(pluginPage('computer-use')).toBeUndefined()
   })
 
   it('sends an old link to a capability that moved into settings to the settings page that holds it', () => {
@@ -1162,61 +1158,6 @@ it('merges indexed plugins into one gallery and reviews pinned versions without 
   }
 })
 
-describe('computer use capability', () => {
-  const view = (attention: SettingsComputerUseView['attention']): SettingsComputerUseView => ({
-    status: { label: 'Available', summary: 'macOS driver ready.', runtime: '', blockers: [] },
-    permissions: { label: 'Granted', summary: 'All granted.', grantHidden: !attention?.permissions },
-    doctor: { label: 'Passed', summary: 'Healthy.' },
-    operation: { label: 'No record', summary: 'Nothing running.' },
-    ...(attention ? { attention } : {}),
-    controls: {
-      refreshDisabled: false,
-      grantDisabled: false,
-      doctorDisabled: false,
-      installDisabled: true,
-      updateDisabled: false,
-      restartDisabled: false,
-      operationRefreshDisabled: false,
-      cancelDisabled: true,
-      cancelHidden: true,
-    },
-  })
-  const actions = {
-    refresh: vi.fn(async () => {}),
-    grantPermissions: vi.fn(async () => {}),
-    doctor: vi.fn(async () => {}),
-    install: vi.fn(async () => {}),
-    update: vi.fn(async () => {}),
-    restart: vi.fn(async () => {}),
-    refreshOperation: vi.fn(async () => {}),
-    cancelOperation: vi.fn(async () => {}),
-  }
-  function render(value: SettingsComputerUseView) {
-    const host = document.body.appendChild(document.createElement('div'))
-    const root = createRoot(host)
-    flushSync(() => root.render(createElement(ComputerUseCapability, { view: value, actions })))
-    return host
-  }
-  const expanded = (host: HTMLElement) =>
-    host.querySelector('[data-testid="computer-use-more-toggle"]')?.getAttribute('aria-expanded')
-
-  it('is one calm line while everything works', () => {
-    const host = render(view({ status: false, permissions: false, doctor: false, operation: false }))
-    expect(
-      host.querySelector('[data-testid="computer-use-capability"]')?.getAttribute('data-attention'),
-    ).toBe('false')
-    expect(expanded(host)).toBe('false')
-    expect(host.querySelector('[data-testid="computer-use-permission-grant"]')).toBeNull()
-  })
-
-  it('opens the details and offers the step when a permission is missing', () => {
-    const host = render(view({ status: false, permissions: true, doctor: false, operation: false }))
-    expect(expanded(host)).toBe('true')
-    host.querySelector<HTMLElement>('[data-testid="computer-use-permission-grant"]')?.click()
-    expect(actions.grantPermissions).toHaveBeenCalledTimes(1)
-  })
-})
-
 describe('skill detail', () => {
   const skill = {
     kind: 'skill',
@@ -1359,7 +1300,7 @@ it('keeps all plugins in a single list with the bundled helper enable toggle', (
       [...builtin.querySelectorAll('.agnes-settings-list > [data-testid="plugin-capability-row"]')].map(
         (entry) => entry.getAttribute('data-capability'),
       ),
-    ).toEqual(['search', 'computer-use', 'subagents'])
+    ).toEqual(['search', 'subagents'])
     const sourceFilter = host.querySelector<HTMLSelectElement>('select[aria-label="source.label"]')
     if (!sourceFilter) throw new Error('source filter missing')
     flushSync(() => {
@@ -1369,7 +1310,7 @@ it('keeps all plugins in a single list with the bundled helper enable toggle', (
     expect(
       [...host.querySelectorAll('[data-plugin-id]')].map((row) => row.getAttribute('data-plugin-id')),
     ).toEqual(['@agnes/plugin-helper'])
-    expect(host.querySelectorAll('[data-testid="plugin-capability-row"]')).toHaveLength(3)
+    expect(host.querySelectorAll('[data-testid="plugin-capability-row"]')).toHaveLength(2)
     flushSync(() => {
       sourceFilter.value = 'local'
       sourceFilter.dispatchEvent(new Event('change', { bubbles: true }))
@@ -1385,7 +1326,7 @@ it('keeps all plugins in a single list with the bundled helper enable toggle', (
       sourceFilter.value = ''
       sourceFilter.dispatchEvent(new Event('change', { bubbles: true }))
     })
-    expect(host.querySelectorAll('[data-testid="plugin-capability-row"]')).toHaveLength(3)
+    expect(host.querySelectorAll('[data-testid="plugin-capability-row"]')).toHaveLength(2)
 
     const enable = builtin.querySelector<HTMLButtonElement>(
       '[data-plugin-id="@agnes/plugin-helper"] button[role="switch"]',
@@ -1464,14 +1405,11 @@ it.each(['zh-CN', 'en'] as const)(
       render: () => {},
     } as unknown as PluginView
     const t = (key: string) => pluginsPageCatalog[locale]?.[key] ?? key
-    const expectedName = locale === 'zh-CN' ? '电脑操控' : 'Computer use'
+    const expectedName = t('cap.search.name')
     const attentionText = locale === 'zh-CN' ? '待开启权限' : 'Setup needed'
     const okText = locale === 'zh-CN' ? '可用' : 'Available'
-    let summaries: Partial<
-      Record<'search' | 'computer-use' | 'subagents', { text: string; attention?: boolean }>
-    > = {
-      search: { text: t('summary.search.setup') },
-      'computer-use': { text: attentionText, attention: true },
+    let summaries: Partial<Record<'search' | 'subagents', { text: string; attention?: boolean }>> = {
+      search: { text: attentionText, attention: true },
       subagents: { text: t('summary.subagents.builtin') },
     }
     const host = document.body.appendChild(document.createElement('div'))
@@ -1489,37 +1427,36 @@ it.each(['zh-CN', 'en'] as const)(
     try {
       render()
       const rows = host.querySelectorAll('.agnes-settings-list > [data-testid="plugin-capability-row"]')
-      expect(rows).toHaveLength(3)
-      const computerUseButton = host.querySelector<HTMLButtonElement>(
-        '[data-capability="computer-use"] .plugin-details-button',
+      expect(rows).toHaveLength(2)
+      const searchButton = host.querySelector<HTMLButtonElement>(
+        '[data-capability="search"] .plugin-details-button',
       )
-      const computerUseStatus = host.querySelector<HTMLElement>(
-        '[data-capability="computer-use"] [data-testid="plugin-capability-status"]',
+      const searchStatus = host.querySelector<HTMLElement>(
+        '[data-capability="search"] [data-testid="plugin-capability-status"]',
       )
-      expect(computerUseButton?.tagName).toBe('BUTTON')
-      expect(computerUseButton?.textContent).toBe(expectedName)
-      expect(computerUseStatus?.textContent).toBe(attentionText)
-      expect(computerUseStatus?.getAttribute('data-attention')).toBe('true')
-      const describedBy = computerUseButton?.getAttribute('aria-describedby')
+      expect(searchButton?.tagName).toBe('BUTTON')
+      expect(searchButton?.textContent).toBe(expectedName)
+      expect(searchStatus?.textContent).toBe(attentionText)
+      expect(searchStatus?.getAttribute('data-attention')).toBe('true')
+      const describedBy = searchButton?.getAttribute('aria-describedby')
       expect(describedBy).toBeTruthy()
-      expect(computerUseStatus?.id).toBe(describedBy)
+      expect(searchStatus?.id).toBe(describedBy)
       expect(host.querySelector(`#${CSS.escape(describedBy ?? '')}`)?.textContent).toBe(attentionText)
 
       // Accessible description tracks live status updates and clears cleanly when summary is absent.
-      summaries = { ...summaries, 'computer-use': { text: okText } }
+      summaries = { ...summaries, search: { text: okText } }
       render()
-      const updatedDescribedBy = computerUseButton?.getAttribute('aria-describedby')
+      const updatedDescribedBy = searchButton?.getAttribute('aria-describedby')
       expect(updatedDescribedBy).toBe(describedBy)
       expect(host.querySelector(`#${CSS.escape(updatedDescribedBy ?? '')}`)?.textContent).toBe(okText)
 
       summaries = {
-        search: { text: t('summary.search.setup') },
         subagents: { text: t('summary.subagents.builtin') },
       }
       render()
-      expect(computerUseButton?.getAttribute('aria-describedby')).toBeNull()
+      expect(searchButton?.getAttribute('aria-describedby')).toBeNull()
 
-      summaries = { ...summaries, 'computer-use': { text: attentionText, attention: true } }
+      summaries = { ...summaries, search: { text: attentionText, attention: true } }
       render()
       const primaryStatuses = host.querySelectorAll('[data-testid="plugin-primary-status"]')
       expect(primaryStatuses).toHaveLength(2)
@@ -1529,16 +1466,16 @@ it.each(['zh-CN', 'en'] as const)(
       }
       expect(host.querySelectorAll('[data-testid="plugins-held-history-summary"]')).toHaveLength(1)
 
-      // Matching only Computer use never shows empty state and keeps the focused button mounted across loading refresh.
-      view.query = 'Computer use'
+      // Matching only Web search never shows empty state and keeps the focused button mounted across loading refresh.
+      view.query = 'Web search'
       render()
       expect(host.querySelectorAll('[data-testid="plugin-capability-row"]')).toHaveLength(1)
-      expect(host.querySelector('[data-capability="computer-use"]')).not.toBeNull()
+      expect(host.querySelector('[data-capability="search"]')).not.toBeNull()
       expect(host.querySelector('.plugin-empty')).toBeNull()
       expect(host.querySelector('[data-testid="plugins-held-history-summary"]')).toBeNull()
 
       const focusedButton = host.querySelector<HTMLButtonElement>(
-        '[data-capability="computer-use"] .plugin-details-button',
+        '[data-capability="search"] .plugin-details-button',
       )
       expect(focusedButton).not.toBeNull()
       focusedButton?.focus()
@@ -1546,9 +1483,7 @@ it.each(['zh-CN', 'en'] as const)(
 
       view.state.loading = true
       render()
-      expect(host.querySelector('[data-capability="computer-use"] .plugin-details-button')).toBe(
-        focusedButton,
-      )
+      expect(host.querySelector('[data-capability="search"] .plugin-details-button')).toBe(focusedButton)
       expect(document.activeElement).toBe(focusedButton)
       expect(
         host.querySelector('.agnes-settings-state[data-tone="loading"][aria-busy="true"]'),
@@ -1556,9 +1491,7 @@ it.each(['zh-CN', 'en'] as const)(
 
       view.state.loading = false
       render()
-      expect(host.querySelector('[data-capability="computer-use"] .plugin-details-button')).toBe(
-        focusedButton,
-      )
+      expect(host.querySelector('[data-capability="search"] .plugin-details-button')).toBe(focusedButton)
       expect(document.activeElement).toBe(focusedButton)
       expect(host.querySelector('.agnes-settings-state[data-tone="loading"]')).toBeNull()
 
@@ -1566,7 +1499,7 @@ it.each(['zh-CN', 'en'] as const)(
       view.query = attentionText
       render()
       expect(host.querySelectorAll('[data-testid="plugin-capability-row"]')).toHaveLength(1)
-      expect(host.querySelector('[data-capability="computer-use"]')).not.toBeNull()
+      expect(host.querySelector('[data-capability="search"]')).not.toBeNull()
       expect(host.querySelector('.plugin-empty')).toBeNull()
 
       // Unrelated kind filter hides capabilities; tool kind keeps them.
@@ -1578,21 +1511,21 @@ it.each(['zh-CN', 'en'] as const)(
 
       view.kind = 'tool'
       render()
-      expect(host.querySelectorAll('[data-testid="plugin-capability-row"]')).toHaveLength(3)
+      expect(host.querySelectorAll('[data-testid="plugin-capability-row"]')).toHaveLength(2)
       expect(host.querySelector('.plugin-empty')).toBeNull()
 
       // Activating the native capability title button opens its pushed detail page.
       view.kind = ''
-      view.query = 'Computer use'
+      view.query = 'Web search'
       render()
       const activeButton = host.querySelector<HTMLButtonElement>(
-        '[data-capability="computer-use"] .plugin-details-button',
+        '[data-capability="search"] .plugin-details-button',
       )
       expect(activeButton?.type).toBe('button')
       expect(activeButton?.disabled).toBe(false)
       expect(activeButton?.textContent).toBe(expectedName)
       flushSync(() => activeButton?.click())
-      expect(host.querySelector('.agh-push-stack')?.getAttribute('data-push-page')).toBe('computer-use')
+      expect(host.querySelector('.agh-push-stack')?.getAttribute('data-push-page')).toBe('search')
     } finally {
       flushSync(() => root.unmount())
     }

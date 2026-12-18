@@ -8,7 +8,7 @@ export const DEFAULT_SEGMENT: Readonly<Partial<Record<PluginTab, PluginSegment>>
   skills: 'market',
 }
 /** Built-in capabilities that are not packages; each opens a detail whose settings tab holds its configuration. */
-export const CAPABILITIES = ['search', 'computer-use', 'subagents'] as const
+export const CAPABILITIES = ['search', 'subagents'] as const
 export type Capability = (typeof CAPABILITIES)[number]
 export type PluginsRoute = Readonly<{
   tab: PluginTab

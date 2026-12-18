@@ -33,21 +33,18 @@ import { pluginsPageCatalog } from './page-locale.js'
 import { CAPABILITIES, type Capability, openPlugins, pluginPageId } from './route.js'
 import type { CapabilitySummaries } from './summaries.js'
 
-const CAPABILITY_ICON: Readonly<Record<Capability, 'globe' | 'monitor' | 'bot'>> = {
+const CAPABILITY_ICON: Readonly<Record<Capability, 'globe' | 'bot'>> = {
   search: 'globe',
-  'computer-use': 'monitor',
   subagents: 'bot',
 }
 
 const CAPABILITY_TILE_TONE: Readonly<Record<Capability, IconTileTone>> = {
   search: 'azure',
-  'computer-use': 'amber',
   subagents: 'indigo',
 }
 
 const CAPABILITY_KINDS: Readonly<Record<Capability, readonly string[]>> = {
   search: ['tool'],
-  'computer-use': ['tool'],
   subagents: ['tool'],
 }
 

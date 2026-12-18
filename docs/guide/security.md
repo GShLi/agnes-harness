@@ -222,9 +222,9 @@ After an untrusted tool result, later changes in the same turn can require confi
 
 Local Web binds loopback and needs no login. It protects against web pages in your browser, not against other programs you run: the Web server and the daemon WebSocket accept only a loopback `Host` with their own port (no DNS rebinding), the daemon WebSocket refuses a browser `Origin` other than the Web page's own, and every write to the Web server or its admin routes refuses a cross-site `Origin` or `Sec-Fetch-Site`. This is not internet user authentication. Do not expose it directly to the public internet. A manual `--connect` must identify the target explicitly. Windows named pipes also check process ownership against discovery records.
 
-New local development profiles disable Computer Use and start with an empty application allowlist. Existing profiles keep their configuration. The optional native plugin is under development and cannot operate a live desktop in this build. It does not inherit legacy permissions.
+The native Computer Use plugin is off by default. Legacy settings, trust and permissions do not enable it. The workbench no longer provides controls for the retired driver.
 
-The legacy driver still requires explicit configuration, runtime components, a suitable model, and operating-system permissions. `computer-use permissions grant` starts an authorization flow; `install/restart` changes runtime components. Begin read-only diagnosis with `computer-use status` and `doctor computer-use`; do not automatically grant system permissions for documentation checks.
+In the local macOS development build of Desktop, review the bundled plugin before trusting it and follow the system permission guide. Pair only with the intended app. Its window titles and control labels can be sent to the configured model. Each write requires separate confirmation.
 
 <a id="skill-管理的删除边界"></a>
 
