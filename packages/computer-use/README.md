@@ -101,6 +101,59 @@ The sample does not verify app launch, restoration, foreground activation,
 general pointer or keyboard injection, clipboard operations, other Spaces or
 message delivery. These routes stay disabled. No personal account is needed.
 
+## Host integration
+
+### Legacy cutover
+
+`assembleDesktop` requires a fresh `cutover()` snapshot tied to the current
+instance. Fence legacy intake, inventory old Hosts and executors, drain writes
+and reconcile uncertain outcomes before reporting a completed drain. A user
+must explicitly opt in locally. The effective scope is the intersection of
+legacy restrictions, organization policy and Native policy. An old grant
+never counts as authorization. Report unknown if a legacy identifier cannot
+be mapped to a verified Native identity. The assembly checks the snapshot
+again during admission and before permits can be used. The caller owns the
+inventory and must keep the fence in place through dispatch.
+
+### Session screenshot history
+
+History is optional. A trusted Host may create `createDesktopEvidence` from
+`@agnes/distribution/desktop` with a dedicated private SQLite handle, a
+separately stored 32-byte key, a session visibility check and a synchronous
+policy resolver. The key must survive restart. Never pass these handles to
+the extension. The resolver must check current application, target, grant
+revision, session and history policy. Require independent pixel access and
+history consent. A remembered app grant alone cannot enable capture.
+
+- Keep the consent revision monotonic per actor, profile and session. Invalidate
+  the old revision on withdrawal, session deletion or uninstall. This retires
+  the images across lanes, including pending captures. Regrant using a higher
+  revision. Call `purge()` periodically to remove expired ciphertext on idle
+  installations. Reads enforce expiry independently.
+- The test helper allows evidence only for its isolated sample. It masks every
+  region except the verified checkbox before PNG encoding. Detail and thumbnail
+  share a single image capped at 320 pixels on the long edge. The session
+  budget is 64 MiB and retention is at most 24 hours. The interactive pairing
+  path cannot take screenshots. Unsupported capture or a failed optional frame
+  never authorizes repeating a write.
+- `projectDesktopRecord` resolves a trusted ledger record and produces a public
+  fill and snapshot. The projection must come from the authenticated session.
+  Extension-authored fills containing `desktopRecord` are rejected. Deliver the
+  private read through a trusted viewer. The store issues single-use credentials
+  valid for at most five seconds and supplies no-store headers. Never serialize
+  image bytes into the conversation, model output or a public artifact URL.
+- `@agnes/cua-ui/viewer` provides a browser image component factory. Bind each
+  instance to one record and revoke the source signal on loss of scope. The
+  component cancels requests, erases transferred bytes and releases object URLs
+  on selection changes, expiry or unmount. This entry stays out of the ordinary
+  plugin bundle.
+
+The acceptance command exercises real window capture and optional before/after
+retention with synthetic consent. Separate tests cover reopening a private
+database, one-time delivery, revoked reads, stale records and viewer cleanup.
+These tests do not grant access to personal applications or install a live
+daemon endpoint.
+
 ## Release requirements still open
 
 | Area | Remaining work |
@@ -108,6 +161,6 @@ message delivery. These routes stay disabled. No personal account is needed.
 | Host and daemon | Bind the verified installer, live identity and subject resolvers, policy and grant authority, management RPC, wake handling and a trusted platform launcher to production storage. |
 | macOS | Verify Developer ID signing, notarization, clean-install permission attribution, upgrades, the interactive permission guide and takeover. Expand hardware, OS, display and app coverage. |
 | Windows and Linux | Build and test the native candidates on their target systems. Verify UI Automation and desktop integrity, AT-SPI and X11, and Wayland portal and source binding separately. |
-| Evidence and user control | Deliver the authorized viewer, independent per-session screenshot consent, masking, expiry, revocation, native stop and takeover. |
+| Evidence and user control | Connect the Host ledger resolver, session consent UI, authenticated same-origin transfer, revocation notifications and viewer. Verify masking outside the sample, retention cleanup and manual takeover. |
 | Distribution and migration | Pair release-signed packages and helpers, validate upgrades and removal, retire the legacy entry points and confirm no legacy grant transfers. |
 | Acceptance | Use isolated homes with real release artifacts. Record platform, app version, mechanism and evidence for each action, including unregistered apps, multiple desktops and the WeChat scenarios. Keep every unverified action disabled. |
