@@ -22,10 +22,16 @@ it('registers one ordinary tool and one managed resource, with no ambient input 
     ).rejects.toThrow('NATIVE_INVOCATION_REQUIRED')
   }
 })
-it.each(['success', 'replaced', 'changed args', 'read'])(
+it('refuses to open a native provider without verified legacy drain and explicit opt-in', async () => {
+  const { origin, assembly } = setup({ cutover: () => undefined })
+  await expect(assembly.nativeAction(origin)?.lifecycle.open(new AbortController().signal)).rejects.toThrow(
+    'NATIVE_UNAVAILABLE',
+  )
+})
+it.each(['success', 'replaced', 'changed args', 'read', 'policy narrowed', 'old host resumed'])(
   'checks the full managed tool path for %s',
   async (scenario) => {
-    const { origin, assembly, state, id, publication } = setup()
+    const { origin, assembly, state, id, publication, cutover } = setup()
     expect(assembly.nativeAction({ ...origin, snapshotId: 'other' })).toBeUndefined()
     const native = assembly.nativeAction(origin)
     if (!native) throw new Error('Expected native action')
@@ -56,6 +62,8 @@ it.each(['success', 'replaced', 'changed args', 'read'])(
     const invocation = review.invocation(handle)
     expect(() => review.invocation(handle)).toThrow('STALE_REVIEW')
     if (scenario === 'replaced') publication.epoch++
+    if (scenario === 'policy narrowed') Object.assign(cutover, { legacy: ['another-app'] })
+    if (scenario === 'old host resumed') Object.assign(cutover.drain, { activeHosts: 1 })
     const tool = createToolDefinition('text')
     const args = scenario === 'changed args' ? { ...input, target: 'other' } : input
     const execute = () =>

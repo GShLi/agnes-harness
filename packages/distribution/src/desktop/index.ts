@@ -5,6 +5,10 @@ import type { ProfileManagedInit } from '@agnes/extension-api'
 import type { RowOrigin } from '@agnes/plugin-runtime/host'
 import { createDesktopAdmission, type DesktopAdmissionOptions } from './admission.js'
 
+import { type DesktopCutover, desktopCutoverAllows, desktopCutoverReady } from './cutover.js'
+
+export type { DesktopCutover } from './cutover.js'
+
 export interface DesktopAssembly extends Omit<DesktopAdmissionOptions, 'service'> {
   origin: RowOrigin
   target: LaunchSpec
@@ -12,6 +16,7 @@ export interface DesktopAssembly extends Omit<DesktopAdmissionOptions, 'service'
   ports: HostPorts
   overlay?: Overlay
   status(): LifecycleView
+  cutover(): DesktopCutover | undefined
 }
 
 /** Bound by release composition after checking both package and Helper integrity.
@@ -31,21 +36,42 @@ export function assembleDesktop(options: DesktopAssembly) {
   const registry = createRegistry()
   registry.register(options.provider)
   registry.seal()
-  const service = createComputerUseService(
-    registry,
-    createRuntime,
-    options.ports,
-    options.target,
-    options.overlay,
-  )
+  const ready = () => desktopCutoverReady(options.cutover?.(), options.instanceId)
+  const allowed = (app: string) => desktopCutoverAllows(options.cutover?.(), options.instanceId, app)
+  const ports: HostPorts = {
+    ...options.ports,
+    async resolveTarget(call, request, signal) {
+      const facts = await options.ports.resolveTarget(call, request, signal)
+      if (!(facts.identity ? allowed(facts.identity) : ready())) throw new Error('STALE_REVIEW')
+      return facts
+    },
+    async readGrant(call, identity, signal) {
+      const grant = await options.ports.readGrant(call, identity, signal)
+      if (!allowed(identity)) throw new Error('STALE_REVIEW')
+      return grant
+    },
+    async publish(call, result, revision, signal) {
+      const data = await options.ports.publish(call, result, revision, signal)
+      if (!ready()) throw new Error('STALE_REVIEW')
+      // Discovery returns opaque identifiers. Unmapped identities stay hidden
+      // under a restricted legacy or organization policy.
+      if ('apps' in data) return { apps: data.apps.filter((row) => allowed(row.app)) }
+      return data
+    },
+  }
+  const service = createComputerUseService(registry, createRuntime, ports, options.target, options.overlay)
   let opened = false
   let closing: Promise<{ state: 'settled' | 'unknown' }> | undefined
   const review = createDesktopAdmission({
     ...options,
     service,
+    current: (call, entry) =>
+      (entry.kind === 'write' ? allowed(entry.subject.appIdentity) : ready()) && options.current(call, entry),
+    requestAccess: (call, card, signal) =>
+      allowed(card.identity) ? options.requestAccess(call, card, signal) : Promise.resolve(false),
     publication: () => {
       const publication = options.publication()
-      return { ...publication, ready: opened && !closing && publication.ready }
+      return { ...publication, ready: opened && !closing && ready() && publication.ready }
     },
   })
   const lifecycle: NonNullable<ProfileManagedInit['nativeActionLifecycle']> = {
@@ -54,6 +80,7 @@ export function assembleDesktop(options: DesktopAssembly) {
       const p = options.publication()
       if (
         closing ||
+        !ready() ||
         !state.enabled ||
         state.installation.state !== 'verified' ||
         state.installation.cleanup !== 'clear' ||
@@ -70,7 +97,10 @@ export function assembleDesktop(options: DesktopAssembly) {
       )
         throw new Error('NATIVE_UNAVAILABLE')
       await service.open(signal)
-      if (closing || signal.aborted) throw new Error('CANCELLED')
+      if (closing || signal.aborted || !ready()) {
+        await lifecycle.close('exit')
+        throw new Error('CANCELLED')
+      }
       opened = true
     },
     snapshot() {

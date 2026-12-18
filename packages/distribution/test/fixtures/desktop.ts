@@ -50,7 +50,23 @@ export function setup(overrides: Partial<DesktopAssembly> = {}) {
     ambiguousShutdown: false,
     definitionCount: 1,
   }
+  const cutover = {
+    instanceId: view.incarnation,
+    nativeOptIn: 'local-user',
+    drain: {
+      intake: 'fenced',
+      inventory: 'complete',
+      activeHosts: 0,
+      activeExecutors: 0,
+      inFlight: 0,
+      reconciliation: 'complete',
+    },
+    legacy: 'absent',
+    organization: 'all',
+    native: 'all',
+  } as const
   const assembly = assembleDesktop({
+    cutover: () => cutover,
     origin,
     provider,
     ports,
@@ -101,5 +117,5 @@ export function setup(overrides: Partial<DesktopAssembly> = {}) {
     definitionFingerprint: call.definitionFingerprint,
     imageInput: false,
   }
-  return { origin, assembly, state, id, publication, view }
+  return { origin, assembly, state, id, publication, view, cutover }
 }
