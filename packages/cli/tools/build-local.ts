@@ -497,7 +497,11 @@ export function resolveBuildTarget(args: BuildArgs, declaredVersion: string, env
   }
 }
 
-export async function writeDesktopRuntimeManifest(directory: string, version: string): Promise<void> {
+export async function writeDesktopRuntimeManifest(
+  directory: string,
+  version: string,
+  macCua = false,
+): Promise<void> {
   const hash = createHash('sha256')
   for (const entry of [
     'agnes.mjs',
@@ -512,7 +516,9 @@ export async function writeDesktopRuntimeManifest(directory: string, version: st
   }
   const { platform, arch } = process // guards-allow-platform: record native desktop build target.
   const manifest = { version, nodeVersion: process.version, platform, arch, runtimeId: hash.digest('hex') }
-  await writeFile(join(directory, 'desktop-runtime.json'), `${JSON.stringify(manifest)}\n`)
+  // The release packager only accepts desktop-runtime.json. Keep ad hoc helpers out.
+  const file = macCua ? 'mac-development-runtime.json' : 'desktop-runtime.json'
+  await writeFile(join(directory, file), `${JSON.stringify(manifest)}\n`)
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -528,8 +534,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   try {
     await withBuiltSystemRuntime(repoPackages, (native) => buildLocal(transaction.staging, metadata, native))
     if (process.platform === 'linux') checkGlibc(transaction.staging) // guards-allow-platform: Linux distribution ABI gate.
-    if (metadata.distribution === 'desktop')
-      await writeDesktopRuntimeManifest(transaction.staging, metadata.version)
+    if (metadata.distribution === 'desktop' || metadata.macCua)
+      await writeDesktopRuntimeManifest(transaction.staging, metadata.version, metadata.macCua)
     await transaction.commit()
     process.stdout.write(`built local launch output at ${out}\n`)
   } finally {

@@ -57,7 +57,21 @@ node tools/toolchain/run.mjs --filter @agnes/cli build:mac-cua
 
 每次写入都要在 Mac 弹窗单独确认，确认窗口约 7 秒后关闭。文本单行最多 512 个 UTF-8 字节。只支持可验证的 AXTextArea 和 AXCheckBox，应用也可能拒绝后台操作。支持 Esc、菜单栏“停止控制”和终端 Ctrl+C。若操作超时、窗口变化或结果不确定，请先手动核对目标，再重新观察或配对。程序不会自动重试写入。
 
-## 在 AGH 对话中使用
+## 使用 Desktop 开发版
+
+完成上面的本机构建后，从仓库根目录运行以下命令。
+
+```sh
+node tools/toolchain/run.mjs --filter @agnes/desktop start
+```
+
+1. 在 macOS 顶部菜单栏选择 **Computer Use → 启用并设置权限…**。核对随包插件及其摘要，选择“信任并启用”。取消不会安装或启用插件。
+2. 按原生窗口引导设置辅助功能和输入监控，关闭引导，再从同一菜单选择“检查状态”。屏幕录制可选。
+3. 在 Desktop 中配置支持工具调用的模型，**新建对话**，按下文的文本编辑示例试用。使用期间保持桌面解锁。
+
+Desktop 的开发环境使用本工作树下的 `.agnes-scratch/desktop-user-data/harness`，与命令行示例中的配置、模型账号和插件启用状态分开。两者共用当前用户安装的原生应用。此菜单仅用于本机开发构建，调试构建不能用于 Desktop 正式打包。
+
+## 在 AGH 命令行对话中使用
 
 使用同一份本机构建和单独的 `local-dev` 环境。下面的示例使用新目录，便于保留已有环境。若已在此目录安装并信任了插件，只需设置相同的 `AGH_HOME` 并启动 AGH。添加时请核对来源和申请的能力，再决定是否信任。若安装后仍显示未信任，核对无误后再运行 `./packages/cli/bin/agh plugins trust @agnes/computer-use`。
 

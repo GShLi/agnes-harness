@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync } from 'node:fs'
 import { isAbsolute, parse } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { app, BrowserWindow, dialog, ipcMain, Menu, shell, systemPreferences } from 'electron'
+import { computerUseMenu } from './computer-use.mjs'
 import { prepareWorkbench, rememberPort, startWorkbench, workbenchPaths, workbenchPort } from './runtime.mjs'
 
 const APP_NAME = 'Agnes Harness'
@@ -280,7 +281,7 @@ function focusWorkbench() {
     })
 }
 
-function installMenu() {
+function installMenu(paths) {
   const zh = app.getLocale().startsWith('zh')
   const file = {
     id: 'file',
@@ -331,6 +332,7 @@ function installMenu() {
     ...(macOS ? [{ role: 'appMenu' }] : [file]),
     edit,
     view,
+    ...(macOS && paths.macDevelopment ? [computerUseMenu(paths, dialog, zh)] : []),
     ...(macOS ? [{ role: 'windowMenu' }] : []),
     help,
   ]
@@ -346,7 +348,6 @@ async function launch() {
     packaged: app.isPackaged,
   })
   const port = workbenchPort(process.env, paths.portFile)
-  installMenu()
   await prepareWorkbench(paths, port)
   if (shuttingDown) return
 
@@ -355,6 +356,7 @@ async function launch() {
   const { url, cloudFrameOrigin } = await workbench.ready
   if (shuttingDown) return
 
+  installMenu(paths)
   void workbench.ended.then(({ code, signal }) => {
     fail(new Error(`The local Harness runtime stopped (${code ?? signal ?? 'unknown'})`))
   })

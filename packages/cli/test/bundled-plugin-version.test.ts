@@ -93,6 +93,11 @@ it('changes the desktop runtime identity when the daemon bundle changes in place
     const replacement = JSON.parse(await readFile(manifest, 'utf8'))
     expect(replacement.version).toBe(original.version)
     expect(replacement.runtimeId).not.toBe(original.runtimeId)
+    await rm(manifest)
+    await writeDesktopRuntimeManifest(root, '0.1.0', true)
+    await expect(readFile(manifest)).rejects.toMatchObject({ code: 'ENOENT' })
+    const dev = JSON.parse(await readFile(join(root, 'mac-development-runtime.json'), 'utf8'))
+    expect(dev.runtimeId).toBe(replacement.runtimeId)
   } finally {
     await rm(root, { recursive: true, force: true })
   }
