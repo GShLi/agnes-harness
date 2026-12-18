@@ -1,0 +1,271 @@
+import { createHmac, randomBytes, randomUUID } from 'node:crypto'
+import { isDeepStrictEqual as equal } from 'node:util'
+import type { ActionPermitProof } from '@agnes/core'
+import { digest, isRead } from '@agnes/cua'
+import {
+  type Action,
+  type Basis,
+  type Call,
+  type Execute,
+  type HostPorts,
+  type Lease,
+  policyVersion,
+  type Ready,
+  type Request,
+  type TargetFacts,
+} from '@agnes/cua-contract'
+
+type Observation = Extract<Basis, { kind: 'observation' }>
+type Authority = {
+  owner: Call
+  helperBuild: string
+  allowedActions: readonly Action[]
+  current(call: Call): boolean
+  revision(identity: string): number
+  content(call: Call, ref: string): string
+  // This decision must be based on trusted application semantics, never AX labels.
+  ordinary(call: Call, request: Request, identity: string): boolean
+  ports: Pick<
+    HostPorts,
+    'readGrant' | 'advance' | 'loadHandoff' | 'park' | 'evidence' | 'revoke' | 'changeGrant'
+  >
+}
+
+function check(value: unknown): asserts value {
+  if (!value) throw new Error('STALE_REVIEW')
+}
+function lane(call: Call) {
+  return digest({ ...call, toolUseId: null })
+}
+
+/** One connection and lane for a locally paired macOS application. Only opaque
+ * references from authenticated discovery and AX responses enter this map. */
+export function createDesktopBindings(options: Authority) {
+  const owner = lane(options.owner)
+  const salt = randomBytes(32)
+  const references = new Map<string, string>()
+  const observations = new Map<string, Observation>()
+  const requests = new Map<string, { request: Request; facts: TargetFacts; revision: number }>()
+  const permits = new Map<string, { call: Call; proof: ActionPermitProof; verified: boolean }>()
+  let closed = false
+  function active(call: Call) {
+    return !closed && lane(call) === owner && options.current(call)
+  }
+  function facts(call: Call, r: Request): TargetFacts {
+    check(active(call))
+    const discovery =
+      r.action === 'list_apps' || r.action === 'find_apps' || (r.action === 'capabilities' && !r.target)
+    const ref = 'target' in r ? r.target : 'instance' in r ? r.instance : 'app' in r ? r.app : undefined
+    const identity = ref ? references.get(ref) : undefined
+    check(discovery || identity)
+    const basis = 'observation' in r && r.observation ? observations.get(r.observation) : undefined
+    if (!isRead(r) && r.action !== 'handoff')
+      check(basis && basis.rev.bindingId === ref && basis.validUntilTick > performance.now())
+    const content = 'textRef' in r && r.action !== 'select_text' ? options.content(call, r.textRef) : ''
+    const argumentDigest = createHmac('sha256', salt).update(digest(r)).update(content).digest('hex')
+    const targetDigest = digest({ owner, ref: ref ?? null, identity: identity ?? null })
+    return {
+      ...(identity ? { identity } : {}),
+      ...(basis ? { basis } : {}),
+      strong: false,
+      mayPersist: false,
+      targetDigest,
+      argumentDigest,
+      operationId: digest({ owner, toolUseId: call.toolUseId, targetDigest, argumentDigest }),
+      view: 'text',
+      base: 'default_ask',
+      enabled: true,
+      locked: false,
+      maxWay: 'background',
+      allowClipboard: false,
+      allowSystemInput: false,
+      helperBuild: options.helperBuild,
+      capabilityRevision: 1,
+      readModes: ['ax'],
+      destinations: ['model'],
+      platform: 'darwin',
+      backend: 'macos',
+      permissions: [],
+      admitted: options.allowedActions,
+    }
+  }
+  function current(call: Call, review: Ready) {
+    const row = requests.get(call.toolUseId)
+    if (!active(call) || !row || Date.parse(review.expiresAt) <= Date.now()) return false
+    const { identity, operationId } = row.facts
+    return (
+      operationId === (review.kind === 'write' ? review.subject.operationId : review.operationId) &&
+      (!identity || options.revision(identity) === row.revision)
+    )
+  }
+  function lookup(call: Call) {
+    const record = requests.get(call.toolUseId)
+    check(record && active(call) && equal(facts(call, record.request), record.facts))
+    if (record.facts.identity) check(options.revision(record.facts.identity) === record.revision)
+    return record
+  }
+  const ports: HostPorts = {
+    ...options.ports,
+    async resolveTarget(call, request, signal) {
+      signal.throwIfAborted()
+      const f = facts(call, request)
+      const revision = f.identity ? options.revision(f.identity) : 0
+      const previous = requests.get(call.toolUseId)
+      check(!previous || equal(previous.facts, f))
+      if (!previous && requests.size >= 512) requests.delete(requests.keys().next().value ?? '')
+      requests.set(call.toolUseId, { request: structuredClone(request), facts: f, revision })
+      return f
+    },
+    async verifySubject(call, basis, r, signal) {
+      signal.throwIfAborted()
+      const { facts: f, revision } = lookup(call)
+      check(
+        f.identity &&
+          basis.kind === 'observation' &&
+          basis.rev.grantRevision === revision &&
+          equal(f.basis, basis),
+      )
+      if (!options.ordinary(call, r, f.identity)) return { kind: 'unknown' }
+      return {
+        kind: 'matched',
+        subject: {
+          appIdentity: f.identity,
+          mode: call.permissionMode,
+          scopeDigest: digest([owner, f.identity, revision, f.readModes, f.destinations]),
+          risk: 'ordinary',
+          policyVersion,
+          operationId: f.operationId,
+          maxWay: f.maxWay,
+          targetDigest: f.targetDigest,
+          argumentDigest: f.argumentDigest,
+          grantRevision: revision,
+          effects: [r.action],
+        },
+      }
+    },
+    async publish(call, raw, revision, signal) {
+      signal.throwIfAborted()
+      const { facts: f, revision: expected } = lookup(call)
+      check(!raw.privateImage && revision === expected)
+      const { data, rev } = raw
+      if ('apps' in data) for (const row of data.apps) references.set(row.app, row.app)
+      if ('instance' in data && f.identity) references.set(data.instance, f.identity)
+      if ('windows' in data && f.identity) for (const w of data.windows) references.set(w.target, f.identity)
+      if ('mode' in data) {
+        check(
+          data.mode === 'ax' &&
+            rev &&
+            rev.bindingId === data.target &&
+            rev.grantRevision === revision &&
+            rev.controlEpoch === call.cancelEpoch,
+        )
+        for (const [key, x] of observations)
+          if (x.rev.bindingId === data.target || x.validUntilTick <= performance.now())
+            observations.delete(key)
+        observations.set(data.observation, {
+          kind: 'observation',
+          observation: data.observation,
+          rev: structuredClone(rev),
+          validUntilTick: Math.floor(performance.now() + data.validForMs),
+        })
+      }
+      check(references.size <= 4096)
+      return data
+    },
+    async verifyCommit(call, c, signal) {
+      signal.throwIfAborted()
+      const saved = permits.get(c.permit)
+      check(saved && !saved.verified && equal(saved.call, call))
+      const { proof: p } = saved
+      check(
+        p.operationId === lookup(call).facts.operationId &&
+          Date.parse(p.expiresAt) > Date.now() &&
+          p.actionId === c.actionId &&
+          p.effectId === c.effectId &&
+          p.reviewId === c.reviewId &&
+          p.subjectRevision === c.subjectRevision &&
+          p.cancelEpoch === c.cancelEpoch &&
+          p.generation === c.generation &&
+          p.attempt === c.attempt &&
+          p.intentSeq === c.intentSeq &&
+          p.decisionId === c.decisionId &&
+          (p.kind === 'write' ? p.planRevision : undefined) === c.planRevision,
+      )
+      saved.verified = true
+      if (p.kind !== 'write') permits.delete(c.permit)
+    },
+    async resolveContent(call, ref, _subject, signal) {
+      signal.throwIfAborted()
+      const { request } = lookup(call)
+      check('textRef' in request && request.textRef === ref)
+      return options.content(call, ref)
+    },
+    async readback(call, r, receipt, signal) {
+      signal.throwIfAborted()
+      const { facts: f } = lookup(call)
+      check(
+        receipt.operationId === f.operationId &&
+          receipt.effect === 'confirmed' &&
+          receipt.dispatch === 'sent' &&
+          f.basis?.kind === 'observation' &&
+          'target' in r &&
+          r.target,
+      )
+      observations.delete(f.basis.observation)
+      return {
+        target: r.target,
+        changed: true,
+        observationInvalidated: true,
+        actualEffects: [r.action],
+        verification: 'confirmed',
+      }
+    },
+  }
+  return {
+    ports,
+    current,
+    async issue(call: Call, proof: ActionPermitProof, signal: AbortSignal) {
+      signal.throwIfAborted()
+      for (const [id, item] of permits) if (Date.parse(item.proof.expiresAt) <= Date.now()) permits.delete(id)
+      check(
+        permits.size < 128 &&
+          Date.parse(proof.expiresAt) > Date.now() &&
+          lookup(call).facts.operationId === proof.operationId &&
+          proof.authorizationId,
+      )
+      const token = randomUUID()
+      permits.set(token, { call: structuredClone(call), proof: structuredClone(proof), verified: false })
+      return token
+    },
+    consume(_lease: Lease, op: Execute) {
+      const entry = permits.get(op.token)
+      permits.delete(op.token)
+      if (!entry?.verified) return false
+      const { call, proof } = entry
+      const { request } = lookup(call)
+      const content =
+        'textRef' in request && request.action !== 'select_text'
+          ? options.content(call, request.textRef)
+          : undefined
+      return (
+        proof.kind === 'write' &&
+        proof.actionId === op.actionId &&
+        proof.effectId === op.effectId &&
+        proof.subjectRevision === op.subjectRevision &&
+        proof.planRevision === op.planRevision &&
+        proof.operationId === op.operationId &&
+        proof.cancelEpoch === op.cancelEpoch &&
+        Date.parse(proof.expiresAt) > Date.now() &&
+        op.content === content
+      )
+    },
+    close() {
+      closed = true
+      references.clear()
+      observations.clear()
+      requests.clear()
+      permits.clear()
+      salt.fill(0)
+    },
+  }
+}

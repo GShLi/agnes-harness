@@ -1010,6 +1010,9 @@ importers:
         specifier: workspace:*
         version: link:../protocol
     devDependencies:
+      '@agnes/cua-macos':
+        specifier: workspace:*
+        version: link:../computer-use/cua-macos
       '@agnes/cua-testkit':
         specifier: workspace:*
         version: link:../computer-use/cua-testkit
