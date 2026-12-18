@@ -3,7 +3,7 @@ import type { ClientContext, ConversationCard, SettingsSection } from '@agnes/we
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
-import { apply, type DesktopViewer } from '../src/index.js'
+import { apply, createDesktopEvidenceImage, type DesktopViewer } from '../src/index.js'
 import { catalog } from '../src/locales/index.js'
 import { desktopRow } from '../src/state/record.js'
 
@@ -140,7 +140,29 @@ it('uses managed fallback for malformed permissions, discards stale checks and h
   expect(host.textContent).toBe('')
 })
 
-it('mounts controlled images on demand and clears them on expiry, revocation or revision mismatch', () => {
+function imageFixture() {
+  let serial = 0
+  const create = vi.fn((blob: Blob) => `blob:test-${blob.size}-${++serial}`)
+  const revoke = vi.fn()
+  vi.stubGlobal(
+    'URL',
+    class extends URL {
+      static createObjectURL = create
+      static revokeObjectURL = revoke
+    },
+  )
+  const scope = new AbortController()
+  const image = {
+    bytes: new Uint8Array([137, 80, 78, 71]),
+    mime: 'image/png' as const,
+    expiresAt: new Date(Date.now() + 5000).toISOString(),
+  }
+  const read = vi.fn(async (_selection: unknown, _signal: AbortSignal) => image)
+  const Image = createDesktopEvidenceImage({ read, revoked: scope.signal, t })
+  return { create, revoke, scope, image, read, Image }
+}
+
+it('mounts controlled images on demand and clears them on close, expiry or revision mismatch', async () => {
   vi.useFakeTimers()
   const { activity, root, host, click } = fixture()
   const Activity = activity.component
@@ -155,17 +177,101 @@ it('mounts controlled images on demand and clears them on expiry, revocation or 
     shots: [{ phase: 'before', state: 'available', expiresAt: new Date(Date.now() + 1000).toISOString() }],
   }
   const source = store(snapshot)
-  const viewer: DesktopViewer = { ...source, Image: ({ phase }) => <span>image-{phase}</span> }
+  const { Image, create, read, revoke } = imageFixture()
+  const viewer: DesktopViewer = { ...source, Image }
   const context = { t, desktopViewer: viewer }
   act(() => root.render(<Activity card={card} context={context} />))
-  expect(host.textContent).not.toContain('image-before')
-  click('Screenshots')
-  expect(host.textContent).toContain('image-before')
+  expect(read).not.toHaveBeenCalled()
+  await act(async () => click('Screenshots'))
+  const thumb = host.querySelector('img')
+  expect(thumb?.src).toBe('blob:test-4-1')
+  expect(create.mock.calls[0]?.[0].type).toBe('image/png')
+  expect(read.mock.calls[0]?.[0]).toEqual({ phase: 'before', variant: 'thumb', markers: false })
+  await act(async () => click('Enlarge'))
+  expect(read.mock.calls[1]?.[0]).toEqual({ phase: 'before', variant: 'detail', markers: false })
+  await act(async () => click('Show action markers'))
+  expect(read.mock.calls[2]?.[0]).toEqual({ phase: 'before', variant: 'detail', markers: true })
+  expect(revoke).toHaveBeenCalledWith('blob:test-4-2')
+  click('Close detail')
+  expect(revoke).toHaveBeenCalledWith('blob:test-4-3')
+  expect(host.querySelector('img')).toBe(thumb)
   act(() => vi.advanceTimersByTime(1000))
   expect(host.textContent).toContain('Expired')
-  expect(host.textContent).not.toContain('image-before')
+  expect(host.querySelector('img')).toBeNull()
+  expect(revoke).toHaveBeenCalledWith('blob:test-4-1')
   act(() => source.set({ ...snapshot, revision: 1 }))
   expect(host.textContent).toContain('Permission expired')
   act(() => root.render(null))
   expect(source.count()).toBe(0)
+})
+
+it('aborts late reads on unmount and revocation, and never reopens a revoked scope', async () => {
+  const { root, host } = fixture()
+  const { Image, read, image, scope, create, revoke } = imageFixture()
+  const late = Promise.withResolvers<typeof image>()
+  read.mockReturnValueOnce(late.promise).mockReturnValueOnce(late.promise)
+  const thumb = <Image phase="before" variant="thumb" markers={false} />
+  act(() => root.render(thumb))
+  act(() => root.render(null))
+  expect(read.mock.calls[0]?.[1].aborted).toBe(true)
+  await act(async () =>
+    root.render(
+      <>
+        {thumb}
+        <Image phase="after" variant="detail" markers={false} />
+      </>,
+    ),
+  )
+  expect(host.querySelector('img')).not.toBeNull()
+  act(() => scope.abort())
+  expect(read.mock.calls[1]?.[1].aborted).toBe(true)
+  expect(host.querySelector('img')).toBeNull()
+  expect(revoke).toHaveBeenCalledWith('blob:test-4-1')
+  const pendingBytes = new Uint8Array([1, 2, 3])
+  await act(async () => late.resolve({ ...image, bytes: pendingBytes }))
+  expect(pendingBytes).toEqual(new Uint8Array(3))
+  expect(create).toHaveBeenCalledTimes(1)
+  act(() => root.render(null))
+  act(() => root.render(thumb))
+  expect(host.textContent).toBe('Permission expired')
+  expect(read).toHaveBeenCalledTimes(3)
+})
+
+it('enforces byte expiry and disposes failed images without exposing reader errors', async () => {
+  vi.useFakeTimers()
+  const { root, host } = fixture()
+  const { Image, read, image, create, revoke } = imageFixture()
+  const show = async (key: string) =>
+    act(async () => root.render(<Image key={key} phase="observation" variant="detail" markers={false} />))
+  await show('first')
+  act(() => vi.advanceTimersByTime(5000))
+  expect(host.textContent).toBe('Expired')
+  expect(revoke).toHaveBeenCalledWith('blob:test-4-1')
+  await show('expired')
+  expect(host.textContent).toBe('Expired')
+  read.mockRejectedValueOnce(new Error('private details'))
+  await show('denied')
+  expect(host.textContent).toBe('Failed')
+  const expiresAt = new Date(Date.now() + 2000).toISOString()
+  for (const [key, invalid] of Object.entries({
+    empty: { bytes: new Uint8Array() },
+    oversized: { bytes: new Uint8Array(4 * 1024 * 1024 + 1) },
+    activeContent: { mime: 'image/svg+xml' },
+    invalidExpiry: { expiresAt: 'unknown' },
+  })) {
+    read.mockResolvedValueOnce({ ...image, expiresAt, ...invalid } as typeof image)
+    await show(key)
+    expect(host.textContent).toBe('Failed')
+    expect(host.querySelector('img')).toBeNull()
+  }
+  expect(create).toHaveBeenCalledTimes(1)
+  read.mockResolvedValueOnce({ ...image, expiresAt })
+  await show('decode')
+  act(() => {
+    host.querySelector('img')?.dispatchEvent(new Event('error'))
+  })
+  expect(host.textContent).toBe('Failed')
+  expect(revoke).toHaveBeenCalledWith('blob:test-4-2')
+  act(() => root.render(null))
+  expect(revoke).toHaveBeenCalledTimes(2)
 })
