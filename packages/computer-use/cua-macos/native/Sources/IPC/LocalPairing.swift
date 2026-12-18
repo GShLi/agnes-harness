@@ -90,6 +90,7 @@
         }
         RunLoop.main.add(timeout, forMode: .modalPanel)
         defer { timeout.invalidate() }
+        NSApp.activate()
         return alert.runModal() == .alertSecondButtonReturn
       }
     }

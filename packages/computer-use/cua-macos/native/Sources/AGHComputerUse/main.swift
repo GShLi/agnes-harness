@@ -1,7 +1,7 @@
 import DesktopRuntime
 import Foundation
 
-// No unauthenticated command transport. Only local diagnostic modes.
+// Local entry points only. No unauthenticated command transport.
 switch Array(CommandLine.arguments.dropFirst()) {
 case ["--probe"]:
   FileHandle.standardOutput.write(try JSONEncoder().encode(Permissions.probe()))
@@ -9,6 +9,13 @@ case ["--self-test"]:
   guard Permissions.denied.allowed.isEmpty else { exit(1) }
   print("agh-cu-v1")
 #if DEBUG
+  case [], ["--permissions"]:
+    do { try MainActor.assumeIsolated { try PermissionGuideController.run() } } catch { exit(77) }
+  case ["--guide-check"]:
+    do {
+      try PermissionGuideController.check()
+      print("agh-cu-guide-v1")
+    } catch { exit(77) }
   case ["--pair-session"]:
     do { try LocalPairing.start() } catch { exit(77) }
   case ["--sample-session"]:

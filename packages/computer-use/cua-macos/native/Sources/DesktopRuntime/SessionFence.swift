@@ -79,12 +79,10 @@ final class SessionFence {
 }
 
 // A stable login-session lock shared by all local builds and AGH_HOME values.
-final class InputArbiter {
+// The guide needs exclusivity before Input Monitoring has been granted.
+final class LoginLock {
   private let fd: Int32
-  private var monitor: Any?
-  private let workspace = NSWorkspace.shared.notificationCenter
-  private var observers = [NSObjectProtocol]()
-  init(_ fence: SessionFence) throws {
+  init() throws {
     guard let session = CGSessionCopyCurrentDictionary() as? Object,
       let id = session["kCGSSessionAuditIDKey"] as? NSNumber
     else { throw Refusal.unavailable }
@@ -93,7 +91,7 @@ final class InputArbiter {
     guard length > 0, length <= buffer.count else { throw Refusal.unavailable }
     let path = URL(fileURLWithPath: String(cString: buffer)).appendingPathComponent(
       "agh-desktop-\(getuid())-\(id).lock")
-    fd = Darwin.open(path.path, O_CREAT | O_CLOEXEC | O_RDWR | O_NOFOLLOW, 0o600)
+    let fd = Darwin.open(path.path, O_CREAT | O_CLOEXEC | O_RDWR | O_NOFOLLOW, 0o600)
     var attrs = stat()
     guard fd >= 0, fstat(fd, &attrs) == 0, attrs.st_uid == getuid(), attrs.st_nlink == 1,
       (attrs.st_mode & S_IFMT) == S_IFREG, flock(fd, LOCK_EX | LOCK_NB) == 0
@@ -101,6 +99,18 @@ final class InputArbiter {
       if fd >= 0 { Darwin.close(fd) }
       throw Refusal.unavailable
     }
+    self.fd = fd
+  }
+  deinit { Darwin.close(fd) }
+}
+
+final class InputArbiter {
+  private let loginLock: LoginLock
+  private var monitor: Any?
+  private let workspace = NSWorkspace.shared.notificationCenter
+  private var observers = [NSObjectProtocol]()
+  init(_ fence: SessionFence) throws {
+    loginLock = try LoginLock()
     for name in [
       NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.willSleepNotification,
       NSWorkspace.screensDidSleepNotification, NSWorkspace.activeSpaceDidChangeNotification,
@@ -122,7 +132,6 @@ final class InputArbiter {
   deinit {
     for observer in observers { workspace.removeObserver(observer) }
     if let monitor { NSEvent.removeMonitor(monitor) }
-    Darwin.close(fd)
   }
 }
 

@@ -1,153 +1,111 @@
-import AppKit
-import Security
-import SwiftUI
+#if DEBUG
+  import AppKit
+  import SwiftUI
 
-enum PermissionKind: String {
-  case accessibility = "Accessibility"
-  case screen = "Screen Recording"
-  case listen = "Input Monitoring"
+  @MainActor
+  public final class PermissionGuideController: NSObject, NSWindowDelegate,
+    NSApplicationDelegate
+  {
+    private let panel = NSPanel(
+      contentRect: .zero, styleMask: [.titled, .closable, .miniaturizable, .resizable],
+      backing: .buffered, defer: false)
+    private let state: PermissionState
+    private var timer: Timer?
+    private let deadline = ContinuousClock.now + .seconds(120)
 
-  func granted(_ probe: Permissions) -> Bool {
-    switch self {
-    case .accessibility: return probe.accessibility
-    case .screen: return probe.screen
-    case .listen: return probe.listen
+    // No application object, TCC requests, or event monitoring for --guide-check.
+    nonisolated public static func check() throws {
+      let lock = try LoginLock()
+      defer { withExtendedLifetime(lock) {} }
+      _ = try InstalledApp().current()
+      guard desktopAvailable() else { throw Refusal.unavailable }
     }
-  }
 
-  @MainActor func requestFromButton() {
-    switch self {
-    case .accessibility:
-      let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
-      _ = AXIsProcessTrustedWithOptions(options as CFDictionary)
-    case .screen: _ = CGRequestScreenCaptureAccess()
-    case .listen: _ = CGRequestListenEventAccess()
+    public static func run() throws {
+      let lock = try LoginLock()
+      defer { withExtendedLifetime(lock) {} }
+      let install = try InstalledApp()
+      let state = try PermissionState(
+        verify: install.current, desktop: desktopAvailable, read: Permissions.probe)
+      let app = NSApplication.shared
+      app.setActivationPolicy(.accessory)
+      let controller = PermissionGuideController(state: state)
+      app.delegate = controller
+      withExtendedLifetime(controller) { app.run() }
     }
-  }
-}
 
-// Supplied exclusively by authenticated installation management. Repeat the
-// installer's file/build/signature check on every user gesture, including drag.
-@MainActor struct InstalledApp {
-  let revalidate: (URL) -> Bool
-  func current() -> URL? {
-    let url = Bundle.main.bundleURL
-    let applications = FileManager.default.urls(for: .applicationDirectory, in: .userDomainMask)
-      .first
-    guard url == applications?.appendingPathComponent("AGH Computer Use.app", isDirectory: true),
-      url.resolvingSymlinksInPath() == url, revalidate(url)
-    else { return nil }
-    return url
-  }
-}
+    private init(state: PermissionState) {
+      self.state = state
+      super.init()
+      state.dismiss = { [weak self] in self?.panel.close() }
+    }
 
-@MainActor final class AppIcon: NSImageView, NSDraggingSource {
-  var install: InstalledApp?
-  override func mouseDown(with event: NSEvent) {
-    guard let url = install?.current(), let image else { return }
-    let item = NSDraggingItem(pasteboardWriter: url as NSURL)
-    item.setDraggingFrame(bounds, contents: image)
-    beginDraggingSession(with: [item], event: event, source: self)
-  }
-  func draggingSession(
-    _ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext
-  ) -> NSDragOperation { .copy }
-}
-
-private struct DragIcon: NSViewRepresentable {
-  let install: InstalledApp
-  func makeNSView(context: Context) -> AppIcon {
-    let view = AppIcon()
-    view.install = install
-    if let url = install.current() { view.image = NSWorkspace.shared.icon(forFile: url.path) }
-    view.setAccessibilityLabel("Drag AGH Computer Use to System Settings")
-    return view
-  }
-  func updateNSView(_ view: AppIcon, context: Context) {}
-}
-
-private struct Guide: View {
-  let install: InstalledApp
-  let kind: PermissionKind
-  @State private var probe = Permissions.probe()
-  @State private var damaged = false
-  var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Text(kind.rawValue).font(.title2)
-      if damaged {
-        Text("Repair the installation before granting access.")
-      } else if kind.granted(probe) {
-        Text("Access detected. Return to AGH to continue.")
-      } else {
-        Text(
-          "In System Settings, open Privacy & Security and select \(kind.rawValue). Enable AGH Computer Use. If the list supports adding an app, drag the icon into it or select the app manually."
-        )
-        HStack {
-          DragIcon(install: install).frame(width: 48, height: 48)
-          Button("Show in Finder") {
-            guard let url = install.current() else {
-              damaged = true
-              return
-            }
-            NSWorkspace.shared.activateFileViewerSelecting([url])
-          }
-        }
-        Button("Request access") {
-          guard install.current() != nil else {
-            damaged = true
-            return
-          }
-          kind.requestFromButton()
-        }
+    public func applicationDidFinishLaunching(_ notification: Notification) {
+      let workspace = NSWorkspace.shared.notificationCenter
+      for name in [
+        NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.willSleepNotification,
+        NSWorkspace.screensDidSleepNotification,
+      ] {
+        workspace.addObserver(self, selector: #selector(endGuide), name: name, object: nil)
       }
-    }.padding().frame(width: 340).fixedSize(horizontal: false, vertical: true)
-      .task {
-        while !Task.isCancelled {
-          do { try await Task.sleep(for: .seconds(2)) } catch { return }
-          guard install.current() != nil else {
-            damaged = true
-            return
-          }
-          probe = Permissions.probe()
-        }
+      DistributedNotificationCenter.default().addObserver(
+        self, selector: #selector(endGuide), name: .init("com.apple.screenIsLocked"),
+        object: nil, suspensionBehavior: .deliverImmediately)
+      panel.delegate = self
+      panel.collectionBehavior = [.moveToActiveSpace]
+      panel.title = "AGH Computer Use · 系统权限"
+      panel.isReleasedWhenClosed = false
+      panel.isFloatingPanel = true
+      panel.hidesOnDeactivate = false
+      panel.level = .floating
+      panel.contentView = NSHostingView(rootView: PermissionGuideView(state: state))
+      panel.contentMinSize = NSSize(width: 340, height: 250)
+      let screen =
+        NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
+      guard let frame = screen?.visibleFrame, state.current() != nil else {
+        panel.close()
+        return
       }
-  }
-}
+      panel.setContentSize(NSSize(width: 380, height: min(560, frame.height - 64)))
+      panel.setFrameTopLeftPoint(NSPoint(x: frame.minX + 16, y: frame.maxY - 16))
+      panel.makeKeyAndOrderFront(nil)
+      updateTimer()
+    }
 
-@MainActor final class PermissionGuideController: NSObject, NSWindowDelegate {
-  private var panel: NSPanel?
-  private var owner: String?
-  func present(owner: String, kind: PermissionKind, install: InstalledApp) throws {
-    guard install.current() != nil else { throw Refusal.forbidden }
-    if let panel {
-      guard self.owner == owner else { throw Refusal.forbidden }
-      panel.orderFront(nil)
-      return
+    public func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool)
+      -> Bool
+    {
+      if state.current() != nil {
+        if panel.isMiniaturized { panel.deminiaturize(nil) }
+        panel.makeKeyAndOrderFront(nil)
+      }
+      return false
     }
-    let panel = NSPanel(
-      contentRect: .zero, styleMask: [.titled, .closable, .nonactivatingPanel], backing: .buffered,
-      defer: false)
-    panel.title = "AGH Computer Use"
-    panel.isReleasedWhenClosed = false
-    panel.isFloatingPanel = true
-    panel.hidesOnDeactivate = false
-    let view = NSHostingView(rootView: Guide(install: install, kind: kind))
-    panel.contentView = view
-    panel.setContentSize(view.fittingSize)
-    panel.delegate = self
-    if let screen = NSScreen.main?.visibleFrame {
-      panel.setFrameTopLeftPoint(NSPoint(x: screen.minX + 16, y: screen.maxY - 16))
+
+    public func windowDidBecomeKey(_ notification: Notification) { state.refresh() }
+    public func windowDidChangeOcclusionState(_ notification: Notification) { updateTimer() }
+
+    private func updateTimer() {
+      timer?.invalidate()
+      guard panel.occlusionState.contains(.visible), .now < deadline, !state.damaged else { return }
+      timer = Timer.scheduledTimer(
+        timeInterval: 1, target: self, selector: #selector(poll), userInfo: nil, repeats: true)
     }
-    self.owner = owner
-    self.panel = panel
-    panel.orderFront(nil)
+
+    @objc private func poll() {
+      if .now >= deadline || state.damaged { timer?.invalidate() } else { state.refresh() }
+    }
+
+    @objc private func endGuide(_ notification: Notification) { panel.close() }
+
+    public func windowWillClose(_ notification: Notification) {
+      state.stop()
+      timer?.invalidate()
+      NSWorkspace.shared.notificationCenter.removeObserver(self)
+      DistributedNotificationCenter.default().removeObserver(self)
+      panel.delegate = nil
+      panel.contentView = nil
+      NSApp.terminate(nil)
+    }
   }
-  func dismiss(owner: String) {
-    if self.owner == owner { panel?.close() }
-  }
-  func windowWillClose(_ notification: Notification) {
-    panel?.contentView = nil
-    panel = nil
-    owner = nil
-  }
-}
+#endif

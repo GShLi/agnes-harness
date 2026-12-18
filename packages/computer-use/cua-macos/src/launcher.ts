@@ -63,7 +63,7 @@ function executable(install: MacInstallation, spec: LaunchSpec) {
 // The pairing secret travels in a private, one-use descriptor.
 export type DevelopmentTarget =
   | { kind: 'sample' }
-  | { kind: 'local-user'; showPairingCode: (code: string) => void }
+  | { kind: 'local-user'; showPairingCode: (code: string) => void; onExit?: () => void }
 
 export function macDevelopmentDial(
   install: MacInstallation,
@@ -96,6 +96,7 @@ export function macDevelopmentDial(
     }
     child.once('error', close)
     child.once('exit', close)
+    if (target.kind === 'local-user' && target.onExit) child.once('exit', target.onExit)
     if (!stdin || !stdout || !control || !bootstrap) {
       close()
       throw new Error('CONTROL_LOST')
