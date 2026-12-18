@@ -529,8 +529,21 @@ export type Shot = Readonly<{
   grantRevision: number
   expiresAt: string
 }>
+// Private Host context. Never include this binding in a tool result or a viewer projection.
+export type EvidenceStep = Omit<Shot, 'id' | 'session' | 'state' | 'expiresAt'> &
+  Readonly<{
+    appIdentity: Ref
+    targetDigest: string
+    controlEpoch: number
+  }>
 export interface EvidenceStore {
-  append(owner: Principal, meta: Shot, maskedBytes: Uint8Array): Promise<void>
+  record?(
+    owner: Principal,
+    step: EvidenceStep,
+    captureMasked: () => Promise<Uint8Array>,
+    signal: AbortSignal,
+  ): Promise<void>
+  append(owner: Principal, meta: Shot & EvidenceStep, maskedBytes: Uint8Array): Promise<void>
   list(owner: Principal, toolUseId: Ref): Promise<readonly Shot[]>
   fetch(owner: Principal, id: Ref, variant: 'thumb' | 'detail', signal: AbortSignal): Promise<Uint8Array>
   invalidate(owner: Principal, revision: number): Promise<void>

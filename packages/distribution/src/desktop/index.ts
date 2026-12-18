@@ -133,3 +133,4 @@ export function assembleDesktop(options: DesktopAssembly) {
 export { createDesktopBindings } from './bindings.js'
 export { createDesktopGrants, type DesktopGrantAuthority } from './grants.js'
 export { createDesktopHandoffs } from './handoffs.js'
+export { createDesktopEvidence, type EvidenceAuthority } from './evidence.js'
