@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { syntheticCall as call } from '@agnes/cua-testkit'
 import { expect, it } from 'vitest'
 import { createDesktopEvidence } from '../src/desktop/evidence.js'
+import { projectDesktopRecord } from '../src/desktop/record.js'
 
 const image = () =>
   Buffer.from(
@@ -71,6 +72,34 @@ it('retains only authorized masked pixels, seals ownership and consumes each del
     db = new DatabaseSync(file)
     history = open()
     expect(await history.list(call, step.toolUseId)).toEqual([shot])
+    const record = {
+      toolUseId: step.toolUseId,
+      operationId: step.operationId,
+      actionId: step.actionId,
+      callSeq: 12,
+      ref: 'opaque',
+      revision: 1,
+      way: 'background',
+      outcome: 'confirmed',
+      title: 'Edit text',
+    } as const
+    let current = { ...record, revision: 1 }
+    const project = () => projectDesktopRecord(history, call, step.toolUseId, () => current)
+    const view = await project()
+    expect(view.fill.payload).toEqual({
+      title: 'Edit text',
+      desktopRecord: { v: 1, ref: 'opaque', revision: 1 },
+    })
+    expect(view.snapshot.shots).toEqual([{ state: 'available', phase: 'before', expiresAt: shot.expiresAt }])
+    expect(JSON.stringify(view)).not.toContain(shot.id)
+    const selection = { phase: 'before', variant: 'thumb', markers: false } as const
+    expect(Buffer.from((await view.read(selection, signal)).bytes)).toEqual(image())
+    await expect(view.read({ ...selection, phase: 'after' }, signal)).rejects.toThrow()
+    current = { ...record, revision: 2 }
+    await expect(view.read(selection, signal)).rejects.toThrow()
+    await expect(
+      projectDesktopRecord(history, call, step.toolUseId, () => ({ ...record, actionId: 'other' })),
+    ).rejects.toThrow()
     const ticket = history.issue(call, shot.id, 'thumb')
     const response = history.redeem(call, ticket, signal)
     expect(response.headers['Cache-Control']).toBe('no-store')
