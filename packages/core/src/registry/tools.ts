@@ -159,6 +159,15 @@ export class ToolRegistry {
     return this.#table.add(registeredSource.source, registeredDefinition.name, entry)
   }
 
+  /** Preserve the original immutable registration and its private review on a generation copy.
+   * A structural clone or author-supplied ToolDef carries no authority. */
+  adoptNative(registration: RegisteredTool): Disposer {
+    if (!reviews.has(registration) || registration.executionDomain !== 'host-native-action')
+      throw new CoreError('E_TOOLDEF_META', 'missing Host registration')
+    if (this.#table.get(registration.name)) throw new CoreError('E_REGISTRY_DUPLICATE', registration.name)
+    return this.#table.add(registration.source.source, registration.name, registration)
+  }
+
   prepareOwnerReplacement(owner: string, candidate: ToolRegistry) {
     return this.#table.prepare(owner, candidate.#table)
   }
