@@ -75,7 +75,7 @@ final class InputArbiter {
   private var observers = [NSObjectProtocol]()
   init(_ fence: SessionFence) throws {
     guard let session = CGSessionCopyCurrentDictionary() as? Object,
-      let id = session["kCGSSessionIDKey"] as? NSNumber
+      let id = session["kCGSSessionAuditIDKey"] as? NSNumber
     else { throw Refusal.unavailable }
     var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
     let length = confstr(_CS_DARWIN_USER_TEMP_DIR, &buffer, buffer.count)

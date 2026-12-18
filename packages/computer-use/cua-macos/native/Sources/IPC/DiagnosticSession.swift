@@ -1,9 +1,9 @@
 #if DEBUG
+  import AppKit
   import Darwin
   import Foundation
 
-  // Development-only interoperability check. No desktop observations, action
-  // plans, input or permission prompts can be requested over this transport.
+  // Inherited pipes only. The diagnostic mode has no app or desktop authority.
   public enum DiagnosticSession {
     private typealias Object = [String: Any]
     private struct Bootstrap: Decodable {
@@ -46,7 +46,7 @@
           withUnsafeBytes(of: UInt32(bytes.count).bigEndian) { Data($0) } + bytes)
     }
 
-    public static func run() throws {
+    public static func run(target: NSRunningApplication? = nil, sample: Bool = false) throws {
       let control = FileHandle(fileDescriptor: 3)
       let initial = FileHandle(fileDescriptor: 4)
       let config = try JSONDecoder().decode(Bootstrap.self, from: packet(initial))
@@ -87,59 +87,166 @@
       }
       try reply(ready, ["proof": session.ready])
 
-      var counters = [0, 0]
-      var leases: [String: Int] = [:]
-      var cancelled = Set<String>()
-      var fds = [control, FileHandle.standardInput].map {
-        pollfd(fd: $0.fileDescriptor, events: Int16(POLLIN), revents: 0)
+      let fence = SessionFence()
+      let arbiter: InputArbiter? =
+        try target == nil ? nil : DispatchQueue.main.sync { try InputArbiter(fence) }
+      defer { withExtendedLifetime(arbiter) {} }
+      let selected = target.flatMap(ProcessRef.init)
+      if target != nil && selected == nil { throw Refusal.unavailable }
+      DispatchQueue.global(qos: .userInteractive).async {
+        do {
+          var seq = 0
+          while true {
+            let record = try session.control.open(packet(control))
+            seq += 1
+            let (h, p, base) = try request(record, seq)
+            try demand(h["connection"] as? String == connection)
+            var result = base
+            switch try h.string("method") {
+            case "ping":
+              try p.fields([])
+              try fence.heartbeat()
+              result["payload"] = Object()
+            case "cancel", "revoke":
+              try p.fields(["leaseId", "epoch"], ["actionId"])
+              let id = try h.string("leaseId")
+              try demand(p["leaseId"] as? String == id)
+              result.removeValue(forKey: "ok")
+              result["kind"] = "cancelAck"
+              result["result"] = try fence.stop(id, epoch: p.number("epoch"))
+            case "close":
+              try p.fields([])
+              result["payload"] = try fence.stop(h.string("leaseId"), epoch: nil)
+            default: throw Refusal.forbidden
+            }
+            try control.write(
+              contentsOf: session.control.seal(JSONSerialization.data(withJSONObject: result)))
+          }
+        } catch {
+          fence.invalidate()
+          exit(0)
+        }
       }
-      while poll(&fds, 2, 15000) > 0 {
-        let index = fds[0].revents != 0 ? 0 : 1
-        guard fds[index].revents & Int16(POLLIN) != 0 else { return }
-        let isControl = index == 0
-        let lane = isControl ? session.control : session.work
-        let body = try lane.open(packet(isControl ? control : .standardInput))
-        counters[index] += 1
-        let (h, p, base) = try request(body, counters[index])
-        guard h["connection"] as? String == connection, let method = h["method"] as? String else {
-          throw Refusal.forbidden
-        }
+      var seq = 0
+      var sent = 0
+      var leases = [String: Object]()
+      var desktops = [String: Desktop]()
+      var frozen: Set<String> = []
+      func send(_ result: Object) throws {
+        sent += 1
+        var frame = result
+        frame["seq"] = sent
+        try FileHandle.standardOutput.write(
+          contentsOf: session.work.seal(JSONSerialization.data(withJSONObject: frame)))
+      }
+      while true {
+        let packet = try session.work.open(packet(.standardInput))
+        seq += 1
+        let (h, p, base) = try request(packet, seq)
+        let method = try h.string("method")
+        try demand(h["connection"] as? String == connection)
         var result = base
-        let id = h["leaseId"] as? String ?? ""
-        switch (isControl, method) {
-        case (false, "open"):
-          guard leases.count < 128, p["device"] as? String == config.device,
-            p["desktop"] as? String == config.desktop, let epoch = p["cancelEpoch"] as? Int,
-            epoch >= 0
-          else { throw Refusal.forbidden }
-          let lease = UUID().uuidString
-          leases[lease] = epoch
-          result["payload"] =
-            ["id": lease, "epoch": epoch, "connection": connection, "ttlMs": 15000] as Object
-        case (false, "probe"):
-          guard leases[id] != nil, !cancelled.contains(id) else { throw Refusal.stale }
-          result["payload"] = [Object]()
-        case (true, "ping"):
-          result["payload"] = Object()
-        case (true, "cancel"), (true, "revoke"):
-          guard p["leaseId"] as? String == id, let epoch = p["epoch"] as? Int,
-            let current = leases[id], epoch >= current
-          else { throw Refusal.stale }
-          leases[id] = epoch
-          cancelled.insert(id)
-          result.removeValue(forKey: "ok")
-          result["kind"] = "cancelAck"
-          result["result"] = ["epoch": epoch, "cleanup": "clear", "inFlight": [String]()] as Object
-        case (true, "close"):
-          guard let epoch = leases.removeValue(forKey: id) else { throw Refusal.stale }
-          cancelled.remove(id)
-          result["payload"] =
-            ["epoch": epoch, "cleanup": "clear", "inFlight": [String]()] as Object
-        default:
-          throw Refusal.forbidden
+        do {
+          if method == "open" {
+            try p.fields([
+              "actor", "profile", "generation", "device", "desktop", "rootId", "session", "lane",
+              "toolUseId", "cancelEpoch", "definitionFingerprint", "permissionMode",
+            ])
+            try demand(
+              p["device"] as? String == config.device && p["desktop"] as? String == config.desktop)
+            let id = ref()
+            let epoch = try p.number("cancelEpoch")
+            try fence.open(id, epoch)
+            leases = leases.filter { (try? fence.check($0.key)) != nil }
+            desktops = desktops.filter { leases[$0.key] != nil }
+            let lease: Object = [
+              "id": id, "epoch": epoch, "connection": connection, "ttlMs": 15000,
+            ]
+            leases[id] = lease
+            if let selected {
+              desktops[id] = try Desktop(
+                process: selected, pixels: sample, build: config.helperBuild, access: fence,
+                key: pairing.key)
+            }
+            result["payload"] = lease
+          } else {
+            let id = try h.string("leaseId")
+            try fence.check(id)
+            guard let lease = leases[id] else { throw Refusal.stale }
+            if method == "probe" {
+              try p.fields([], ["target"])
+              result["payload"] = try desktops[id]?.probe(p["target"] as? String) ?? [Object]()
+            } else {
+              guard let desktop = desktops[id], desktopAvailable() else {
+                throw Refusal.unavailable
+              }
+              let epoch = try p.number("cancelEpoch")
+              try fence.check(id, epoch)
+              if method == "execute" {
+                result["payload"] = try desktop.execute(p, id, connection, h.string("actionId"))
+              } else {
+                try p.fields(
+                  [
+                    "lease", "operationId", "argumentDigest", "targetDigest", "grantRevision",
+                    "cancelEpoch", "scopes", "request",
+                  ], ["basis"])
+                guard let scopes = p["scopes"] as? [String],
+                  (p["lease"] as? NSDictionary)?.isEqual(to: lease) == true
+                else { throw Refusal.stale }
+                let r = try p.object("request")
+                let grant = try p.number("grantRevision")
+                let name = try r.string("action")
+                if !["list_apps", "find_apps"].contains(name) {
+                  try demand(grant > 0)
+                  let binding = id + ":" + String(grant)
+                  if !frozen.contains(binding) {
+                    try demand(!frozen.contains(where: { $0.hasPrefix(id + ":") }))
+                    frozen.insert(binding)
+                  }
+                }
+                switch method {
+                case "discover":
+                  result["payload"] = ["data": try desktop.discover(r)]
+                case "observe":
+                  let output = try desktop.observe(r, grant, scopes, epoch, id)
+                  if let data = output.image {
+                    let digest = sha(data)
+                    let size = 128 * 1024
+                    for start in stride(from: 0, to: data.count, by: size) {
+                      try fence.check(id, epoch)
+                      var frame = base
+                      let chunk: Object = [
+                        "index": start / size, "total": data.count, "grantRevision": grant,
+                        "sha256": digest,
+                        "bytes": data[start..<min(start + size, data.count)].base64EncodedString(),
+                      ]
+                      frame["payload"] = ["chunk": chunk]
+                      try send(frame)
+                    }
+                  }
+                  result["payload"] = output.payload
+                case "prepare":
+                  try demand(scopes.contains("ax") || scopes.contains("som"))
+                  result["payload"] = try desktop.prepare(p, id, epoch, grant)
+                default: throw Refusal.forbidden
+                }
+                try fence.check(id, epoch)
+              }
+            }
+          }
+        } catch {
+          result["ok"] = false
+          result.removeValue(forKey: "payload")
+          result["phase"] = method
+          result["retryableRead"] = false
+          switch error {
+          case Refusal.stale: result["code"] = "STALE_TARGET"
+          case Refusal.ambiguous: result["code"] = "AMBIGUOUS"
+          case Refusal.forbidden: result["code"] = "DENIED"
+          default: result["code"] = "UNAVAILABLE"
+          }
         }
-        let bytes = try lane.seal(JSONSerialization.data(withJSONObject: result))
-        try (isControl ? control : FileHandle.standardOutput).write(contentsOf: bytes)
+        try send(result)
       }
     }
   }

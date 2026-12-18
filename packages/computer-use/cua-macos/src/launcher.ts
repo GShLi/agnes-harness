@@ -1,0 +1,140 @@
+import { execFileSync, spawn } from 'node:child_process'
+import { createHash, createHmac, randomBytes } from 'node:crypto'
+import { readFileSync, realpathSync } from 'node:fs'
+import { join } from 'node:path'
+import type { Duplex } from 'node:stream'
+import { createNativeDial, type NativeDial } from '@agnes/cua/native-client'
+import type { Action, Execute, LaunchSpec, Lease } from '@agnes/cua-contract'
+import { packet } from '@agnes/cua-contract/wire'
+
+export interface MacInstallation {
+  readonly app: string
+  readonly executableSha256: string
+  readonly contractSha256: string
+  readonly manifestDigest: string
+  readonly helperBuild: string
+  readonly allowedActions: readonly Action[]
+  grantCurrent(lease: Lease, revision: number): boolean
+  consume(lease: Lease, operation: Execute): boolean
+}
+
+function sha(bytes: Buffer | string) {
+  return createHash('sha256').update(bytes).digest('hex')
+}
+function authorize(secret: Buffer, lease: Lease, op: Execute) {
+  const fields = [
+    'agh-execute-v1',
+    lease.connection,
+    lease.id,
+    op.planId,
+    op.planRevision,
+    op.operationId,
+    op.effectId,
+    op.actionId,
+    op.subjectRevision,
+    String(op.cancelEpoch),
+    sha(op.content ?? ''),
+  ]
+  if (fields.some((field) => !field || field.includes('\0'))) throw new Error('INVALID_COMMIT')
+  return createHmac('sha256', secret).update(fields.join('\0')).digest('base64')
+}
+
+function executable(install: MacInstallation, spec: LaunchSpec) {
+  const bin = join(install.app, 'Contents', 'MacOS', 'AGH Computer Use')
+  if (
+    spec.platform !== 'darwin' ||
+    spec.helperBuild !== install.helperBuild ||
+    !install.helperBuild.endsWith('+debug') ||
+    spec.manifestDigest !== install.manifestDigest ||
+    realpathSync(bin) !== bin ||
+    sha(readFileSync(bin)) !== install.executableSha256
+  )
+    throw new Error('UNVERIFIED_HELPER')
+  execFileSync(
+    '/usr/bin/codesign',
+    ['--verify', '--strict', '--deep', '-R', '=identifier "ai.agnes.computer-use.debug"', install.app],
+    { timeout: 3000, stdio: 'ignore' },
+  )
+  return bin
+}
+
+// Development-only. The signed sample mode owns a pair of temporary windows.
+// The pairing secret travels in a private, one-use descriptor.
+export function macDevelopmentDial(install: MacInstallation): NativeDial {
+  return async (spec, signal) => {
+    signal.throwIfAborted()
+    const bin = executable(install, spec)
+    const secret = randomBytes(32)
+    const child = spawn(bin, ['--sample-session'], {
+      stdio: ['pipe', 'pipe', 'ignore', 'pipe', 'pipe'],
+      env: {},
+    })
+    const { stdout, stdin } = child
+    const control = child.stdio[3] as Duplex
+    const bootstrap = child.stdio[4] as Duplex
+    let closed = false
+    function close() {
+      if (closed) return
+      closed = true
+      secret.fill(0)
+      stdin?.destroy()
+      stdout?.destroy()
+      bootstrap?.destroy()
+      control?.destroy()
+      if (child.exitCode === null) child.kill()
+    }
+    child.once('error', close)
+    child.once('exit', close)
+    if (!stdin || !stdout || !control || !bootstrap) {
+      close()
+      throw new Error('CONTROL_LOST')
+    }
+    for (const channel of [stdin, stdout, control, bootstrap]) channel.on('error', close)
+    try {
+      bootstrap.end(
+        packet(
+          Buffer.from(
+            JSON.stringify({
+              ...spec,
+              contractSha256: install.contractSha256,
+              secret: secret.toString('base64'),
+            }),
+          ),
+        ),
+      )
+      const connection = await createNativeDial(async () => ({
+        verifiedPeer: spec,
+        role: 'execution',
+        pairingKey: Buffer.from(secret),
+        contractSha256: install.contractSha256,
+        allowedActions: install.allowedActions,
+        work: {
+          incoming: stdout,
+          send(data) {
+            if (!stdin.write(data)) throw new Error('BACKPRESSURE')
+          },
+        },
+        control: {
+          incoming: control,
+          send(data) {
+            if (!control.write(data)) throw new Error('BACKPRESSURE')
+          },
+        },
+        grantCurrent: (lease, revision) => install.grantCurrent(lease, revision),
+        close,
+      }))(spec, signal)
+      return {
+        ...connection,
+        async execute(lease, op, abort) {
+          abort.throwIfAborted()
+          const input = structuredClone(op)
+          if (closed || !install.consume(lease, structuredClone(input))) throw new Error('DENIED')
+          return connection.execute(lease, { ...input, token: authorize(secret, lease, input) }, abort)
+        },
+      }
+    } catch (e) {
+      close()
+      throw e
+    }
+  }
+}

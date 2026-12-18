@@ -9,6 +9,18 @@ extension AXUIElement {
     else { return nil }
     return out
   }
+  func enabled(for role: String) -> Bool {
+    var result: CFTypeRef?
+    let status = AXUIElementCopyAttributeValue(self, kAXEnabledAttribute as CFString, &result)
+    if status == .success { return result as? Bool == true }
+    // NSTextView can omit AXEnabled. Require positive writability evidence in that case.
+    guard role == kAXTextAreaRole, status == .attributeUnsupported || status == .noValue else {
+      return false
+    }
+    var writable = DarwinBoolean(false)
+    return AXUIElementIsAttributeSettable(self, kAXValueAttribute as CFString, &writable)
+      == .success && writable.boolValue
+  }
   func write(_ attr: String, _ value: CFTypeRef) throws {
     var writable = DarwinBoolean(false)
     guard AXUIElementIsAttributeSettable(self, attr as CFString, &writable) == .success,
@@ -35,13 +47,24 @@ extension AXUIElement {
 
 struct ProcessRef {
   let pid: pid_t
-  let launched: Date
+  // NSRunningApplication.launchDate is nil for some non-LaunchServices starts.
+  // Always bind the kernel process start time and uid, including for those apps.
+  private static func started(_ pid: pid_t) -> UInt64? {
+    var info = proc_bsdinfo()
+    let size = Int32(MemoryLayout.size(ofValue: info))
+    guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size, info.pbi_uid == getuid(),
+      info.pbi_start_tvsec > 0
+    else { return nil }
+    return info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec
+  }
+  let launched: UInt64
   let bundle: String
   let location: URL
 
   init?(_ app: NSRunningApplication) {
     guard !app.isTerminated, app.activationPolicy == .regular,
-      let date = app.launchDate, let id = app.bundleIdentifier, let url = app.bundleURL
+      let date = Self.started(app.processIdentifier), let id = app.bundleIdentifier,
+      let url = app.bundleURL
     else { return nil }
     pid = app.processIdentifier
     launched = date
@@ -53,7 +76,7 @@ struct ProcessRef {
   }
   func validate() throws -> NSRunningApplication {
     guard let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated,
-      app.launchDate == launched, app.bundleIdentifier == bundle,
+      Self.started(pid) == launched, app.bundleIdentifier == bundle,
       app.bundleURL?.resolvingSymlinksInPath() == location
     else { throw Refusal.stale }
     return app
@@ -122,7 +145,7 @@ struct Control {
     try window.validate()
     guard node.belongs(to: window.owner.pid), node.same(kAXWindowAttribute, window.ax),
       node.read(kAXRoleAttribute) as? String == role,
-      node.read(kAXEnabledAttribute) as? Bool == true,
+      node.enabled(for: role),
       node.read(kAXSubroleAttribute) as? String != kAXSecureTextFieldSubrole
     else { throw Refusal.stale }
   }

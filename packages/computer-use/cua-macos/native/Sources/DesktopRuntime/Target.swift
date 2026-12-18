@@ -58,7 +58,7 @@ struct ElementState {
   init(_ control: Control) {
     self.control = control
     let node = control.node
-    enabled = node.read(kAXEnabledAttribute) as? Bool == true
+    enabled = node.enabled(for: control.role)
     label = short(
       node.read(kAXTitleAttribute) as? String ?? node.read(kAXDescriptionAttribute) as? String)
     value =
