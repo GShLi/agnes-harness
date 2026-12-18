@@ -55,6 +55,7 @@ struct ElementState {
   let value: String?
   let pressed: Bool
   let frame: CGRect?
+  let insertionPoint: Int?
   init(_ control: Control) {
     self.control = control
     let node = control.node
@@ -66,6 +67,7 @@ struct ElementState {
       ?? (node.read(kAXValueAttribute) as? NSNumber)?.stringValue
     pressed = enabled && node.actions().contains(kAXPressAction)
     frame = node.bounds
+    insertionPoint = control.insertionPoint
   }
   var row: Object {
     var result: Object = [

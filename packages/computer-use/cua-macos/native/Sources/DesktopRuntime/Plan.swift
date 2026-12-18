@@ -43,7 +43,9 @@ extension Desktop {
       try r.fields(common.union(["count", "button", "interaction"]))
       try demand(r["button"] as? String == "left" && r["count"] as? Int == 1)
     case "set_value": try r.fields(common.union(["textRef"]))
-    case "type": try r.fields(common.union(["textRef", "interaction"]))
+    case "type":
+      try r.fields(common.union(["textRef", "interaction"]))
+      try demand(el.insertionPoint != nil && el.control.insertionPoint == el.insertionPoint)
     case "select_text":
       try r.fields(common.union(["textRef", "selection"]))
       try demand(r["textRef"] as? String == el.id)
@@ -99,12 +101,25 @@ extension Desktop {
     guard let raw = Data(base64Encoded: try p.string("token")),
       HMAC<SHA256>.isValidAuthenticationCode(raw, authenticating: signed, using: key)
     else { throw Refusal.forbidden }
+    if plan.action == "type" || plan.action == "set_value" {
+      guard let content, !content.isEmpty, content.utf8.count <= 4096 else {
+        throw Refusal.forbidden
+      }
+      if plan.action == "type" {
+        try demand(content.rangeOfCharacter(from: .controlCharacters) == nil)
+      }
+    } else {
+      try demand(p["content"] == nil)
+    }
     #if DEBUG
       if !ownedSample { try demand(LocalPairing.approve(plan, content: content)) }
     #else
       throw Refusal.unavailable
     #endif
     let el = try plan.observation.element(plan.request)
+    if plan.action == "type" && el.insertionPoint != el.control.insertionPoint {
+      throw Refusal.stale
+    }
     try demand(desktopAvailable() && CGPreflightListenEventAccess() && plan.deadline > .now)
     let beforeSend = { [access] in
       try demand(
@@ -131,9 +146,11 @@ extension Desktop {
           try el.control.select(
             expected: expected, text: expected, mode: mode, beforeSend: beforeSend)
         } else {
-          guard let content, !content.isEmpty, content.utf8.count <= 4096 else { return false }
+          guard let content else { return false }
           if plan.action == "type" {
-            try el.control.insert(expected: expected, text: content, beforeSend: beforeSend)
+            guard let location = el.insertionPoint else { return false }
+            try el.control.insert(
+              expected: expected, at: location, text: content, beforeSend: beforeSend)
           } else {
             try el.control.replace(expected: expected, newValue: content, beforeSend: beforeSend)
           }

@@ -48,6 +48,7 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
         'list_actions',
         'wait',
         'select_text',
+        'type',
       ]
       const install = {
         app,
@@ -179,6 +180,32 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
           textRef: editor?.textRef ?? '',
           selection: 'text',
         })
+        const cursor = await capture(target)
+        const note = cursor.elements.find((e) => e.role === 'AXTextArea')
+        if (!note?.textRef) throw new Error('Missing draft')
+        const typing = {
+          action: 'type',
+          target,
+          observation: cursor.observation,
+          element: note.element,
+          interaction: 'background',
+          textRef: 'suffix',
+        } as const
+        await expect(run(cursor, typing, 'replace selection')).rejects.toThrow('DENIED')
+        await run(cursor, {
+          action: 'select_text',
+          target,
+          observation: cursor.observation,
+          element: note.element,
+          textRef: note.textRef,
+          selection: 'cursor_after',
+        })
+        const insert = await capture(target)
+        const focused = insert.elements.find((e) => e.role === 'AXTextArea')
+        if (!focused) throw new Error('Missing editor')
+        const append = { ...typing, observation: insert.observation, element: focused.element }
+        await expect(run(insert, append, '\t')).rejects.toThrow('DENIED')
+        await run(insert, append, ' 确认✓')
         const fresh = await capture(target)
         const checkbox = fresh.elements.find((e) => e.role === 'AXCheckBox')
         if (!checkbox) throw new Error('Missing checkbox')
@@ -227,6 +254,10 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
         const image = await read({ action: 'capture', mode: 'som', target, maxEdge: 640 })
         expect(image.privateImage?.slice(0, 4)).toEqual(Buffer.from([137, 80, 78, 71]))
         image.privateImage?.fill(0)
+        const vision = await read({ action: 'capture', mode: 'vision', target, maxEdge: 640 })
+        expect(vision.data).not.toHaveProperty('elements')
+        expect(vision.privateImage?.slice(0, 4)).toEqual(Buffer.from([137, 80, 78, 71]))
+        vision.privateImage?.fill(0)
         const current = await capture(target)
         const wait = { action: 'wait', target, after: current.observation, condition: 'tree' } as const
         expect((await read({ ...wait, timeoutMs: 200 })).data).toMatchObject({

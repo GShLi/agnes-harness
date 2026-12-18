@@ -198,16 +198,27 @@ struct Control {
 }
 
 extension Control {
-  func insert(expected: String, text: String, beforeSend: () throws -> Void) throws {
-    guard text.rangeOfCharacter(from: .controlCharacters) == nil,
-      try editableValue().utf16.elementsEqual(expected.utf16),
+  var insertionPoint: Int? {
+    guard role == kAXTextAreaRole,
       AXUIElementCreateApplication(window.owner.pid).same(kAXFocusedUIElementAttribute, node),
       let selected = node.read(kAXSelectedTextRangeAttribute),
       CFGetTypeID(selected) == AXValueGetTypeID()
-    else { throw Refusal.forbidden }
+    else { return nil }
     var range = CFRange()
     guard AXValueGetValue(selected as! AXValue, .cfRange, &range), range.length == 0,
-      let indices = Range(NSRange(location: range.location, length: 0), in: expected)
+      range.location >= 0
+    else { return nil }
+    return range.location
+  }
+
+  func insert(expected: String, at location: Int, text: String, beforeSend: () throws -> Void)
+    throws
+  {
+    guard text.rangeOfCharacter(from: .controlCharacters) == nil,
+      try editableValue().utf16.elementsEqual(expected.utf16),
+      insertionPoint == location,
+      let indices = Range(NSRange(location: location, length: 0), in: expected),
+      indices.lowerBound == expected.endIndex || expected.indices.contains(indices.lowerBound)
     else { throw Refusal.stale }
     let result = expected.replacingCharacters(in: indices, with: text)
     try node.write(kAXSelectedTextAttribute, text as CFString, beforeSend: beforeSend)
