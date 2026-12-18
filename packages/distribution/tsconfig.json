@@ -6,6 +6,9 @@
   },
   "include": ["src/**/*.ts"],
   "references": [
+    { "path": "../computer-use/cua" },
+    { "path": "../computer-use/cua-contract" },
+    { "path": "../computer-use/computer-use" },
     {
       "path": "../ai"
     },

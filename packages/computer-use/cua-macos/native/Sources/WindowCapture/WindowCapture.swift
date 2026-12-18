@@ -1,0 +1,81 @@
+import AppKit
+import ScreenCaptureKit
+
+struct Frame {
+  let window: CGWindowID
+  let bounds: CGRect
+  let captured: ContinuousClock.Instant
+  let png: Data
+  let width, height: Int
+}
+
+extension WindowRef {
+  private func resolve() async throws -> SCWindow {
+    guard CGPreflightScreenCaptureAccess() else { throw Refusal.forbidden }
+    let content = try await SCShareableContent.excludingDesktopWindows(
+      true, onScreenWindowsOnly: false)
+    try validate()
+    guard let pos = ax.read(kAXPositionAttribute), CFGetTypeID(pos) == AXValueGetTypeID(),
+      let size = ax.read(kAXSizeAttribute), CFGetTypeID(size) == AXValueGetTypeID(),
+      let title = ax.read(kAXTitleAttribute) as? String
+    else { throw Refusal.unavailable }
+    var bounds = CGRect.zero
+    guard AXValueGetValue(pos as! AXValue, .cgPoint, &bounds.origin),
+      AXValueGetValue(size as! AXValue, .cgSize, &bounds.size),
+      !bounds.isEmpty
+    else { throw Refusal.unavailable }
+    let candidates = content.windows.filter {
+      $0.owningApplication?.processID == owner.pid && $0.windowLayer == 0 && $0.frame == bounds
+        && $0.title == title
+    }
+    guard candidates.count == 1, let match = candidates.first, match.isOnScreen else {
+      throw Refusal.ambiguous
+    }
+    return match
+  }
+
+  func capture(maxEdge: Int) async throws -> Frame {
+    guard (8...1456).contains(maxEdge) else { throw Refusal.forbidden }
+    let source = try await resolve()
+    let filter = SCContentFilter(desktopIndependentWindow: source)
+    let bounds = source.frame
+    let scale = min(
+      CGFloat(filter.pointPixelScale), CGFloat(maxEdge) / max(bounds.width, bounds.height))
+    let config = SCStreamConfiguration()
+    config.width = Int(bounds.width * scale)
+    config.height = Int(bounds.height * scale)
+    guard config.width > 0, config.height > 0 else { throw Refusal.unavailable }
+    config.showsCursor = false
+    config.capturesAudio = false
+    config.ignoreShadowsSingleWindow = true
+    try Task.checkCancellation()
+    let start = ContinuousClock.now
+    let image = try await SCScreenshotManager.captureImage(
+      contentFilter: filter, configuration: config)
+    let after = try await resolve()
+    try Task.checkCancellation()
+    guard after.windowID == source.windowID, after.frame == bounds, after.title == source.title,
+      ContinuousClock.now < start + .seconds(3), image.width == config.width,
+      image.height == config.height,
+      hasContent(image),
+      let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]),
+      png.count <= 4 * 1024 * 1024
+    else { throw Refusal.unavailable }
+    return Frame(
+      window: source.windowID, bounds: bounds, captured: start, png: png, width: image.width,
+      height: image.height)
+  }
+}
+
+func hasContent(_ image: CGImage) -> Bool {
+  guard
+    let context = CGContext(
+      data: nil, width: 32, height: 32, bitsPerComponent: 8, bytesPerRow: 128,
+      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+    let data = context.data?.assumingMemoryBound(to: UInt8.self)
+  else { return false }
+  context.draw(image, in: CGRect(x: 0, y: 0, width: 32, height: 32))
+  return stride(from: 0, to: 4096, by: 4).contains { i in
+    data[i + 3] != 0 && (data[i] > 2 || data[i + 1] > 2 || data[i + 2] > 2)
+  }
+}

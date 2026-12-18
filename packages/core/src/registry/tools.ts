@@ -8,11 +8,16 @@ import {
   type ToolDef,
   type ToolMeta,
 } from '@agnes/extension-api'
+import type { ActionReviewPort } from '../execution/turn/action-review.js'
 import { sanitize } from '../request/derive.js'
 import { prepareToolSchema } from '../request/tool-schema.js'
 
 export type TrustTier = 'builtin' | 'trusted'
-export type ExecutionDomain = 'workspace' | 'host-computer-use'
+export type ExecutionDomain = 'workspace' | 'host-computer-use' | 'host-native-action'
+const reviews = new WeakMap<RegisteredTool, ActionReviewPort>()
+export function actionReviewFor(tool: RegisteredTool) {
+  return reviews.get(tool)
+}
 /** Execution provenance is set by Host registration, never by a ToolDef or model argument. */
 export type ToolExecutionBinding = Readonly<{
   rowId: string
@@ -33,6 +38,8 @@ export type ToolSource = {
   executionBinding?: ToolExecutionBinding
   /** Only Host assembly may request this, and the registry verifies the Host attestation shape. */
   executionDomain?: ExecutionDomain
+  /** Private Host assembly capability. Neither the visible definition nor its source carries it. */
+  actionReview?: ActionReviewPort
   /**
    * Fixed dispatch position among the built-in hook layer (third-party-transform-directive-hooks
    * design §3). Only Host assembly may set this, and only for a registration it has attested as
@@ -147,6 +154,7 @@ export class ToolRegistry {
         ? Object.freeze({ ...registeredSource.executionBinding })
         : undefined,
     })
+    if (registeredSource.actionReview) reviews.set(entry, registeredSource.actionReview)
     prepareToolSchema(entry)
     return this.#table.add(registeredSource.source, registeredDefinition.name, entry)
   }
@@ -356,7 +364,23 @@ function presentString(value: unknown, limit: number): value is string {
 
 function attestExecutionDomain(meta: ToolSource): ExecutionDomain {
   const domain = meta.executionDomain ?? 'workspace'
-  if (domain !== 'workspace' && domain !== 'host-computer-use')
+  const port = meta.actionReview
+  if (domain === 'host-native-action') {
+    if (
+      (meta.trust !== 'builtin' && meta.trust !== 'trusted') ||
+      !presentString(meta.packageVersion, VERSION_LIMIT) ||
+      !port ||
+      ![meta.source, meta.packageIdentity, port.generation, port.integrity, port.instanceId].every((v) =>
+        presentString(v, IDENTITY_LIMIT),
+      ) ||
+      ![port.prepare, port.recheck, port.commitCheck, port.issuePermit, port.invocation].every(
+        (v) => typeof v === 'function',
+      )
+    )
+      throw new CoreError('E_TOOLDEF_META', 'host-native-action requires authenticated Host review')
+    return domain
+  }
+  if (port !== undefined || (domain !== 'workspace' && domain !== 'host-computer-use'))
     throw new CoreError('E_TOOLDEF_META', 'invalid execution domain')
   if (
     domain === 'host-computer-use' &&
@@ -376,6 +400,21 @@ function attestExecutionDomain(meta: ToolSource): ExecutionDomain {
 }
 
 export function fingerprintToolDefinition(def: ToolDef, meta: ToolSource): string {
+  if (meta.executionDomain === 'host-native-action') {
+    const { actionReview, executionDomain, ...source } = meta
+    if (!actionReview) throw new CoreError('E_TOOLDEF_META', 'missing review port')
+    const { generation, instanceId, integrity } = actionReview
+    return sha256Hex(
+      canonicalJson({
+        executionDomain,
+        source: meta.source,
+        generation,
+        instanceId,
+        integrity,
+        definition: fingerprintToolDefinition(def, source),
+      }),
+    )
+  }
   if (def.classify) {
     if (
       !presentString(meta.packageIdentity, IDENTITY_LIMIT) ||

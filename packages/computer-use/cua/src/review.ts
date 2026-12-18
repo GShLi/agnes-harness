@@ -1,0 +1,304 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { isDeepStrictEqual as equal } from 'node:util'
+import {
+  type Basis,
+  type Call,
+  type Capability,
+  type Connection,
+  type GrantScope,
+  type HostPorts,
+  type Lease,
+  type Plan,
+  policyVersion,
+  type Ready,
+  type Request,
+  type Review,
+  type Subject,
+  type TargetFacts,
+  type Way,
+  type WriteOp,
+} from '@agnes/cua-contract'
+import { accessFor, approvalFor, decide, grantOptions } from './policy.js'
+import { isRead, parseRequest } from './tool/index.js'
+
+function canonical(value: unknown): string {
+  if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']'
+  if (value && typeof value === 'object')
+    return (
+      '{' +
+      Object.entries(value)
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([k, v]) => JSON.stringify(k) + ':' + canonical(v))
+        .join(',') +
+      '}'
+    )
+  return JSON.stringify(value)
+}
+export function digest(value: unknown) {
+  return createHash('sha256').update(canonical(value)).digest('hex')
+}
+function variant(r: Request) {
+  if (r.action === 'capture') return r.mode
+  if (r.action === 'wait') return r.condition === 'stable' ? 'stable_' + r.source : (r.condition ?? 'tree')
+  if (r.action === 'drag')
+    return [r.from, r.to].map((p) => (Array.isArray(p) ? 'point' : 'element')).join('_')
+  return undefined
+}
+const level: Record<Way, number> = { background: 0, restore: 1, focus: 2, system_input: 3 }
+function eligible(c: Capability, f: TargetFacts) {
+  return (
+    !f.locked &&
+    c.backend === f.backend &&
+    f.admitted.includes(c.action) &&
+    c.status === 'supported' &&
+    c.canRequest &&
+    c.canExecute &&
+    level[c.way] <= level[f.maxWay] &&
+    (c.way !== 'system_input' || f.allowSystemInput) &&
+    (c.action !== 'paste' || f.allowClipboard) &&
+    (f.view === 'vision' || !['vision', 'som', 'pixels', 'stable_pixels'].includes(c.variant ?? ''))
+  )
+}
+function match(c: Capability, r: Request, f: TargetFacts, plan?: Plan) {
+  return (
+    eligible(c, f) &&
+    c.action === r.action &&
+    c.variant === variant(r) &&
+    (!('interaction' in r) || level[c.way] <= level[r.interaction]) &&
+    (!plan || (c.way === plan.way && c.mechanism === plan.mechanism))
+  )
+}
+
+export function check(ok: unknown): asserts ok {
+  if (!ok) throw new Error('STALE_REVIEW')
+}
+export type Pending = {
+  call: Call
+  request: Request
+  lease: Lease
+  facts: TargetFacts
+  grantRevision: number
+  review: Ready
+  deadline: number
+  capabilities: readonly Capability[]
+}
+
+export function createReviewer(ports: HostPorts, conn: Connection, now: () => number) {
+  async function inspect(call: Call, request: Request, signal: AbortSignal) {
+    const f = structuredClone(await ports.resolveTarget(call, request, signal))
+    check(
+      f.enabled &&
+        (f.base === 'allow' || f.base === 'ask' || f.base === 'default_ask') &&
+        (f.locked === false || (request.action === 'capabilities' && !request.target)) &&
+        f.admitted.includes(request.action) &&
+        f.targetDigest &&
+        f.operationId &&
+        f.argumentDigest &&
+        f.helperBuild &&
+        (call.permissionMode === 'app' || call.permissionMode === 'step'),
+    )
+    parseRequest(request, f.view)
+    if (request.action === 'paste') check(f.allowClipboard)
+    if ('interaction' in request && request.interaction === 'system_input') check(f.allowSystemInput)
+    if (!f.identity) {
+      check(
+        (request.action === 'capabilities' && !request.target) ||
+          request.action === 'list_apps' ||
+          request.action === 'find_apps',
+      )
+      return { facts: f, grantRevision: 0 }
+    }
+    // History consent is session-specific and must never enter the remembered app scope.
+    check(![...f.destinations, ...f.readModes].includes('historyScreenshots'))
+    const grant = await ports.readGrant(call, f.identity, signal)
+    const access = accessFor(call.permissionMode, f.identity, grant, call.session)
+    check(access !== 'denied')
+    if (access === 'missing') {
+      check(f.base !== 'ask')
+      const scope: GrantScope = {
+        readModes: f.readModes,
+        destinations: f.destinations,
+        ...(call.permissionMode === 'app'
+          ? { mode: 'app', operations: 'all' }
+          : { mode: 'step', operations: 'ordinary' }),
+      }
+      const options = grantOptions(f.strong, f.mayPersist)
+      const accessReview: Review = {
+        kind: 'access',
+        identity: f.identity,
+        grantRevision: grant.revision,
+        options,
+        scope,
+        subjectRevision: digest({
+          call,
+          identity: f.identity,
+          revision: grant.revision,
+          scope,
+          options,
+          policyVersion,
+        }),
+      }
+      return { facts: f, grantRevision: grant.revision, accessReview }
+    }
+    check(
+      grant.access === 'granted' &&
+        (grant.term.lifetime === 'session' || (f.strong && f.mayPersist)) &&
+        f.readModes.every((x) => grant.scope.readModes.includes(x)) &&
+        f.destinations.every((x) => grant.scope.destinations.includes(x)),
+    )
+    return { facts: f, grantRevision: grant.revision }
+  }
+
+  async function verify(
+    call: Call,
+    request: WriteOp,
+    f: TargetFacts,
+    basis: Basis,
+    revision: number,
+    signal: AbortSignal,
+  ) {
+    const verified = await ports.verifySubject(call, basis, request, signal)
+    check(verified.kind === 'matched')
+    const s = verified.subject
+    check(
+      s.mode === call.permissionMode &&
+        s.appIdentity === f.identity &&
+        s.grantRevision === revision &&
+        s.targetDigest === f.targetDigest &&
+        s.argumentDigest === f.argumentDigest &&
+        s.maxWay === f.maxWay &&
+        s.operationId === f.operationId &&
+        s.policyVersion === policyVersion &&
+        s.scopeDigest &&
+        (s.risk === 'ordinary' || s.risk === 'critical' || s.risk === 'outward'),
+    )
+    if (s.risk === 'outward') {
+      const e = s.evidence
+      check(
+        e?.submit &&
+          e.destinationDigest &&
+          e.contentDigest &&
+          e.fieldsDigest &&
+          e.baseline &&
+          Number.isSafeInteger(e.contentRevision) &&
+          e.contentRevision >= 0,
+      )
+    }
+    return structuredClone(s)
+  }
+  async function probe(lease: Lease, request: Request, f: TargetFacts, signal: AbortSignal, plan?: Plan) {
+    if (request.action === 'handoff') return []
+    const items = await conn.probe(lease, 'target' in request ? request.target : undefined, signal)
+    check(request.action === 'capabilities' || items.some((c) => match(c, request, f, plan)))
+    return items.filter((c) => eligible(c, f))
+  }
+  async function prepare(
+    call: Call,
+    request: Request,
+    signal: AbortSignal,
+    open: () => Promise<Lease>,
+  ): Promise<Pending | Review> {
+    const startedAt = Date.now()
+    const start = now()
+    const { facts: f, grantRevision, accessReview } = await inspect(call, request, signal)
+    if (accessReview) return accessReview
+    signal.throwIfAborted()
+    const lease = await open()
+    const capabilities = await probe(lease, request, f, signal)
+    let deadline = Math.min(
+      start + 30000,
+      start + lease.ttlMs,
+      f.basis?.kind === 'observation' ? f.basis.validUntilTick : Infinity,
+    )
+    const reviewId = randomUUID()
+    const binding = { policyVersion, call, request, f, grantRevision, lease, reviewId }
+    let review: Ready
+    if (isRead(request) || request.action === 'handoff') {
+      check(f.base !== 'ask')
+      const expiresAt = new Date(startedAt + (deadline - start)).toISOString()
+      review = {
+        expiresAt,
+        kind: request.action === 'handoff' ? 'handoff' : 'read',
+        reviewId,
+        operationId: f.operationId,
+        subjectRevision: digest({ ...binding, expiresAt, deadline }),
+      }
+    } else {
+      check(f.basis && f.identity)
+      const subject: Subject = await verify(call, request, f, f.basis, grantRevision, signal)
+      const plan = structuredClone(
+        await conn.prepare(
+          {
+            request,
+            lease,
+            basis: f.basis,
+            grantRevision,
+            scopes: f.readModes,
+            operationId: f.operationId,
+            cancelEpoch: call.cancelEpoch,
+            argumentDigest: f.argumentDigest,
+            targetDigest: f.targetDigest,
+          },
+          signal,
+        ),
+      )
+      check(
+        plan.planId &&
+          plan.planRevision &&
+          equal(plan.basis, f.basis) &&
+          plan.argumentDigest === subject.argumentDigest &&
+          plan.targetDigest === subject.targetDigest &&
+          equal(plan.effects, subject.effects) &&
+          plan.helperBuild === f.helperBuild &&
+          plan.capabilityRevision === f.capabilityRevision &&
+          plan.expiresInMs > 0 &&
+          plan.expiresInMs <= 30000 &&
+          capabilities.some((c) => match(c, request, f, plan)),
+      )
+      deadline = Math.min(deadline, start + plan.expiresInMs)
+      const verdict = decide({
+        enabled: true,
+        supported: true,
+        mutation: true,
+        target: 'valid',
+        access: 'granted',
+        base: f.base,
+        mode: call.permissionMode,
+        risk: subject.risk,
+        way: plan.way,
+        maxWay: f.maxWay,
+        systemEnabled: f.allowSystemInput,
+        clipboard: request.action === 'paste',
+        clipboardEnabled: f.allowClipboard,
+      })
+      check(verdict === 'allow' || verdict === 'ask_once')
+      const expiresAt = new Date(startedAt + (deadline - start)).toISOString()
+      review = {
+        expiresAt,
+        kind: 'write',
+        reviewId,
+        subject,
+        plan,
+        approval: approvalFor(call.permissionMode, subject.risk),
+        subjectRevision: digest({ ...binding, expiresAt, subject, plan, deadline }),
+      }
+    }
+    check(now() < deadline)
+    return { call, request, lease, facts: f, review, deadline, capabilities, grantRevision }
+  }
+  async function recheck(p: Pending, signal: AbortSignal) {
+    check(now() < p.deadline)
+    const { facts, grantRevision, accessReview } = await inspect(p.call, p.request, signal)
+    check(!accessReview && equal(facts, p.facts) && grantRevision === p.grantRevision)
+    const w = p.review.kind === 'write' ? p.review : undefined
+    const caps = await probe(p.lease, p.request, facts, signal, w?.plan)
+    if (w) {
+      const s = await verify(p.call, p.request as WriteOp, facts, w.plan.basis, grantRevision, signal)
+      check(equal(s, w.subject))
+    }
+    signal.throwIfAborted()
+    check(now() < p.deadline)
+    return caps
+  }
+  return { prepare, recheck }
+}

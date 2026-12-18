@@ -1,0 +1,178 @@
+import { ToolPolicyRegistry } from '@agnes/core-effects/effects/tool-providers'
+import type { ToolContext, ToolDef } from '@agnes/extension-api'
+import { expect, it } from 'vitest'
+import type { ActionPermitProof, ActionReady, ActionReviewPort } from '../src/index.js'
+import { ToolRegistry } from '../src/registry/tools.js'
+import { fakeProvider, toolTurn } from './helpers/fake-provider.js'
+import { fakeSeams } from './helpers/fake-seams.js'
+import { actor, openSession, readTool } from './helpers/open-session.js'
+
+const ready = {
+  kind: 'write',
+  reviewId: 'review',
+  operationId: 'op',
+  actionId: 'action',
+  subjectRevision: 'subject',
+  planRevision: 'plan',
+  cancelEpoch: 0,
+  expiresAt: '2030-01-01T00:00:00Z',
+  mode: 'step',
+  risk: 'outward',
+  approval: 'outward_once',
+  summary: 'Send the reviewed draft to A',
+} as const satisfies ActionReady
+const source = {
+  source: 'test/official',
+  trust: 'trusted',
+  packageIdentity: '@test/official',
+  packageVersion: '1',
+  executionDomain: 'host-native-action',
+} as const
+async function run(scenario: string) {
+  let grants = 0
+  const prepared: ActionReady =
+    scenario === 'read'
+      ? {
+          kind: 'read',
+          reviewId: 'r',
+          subjectRevision: 's',
+          actionId: 'a',
+          operationId: 'op',
+          cancelEpoch: 0,
+          expiresAt: ready.expiresAt,
+        }
+      : scenario === 'expired'
+        ? { ...ready, expiresAt: '2020-01-01T00:00:00Z' }
+        : scenario === 'covered' || scenario === 'mandatory'
+          ? ({ ...ready, mode: 'app', approval: 'covered' } as const)
+          : ready
+  const approvals: string[] = []
+  const proofs: ActionPermitProof[] = []
+  const sent: string[] = []
+  const port: ActionReviewPort = {
+    generation: 'g',
+    instanceId: 'i',
+    integrity: 'digest',
+    prepare: async () =>
+      scenario === 'access' && !grants
+        ? { kind: 'access', subjectRevision: 'scope' }
+        : scenario === 'deny'
+          ? { kind: 'deny', code: 'blocked' }
+          : prepared,
+    requestAccess: async () => {
+      grants++
+      return true
+    },
+    recheck: async () => (scenario === 'drift' ? { ...ready, planRevision: 'changed' } : prepared),
+    commitCheck: () => scenario !== 'revoked',
+    issuePermit: async (_, proof) => {
+      proofs.push(proof)
+      return 'private-permit'
+    },
+    invocation: (permit) => ({
+      invoke: async () => {
+        sent.push(permit)
+        return null
+      },
+    }),
+  }
+  const registry = new ToolRegistry()
+  const def: ToolDef = readTool(async (_, ctx: ToolContext) => {
+    const facet = ctx.nativeActionInvocation
+    if (!facet || Object.keys(ctx).includes('nativeActionInvocation')) throw Error('missing private binding')
+    await facet.invoke(ctx.session.toolUseId, {}, ctx.signal)
+    try {
+      await facet.invoke(ctx.session.toolUseId, {}, ctx.signal)
+      return { content: [{ type: 'text', text: 'duplicate execution' }], isError: true }
+    } catch {
+      /* consumed */
+    }
+    return { content: [{ type: 'text', text: 'sent' }] }
+  })
+  const name = 'trusted_action'
+  registry.add(
+    {
+      ...def,
+      name,
+      meta: {
+        ...def.meta,
+        isReadOnly: false,
+        isDestructive: true,
+        isConcurrencySafe: false,
+        replay: 'never',
+        requiresApproval: 'always',
+      },
+    },
+    { ...source, actionReview: port },
+  )
+  const toolPolicies = new ToolPolicyRegistry(scenario !== 'mandatory')
+  if (scenario === 'mandatory')
+    toolPolicies.register('test', {
+      id: 'default',
+      version: '1',
+      decide: () => ({ effect: 'ask', reason: 'independent' }),
+    })
+  const { session, log } = await openSession({
+    provider: fakeProvider([toolTurn(name, {})]),
+    registry,
+    toolPolicies,
+    hostToolDispatch: {
+      dispatch: async (input) =>
+        scenario === 'not_sent'
+          ? { phase: 'not_sent', error: 'offline' }
+          : { phase: 'responded', result: await input.invoke() },
+    },
+    seams: fakeSeams({
+      approval: {
+        ask: async (request) => {
+          approvals.push(request.summary)
+          return { verdict: scenario === 'reject' ? 'rejected' : 'allowed-once', answeredBy: actor }
+        },
+      },
+    }),
+  })
+  await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'go' }] })
+  await session.acceptInput()
+  await session.runInference()
+  await expect(session.invokeTool(name, {}, { depth: 1 })).rejects.toMatchObject({ code: 'TOOL_NOT_FOUND' })
+  await session.runToolsPhase()
+  const rows = await log.scan({ fromSeq: 1, toSeq: log.lastSeq })
+  const intent = rows.find((e) => e.type === 'effect/intent' && (e.data as { kind: string }).kind === 'tool')
+  expect(JSON.stringify(rows)).not.toContain('private-permit')
+  return { approvals, proofs, sent, intent, grants, result: rows.find((e) => e.type === 'tool/result')?.data }
+}
+
+it('refuses self-attestation', () => {
+  const registry = new ToolRegistry()
+  const def = { ...(readTool() as ToolDef), actionReview: {} }
+  expect(() => registry.add(def, source)).toThrow(/Host review/)
+})
+it.each(['step', 'covered', 'access', 'not_sent', 'read'])(
+  'binds a one-shot permit to a committed intent (%s)',
+  async (scenario) => {
+    const r = await run(scenario)
+    expect(r.approvals).toEqual(['covered', 'read'].includes(scenario) ? [] : [ready.summary])
+    expect(r.grants).toBe(scenario === 'access' ? 1 : 0)
+    expect(r.proofs).toMatchObject([
+      {
+        effectId: (r.intent?.data as { effectId: string })?.effectId,
+        intentSeq: String(r.intent?.seq),
+        attempt: 1,
+        ...(['covered', 'read'].includes(scenario) ? {} : { decisionId: expect.any(String) }),
+      },
+    ])
+    expect(r.sent).toEqual(scenario === 'not_sent' ? [] : ['private-permit'])
+    if (scenario === 'not_sent') expect(r.result).toMatchObject({ code: 'TOOL_DISPATCH_NOT_SENT' })
+  },
+)
+it.each(['drift', 'revoked', 'deny', 'reject', 'mandatory', 'expired'])(
+  'withholds intent and permit on %s',
+  async (scenario) => {
+    const r = await run(scenario)
+    expect(r.approvals).toEqual(['mandatory', 'deny', 'expired'].includes(scenario) ? [] : [ready.summary])
+    expect(r.result).toMatchObject({ isError: true })
+    expect(r.intent).toBeUndefined()
+    expect(r.proofs).toEqual([])
+    expect(r.sent).toEqual([])
+  },
+)

@@ -1,0 +1,230 @@
+import { randomUUID } from 'node:crypto'
+import type {
+  Commit,
+  Connection,
+  Failure,
+  HostPorts,
+  ReadOp,
+  Receipt,
+  Result,
+  WriteOp,
+} from '@agnes/cua-contract'
+import { assertReadPayload, assertReadResult } from '@agnes/cua-contract/wire'
+import { accessFor, verifySend } from './policy.js'
+import { check, type Pending } from './review.js'
+
+export async function read(
+  p: Pending,
+  conn: Connection,
+  ports: HostPorts,
+  signal: AbortSignal,
+  revalidate: () => Promise<unknown>,
+): Promise<Result> {
+  const { call, facts: f, grantRevision, lease } = p
+  const request = p.request as ReadOp
+  const action = request.action
+  const raw: import('@agnes/cua-contract').ReadResult =
+    action === 'capabilities'
+      ? {
+          data: {
+            platform: f.platform,
+            displayBackend: f.backend,
+            permissions: f.permissions,
+            locked: f.locked,
+            control: f.locked ? 'locked' : 'active',
+            revision: f.capabilityRevision,
+            items: p.capabilities,
+          },
+        }
+      : await conn.read(
+          {
+            request,
+            lease,
+            grantRevision,
+            cancelEpoch: call.cancelEpoch,
+            operationId: f.operationId,
+            scopes: f.readModes,
+            targetDigest: f.targetDigest,
+            argumentDigest: f.argumentDigest,
+            ...(f.basis ? { basis: f.basis } : {}),
+          },
+          signal,
+        )
+  try {
+    assertReadResult(request, raw)
+    await revalidate()
+    const data = await ports.publish(call, raw, grantRevision, signal)
+    signal.throwIfAborted()
+    assertReadPayload(request, data)
+    if (action === 'get_app') check('started' in data && data.started === false)
+    if (action === 'capture')
+      check('mode' in data && data.mode === request.mode && data.target === request.target)
+    return { v: 1, ok: true, phase: 'read', action, data } as Result
+  } finally {
+    raw.privateImage?.fill(0)
+  }
+}
+
+export async function handoff(p: Pending, ports: HostPorts, signal: AbortSignal): Promise<Result> {
+  const { call, facts: f, request } = p
+  check(request.action === 'handoff' && f.identity)
+  const { actor, profile, session, lane, generation } = call
+  const { handoffId } = await ports.park(
+    call,
+    {
+      id: randomUUID(),
+      owner: { actor, profile, session, lane, generation },
+      operationId: f.operationId,
+      appIdentity: f.identity,
+      targetDigest: f.targetDigest,
+      continuationRef: randomUUID(),
+      reason: request.reason,
+      expiresAt: new Date(Date.now() + 900000).toISOString(),
+      cancelEpoch: call.cancelEpoch,
+      revision: 1,
+      state: 'waiting_for_user',
+    },
+    signal,
+  )
+  return {
+    v: 1,
+    ok: true,
+    action: 'handoff',
+    phase: 'handoff',
+    data: { handoffId, state: 'waiting_for_user' },
+  }
+}
+
+export async function write(
+  p: Pending,
+  commit: Commit,
+  conn: Connection,
+  ports: HostPorts,
+  signal: AbortSignal,
+  revalidate: () => Promise<unknown>,
+): Promise<Result> {
+  const { call, lease, review } = p
+  check(review.kind === 'write')
+  const request = p.request as WriteOp
+  const { action } = request
+  const { plan, subject } = review
+  const { actionId, effectId, operationId, subjectRevision, cancelEpoch } = commit
+  const content =
+    'textRef' in request && action !== 'select_text'
+      ? await ports.resolveContent(call, request.textRef, subjectRevision, signal)
+      : undefined
+  if (content !== undefined)
+    check(Buffer.byteLength(content) <= 4096 && (action !== 'type' || !/[\r\n\t]/u.test(content)))
+  await revalidate()
+  signal.throwIfAborted()
+  let receipt: Receipt = {
+    actionId,
+    effectId,
+    operationId,
+    way: plan.way,
+    mechanism: plan.mechanism,
+    code: 'UNKNOWN_OUTCOME',
+    dispatch: 'may_have_sent',
+    effect: 'unknown',
+    business: 'unverified',
+    cleanup: 'unknown',
+    next: 'verify',
+  }
+  function failure(code: Failure): Result {
+    return {
+      v: 1,
+      ok: false,
+      phase: 'write',
+      action,
+      receipt,
+      code,
+      next: receipt.cleanup === 'clear' ? 'verify' : 'stop',
+    }
+  }
+  try {
+    const r = await conn.execute(
+      lease,
+      {
+        actionId,
+        effectId,
+        operationId,
+        subjectRevision,
+        cancelEpoch,
+        token: commit.permit,
+        planId: plan.planId,
+        basis: plan.basis,
+        planRevision: plan.planRevision,
+        ...(content === undefined ? {} : { content }),
+      },
+      signal,
+    )
+    check(
+      r.actionId === actionId &&
+        r.effectId === effectId &&
+        r.operationId === operationId &&
+        r.way === plan.way &&
+        r.mechanism === plan.mechanism,
+    )
+    receipt = { ...r }
+    if (subject.risk === 'outward') {
+      // A device receipt alone cannot attest to acceptance by an external party.
+      receipt.business = r.business === 'local_echo' ? 'local_echo' : 'unverified'
+      receipt.next = 'verify'
+    }
+    if (r.cleanup !== 'clear') return failure('CLEANUP_FAILED')
+    if (
+      r.code !== 'OK' &&
+      r.code !== 'ALREADY_ACTIVE' &&
+      r.code !== 'ALREADY_APPLIED' &&
+      r.code !== 'ALREADY_RUNNING'
+    )
+      return failure(r.code)
+    if (
+      r.effect !== 'confirmed' ||
+      r.dispatch === 'may_have_sent' ||
+      (r.code === 'OK' && r.dispatch !== 'sent')
+    )
+      return failure('UNKNOWN_OUTCOME')
+  } catch {
+    return failure('UNKNOWN_OUTCOME')
+  }
+  try {
+    signal.throwIfAborted()
+    const grant = await ports.readGrant(call, subject.appIdentity, signal)
+    check(
+      accessFor(call.permissionMode, subject.appIdentity, grant, call.session) === 'granted' &&
+        grant.revision === subject.grantRevision,
+    )
+    const data = await ports.readback(call, request, receipt, signal)
+    signal.throwIfAborted()
+    if (action === 'get_app' || action === 'launch_app')
+      check('instance' in data && data.instance && (action !== 'launch_app' || data.started))
+    else
+      check(
+        'verification' in data &&
+          (data.verification === 'confirmed' || data.verification === 'already_satisfied'),
+      )
+    let verified: ReturnType<typeof verifySend> = 'uncertain'
+    if (subject.risk === 'outward' && ports.verifySubmission) {
+      const evidence = await ports.verifySubmission(
+        call,
+        subject.evidence,
+        Object.freeze({ ...receipt }),
+        signal,
+      )
+      verified = verifySend(evidence)
+    }
+    const latest = await ports.readGrant(call, subject.appIdentity, signal)
+    check(
+      accessFor(call.permissionMode, subject.appIdentity, latest, call.session) === 'granted' &&
+        latest.revision === subject.grantRevision,
+    )
+    signal.throwIfAborted()
+    if (verified !== 'uncertain') receipt.business = verified
+    if (verified === 'confirmed') receipt.next = 'continue'
+    if (verified === 'not_applied') receipt.next = 'stop'
+    return { v: 1, ok: true, action, phase: 'write', receipt, data } as Result
+  } catch {
+    return failure('READBACK_FAILED')
+  }
+}

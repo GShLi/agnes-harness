@@ -32,6 +32,12 @@ export type AssemblyCause = Readonly<{
 
 export type AssembleDeps = HostPaths &
   TrajectoryAssemblyOptions & {
+    nativeAction?: (origin: import('@agnes/plugin-runtime/host').RowOrigin) =>
+      | {
+          review: import('@agnes/core').ActionReviewPort
+          lifecycle: NonNullable<import('@agnes/extension-api').ProfileManagedInit['nativeActionLifecycle']>
+        }
+      | undefined
     childRoles?: KernelOptions['childRoles']
     referenceLimits?: Partial<import('@agnes/extension-api').ReferenceLimits>
     homeDir?: string

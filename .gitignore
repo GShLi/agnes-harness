@@ -85,3 +85,7 @@ packages/package-manager/bundled-plugins/superagent/*.tmp/
 
 # Cloud image tooling is maintained in the private CNB cloud plugin repository.
 /tools/cloud-image/
+# Optional Computer Use payload built from packages/computer-use
+packages/package-manager/bundled-plugins/computer-use/index.mjs
+packages/package-manager/bundled-plugins/computer-use/src/
+packages/package-manager/bundled-plugins/computer-use/NOTICE

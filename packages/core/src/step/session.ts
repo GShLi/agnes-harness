@@ -1839,7 +1839,8 @@ export class SessionImpl {
       ...(this.d.hostToolDispatch ? { hostPort: this.d.hostToolDispatch } : {}),
       invoke: () => {
         lifecycle.assertActive()
-        if (!this.d.segments?.ToolExecution) return builtin()
+        if (dispatch.executionDomain === 'host-native-action' || !this.d.segments?.ToolExecution)
+          return builtin()
         return runCoreReplacement(
           this,
           'ToolExecution',

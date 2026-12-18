@@ -294,3 +294,22 @@ describe('tool recovery classifier', () => {
     ).toBe('unknown')
   })
 })
+
+it('never replays a native action after intent, even on a durable not_sent observation', () => {
+  expect(
+    classifyToolRecovery({
+      mode: 'resume',
+      call: {
+        status: 'dispatch_pending',
+        replay: 'never',
+        executionDomain: 'host-native-action',
+        dispatchAttempt: 1,
+        dispatchPhase: 'not_sent',
+        effectId: 'e1',
+      },
+      policy: policy({ isReadOnly: false, replay: 'never' }),
+      policyBinding: 'trusted',
+      hasMatchingResult: false,
+    }),
+  ).toBe('unknown')
+})

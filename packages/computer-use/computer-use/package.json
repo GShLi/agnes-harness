@@ -1,0 +1,23 @@
+{
+  "name": "@agnes/computer-use",
+  "version": "1.2.0",
+  "type": "module",
+  "license": "Apache-2.0",
+  "private": true,
+  "exports": {
+    ".": "./src/index.ts",
+    "./host": "./src/host.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -b"
+  },
+  "devDependencies": {
+    "@agnes/cua-testkit": "workspace:*"
+  },
+  "dependencies": {
+    "@agnes/cua-contract": "workspace:*",
+    "@agnes/cua": "workspace:*",
+    "@agnes/extension-api": "workspace:*",
+    "@sinclair/typebox": "0.34.33"
+  }
+}

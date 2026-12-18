@@ -190,6 +190,7 @@ describe('tool types', () => {
     expectTypeOf<keyof ToolContext>().toEqualTypeOf<
       | 'store'
       | 'wake'
+      | 'nativeActionInvocation'
       | 'skillInstall'
       | 'mcpManage'
       | 'pluginManage'

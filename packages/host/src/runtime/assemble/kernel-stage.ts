@@ -398,7 +398,7 @@ export async function createKernel(
         },
         signal,
       ) ?? {},
-    ...(computerUse.hostToolDispatch ? { hostToolDispatch: computerUse.hostToolDispatch } : {}),
+    ...dispatchOptions(computerUse, !!deps.nativeAction),
     ...(ctx.profile.reconcile.point === 'immediate' ? {} : { quiet: quietState }),
     ...(deps.log ? { logger: correlatedLogger(deps.log) } : {}),
     onRunFailure: ({ session, ...failure }) =>
@@ -446,5 +446,26 @@ export async function createKernel(
     sessionChannelHub: proc.sessionChannelHub,
     systemPromptProvider,
     memory: memory.open,
+  }
+}
+
+function dispatchOptions(
+  legacy: ComputerUseHost,
+  native: boolean,
+): Pick<import('@agnes/core').KernelOptions, 'hostToolDispatch'> {
+  if (legacy.hostToolDispatch) return { hostToolDispatch: legacy.hostToolDispatch }
+  if (!native) return {}
+  return {
+    hostToolDispatch: {
+      async dispatch({ context, attempt, invoke }) {
+        if (attempt !== 1 || !context.nativeActionInvocation || context.signal.aborted)
+          return { phase: 'not_sent', error: new Error('Native action not admitted') }
+        try {
+          return { phase: 'responded', result: await invoke() }
+        } catch (error) {
+          return { phase: 'may_have_sent', error }
+        }
+      },
+    },
   }
 }

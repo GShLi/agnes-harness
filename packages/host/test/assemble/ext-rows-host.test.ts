@@ -143,10 +143,7 @@ describe('ext: rows on the tree', () => {
     })
   })
 
-  it('computer-use gets no backend provider on a host where it is disabled, and the row still mounts', async () => {
-    // The local-dev template enables computerUse, so this case names a user profile that disables
-    // it: no row is built for it at all and no privileged value is delivered. Nothing must fail
-    // because of that.
+  it('omits the legacy desktop row when disabled and still converges', async () => {
     const h = await createTestHost({
       dataDir: scratch(),
       packageDirs,
@@ -157,9 +154,12 @@ describe('ext: rows on the tree', () => {
     await h.host.close()
   })
 
-  it('mounts computer-use on the local-dev profile and still converges', async () => {
-    // local-dev enables Computer Use, so the row is built. Convergence must still succeed.
-    const h = await createTestHost({ dataDir: scratch(), packageDirs })
+  it('mounts the legacy row only for explicit legacy opt-in', async () => {
+    const h = await createTestHost({
+      dataDir: scratch(),
+      packageDirs,
+      profileInputs: { user: { name: 'local-dev', computerUse: { enabled: true } } },
+    })
     expect(h.host.extensionRows.current().map((r) => r.id)).toContain('ext:agnes/computer-use')
     expect(h.host.ordinaryConvergence().ok).toBe(true)
     await h.host.close()

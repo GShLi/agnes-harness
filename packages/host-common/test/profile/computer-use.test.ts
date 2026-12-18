@@ -39,10 +39,10 @@ async function refused(input: ProfileInputs) {
 }
 
 describe('resolved Computer Use profile', () => {
-  it('provides local first-use access with the reviewed hard caps by default', async () => {
+  it('defaults to disabled desktop access with the reviewed hard caps by default', async () => {
     const profile = await resolveProfile({ builtin: 'local-dev' }, env)
-    expect(profile.computerUse).toEqual({ ...DEFAULT_COMPUTER_USE, enabled: true, appAccess: 'all' })
-    expect(profile.computerUse.appAccess).toBe('all')
+    expect(profile.computerUse).toEqual(DEFAULT_COMPUTER_USE)
+    expect(profile.computerUse.appAccess).toBe('allowlist')
     expect(profile.computerUse.appAllowlist).toEqual([])
     expect(profile.computerUse.retention.maxRecentPerSession).toBe(100)
     expect(profile.computerUse.capture.maxImagesPerModelRequest).toBe(4)

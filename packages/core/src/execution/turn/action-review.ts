@@ -1,0 +1,255 @@
+import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
+import { outwardApprover } from '@agnes/core-effects/effects/approval-answer'
+import type { ToolContext, ToolPolicyDecision } from '@agnes/extension-api'
+import type { JsonValue } from '@agnes/protocol'
+import { actionReviewFor } from '../../registry/tools.js'
+import type { SessionImpl } from '../../step/session.js'
+import { sessionUnattended } from '../../step/turn-restore.js'
+import { ToolReviewChanged } from './tool-gate-contract.js'
+import type { PlannedCall } from './tools.js'
+
+export type ActionReviewCall = Readonly<{
+  session: string
+  actor: string
+  org: string
+  lane: string
+  toolUseId: string
+  name: string
+  definitionFingerprint: string
+  policyHash: string
+  generation: string
+  imageInput: boolean
+}>
+
+export type ActionReady = Readonly<
+  {
+    reviewId: string
+    subjectRevision: string
+    operationId: string
+    actionId: string
+    cancelEpoch: number
+    expiresAt: string
+  } & (
+    | { kind: 'read' | 'handoff' }
+    | {
+        kind: 'write'
+        planRevision: string
+        risk: 'ordinary' | 'outward' | 'critical'
+        approval: 'covered' | 'outward_once' | 'human_once'
+        mode: 'app' | 'step'
+        summary: string
+      }
+  )
+>
+
+export type ActionAccess = Readonly<{ kind: 'access'; subjectRevision: string }>
+export type ActionReview = ActionReady | ActionAccess | { kind: 'deny'; code: string }
+export type ActionPermitProof = ActionReady &
+  Readonly<{
+    effectId: string
+    intentSeq: string
+    attempt: 1
+    generation: string
+    decisionId?: string
+    authorizationId: string
+  }>
+
+export interface ActionReviewPort {
+  readonly instanceId: string
+  readonly integrity: string
+  readonly generation: string
+  prepare(call: ActionReviewCall, input: JsonValue, signal: AbortSignal): Promise<ActionReview>
+  requestAccess?(call: ActionReviewCall, access: ActionAccess, signal: AbortSignal): Promise<boolean>
+  recheck(call: ActionReviewCall, reviewId: string, signal: AbortSignal): Promise<ActionReady>
+  commitCheck(call: ActionReviewCall, ready: ActionReady): boolean
+  issuePermit(call: ActionReviewCall, proof: ActionPermitProof, signal: AbortSignal): Promise<string>
+  invocation(permit: string): {
+    invoke(toolUseId: string, input: JsonValue, signal: AbortSignal): Promise<JsonValue>
+  }
+}
+
+function validRef(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0 && value.length <= 512
+}
+
+function stale(): never {
+  throw new ToolReviewChanged('Action review is invalid or expired. Check the target again.')
+}
+
+function validate(ready: ActionReady, call: PlannedCall, now: number) {
+  if (
+    ![ready.reviewId, ready.subjectRevision, ready.actionId, ready.operationId].every(validRef) ||
+    !Number.isSafeInteger(ready.cancelEpoch) ||
+    ready.cancelEpoch < 0 ||
+    !validRef(ready.expiresAt) ||
+    !(Date.parse(ready.expiresAt) > now)
+  )
+    stale()
+  if (ready.kind === 'read' || ready.kind === 'handoff') {
+    if ('risk' in ready || 'approval' in ready || 'planRevision' in ready) stale()
+    return
+  }
+  if (
+    ready.kind !== 'write' ||
+    call.resolvedPolicy.isReadOnly ||
+    call.resolvedPolicy.replay !== 'never' ||
+    !validRef(ready.planRevision) ||
+    !validRef(ready.summary) ||
+    !['app', 'step'].includes(ready.mode) ||
+    !['ordinary', 'outward', 'critical'].includes(ready.risk)
+  )
+    stale()
+  const required =
+    ready.mode === 'app' || ready.risk === 'ordinary'
+      ? 'covered'
+      : ready.risk === 'outward'
+        ? 'outward_once'
+        : 'human_once'
+  if (ready.approval !== required) stale()
+}
+
+/** The port is looked up by the live Host registration. No authority travels on a ToolDef. */
+export async function prepareAction(s: SessionImpl, call: PlannedCall, signal: AbortSignal) {
+  const current = () => s.currentTools().resolve(call.name)
+  const def = current()
+  const port = def && actionReviewFor(def)
+  if (
+    !port ||
+    typeof s.d.hostToolDispatch?.dispatch !== 'function' ||
+    sessionUnattended(s) ||
+    def?.definitionFingerprint !== call.definitionFingerprint
+  )
+    stale()
+  const { generation, instanceId, integrity } = port
+  const identity: ActionReviewCall = Object.freeze({
+    session: s.key,
+    actor: s.d.actor.id,
+    org: s.d.actor.org,
+    lane: s.lane,
+    toolUseId: call.toolUseId,
+    name: call.name,
+    definitionFingerprint: call.definitionFingerprint,
+    policyHash: call.policyHash,
+    generation,
+    imageInput: s.computerUseAllowed(),
+  })
+  const alive = () => {
+    if (
+      signal.aborted ||
+      current() !== def ||
+      generation !== port.generation ||
+      instanceId !== port.instanceId ||
+      integrity !== port.integrity
+    )
+      stale()
+  }
+  const prepare = () => {
+    alive()
+    return port.prepare(identity, structuredClone(call.args) as JsonValue, signal)
+  }
+  let result = await prepare()
+  if (result.kind === 'access') {
+    alive()
+    if (!validRef(result.subjectRevision) || (await port.requestAccess?.(identity, result, signal)) !== true)
+      stale()
+    result = await prepare()
+  }
+  alive()
+  if (result.kind === 'deny' || result.kind === 'access') stale()
+  const ready = Object.freeze(structuredClone(result))
+  validate(ready, call, s.d.clock())
+  const requiresPerson = ready.kind === 'write' && ready.approval !== 'covered'
+  const digest = sha256Hex(canonicalJson({ domain: 'action-review-v1', identity, ready }))
+  function commitCheck() {
+    try {
+      alive()
+      validate(ready, call, s.d.clock())
+      if (port?.commitCheck(identity, ready) !== true) stale()
+    } catch {
+      stale()
+    }
+  }
+  return {
+    digest,
+    summary: ready.kind === 'write' ? ready.summary : undefined,
+    expiresAt: Date.parse(ready.expiresAt),
+    constrain(base: ToolPolicyDecision, defaultPolicy: boolean, mandatory: boolean): ToolPolicyDecision {
+      if (base.effect === 'deny') return base
+      if (!requiresPerson) {
+        if (mandatory || base.approval || (base.effect === 'ask' && !defaultPolicy))
+          return {
+            effect: 'deny',
+            reason: 'Action coverage conflicts with an independent approval requirement',
+          }
+        return { effect: 'allow', reason: 'Covered by verified action authority' }
+      }
+      return {
+        effect: 'ask',
+        reason: base.reason,
+        approval: {
+          reviewerRequirement: 'human',
+          grantConstraints: 'once',
+          checkpoint: 'outward',
+          subjectRevision: sha256Hex(
+            canonicalJson({ digest, policy: base.approval?.subjectRevision ?? null }),
+          ),
+        },
+      }
+    },
+    async recheck() {
+      try {
+        alive()
+        const fresh = await port.recheck(identity, ready.reviewId, signal)
+        alive()
+        if (canonicalJson(ready) !== canonicalJson(fresh)) stale()
+        validate(ready, call, s.d.clock())
+      } catch {
+        stale()
+      }
+    },
+    commitCheck,
+    async bind(
+      ctx: ToolContext,
+      effectId: string,
+      intentSeq: number,
+      authorizationId: string,
+      approval: ToolContext['approval'],
+    ) {
+      commitCheck()
+      ctx.signal.throwIfAborted()
+      if (requiresPerson && (!approval || !outwardApprover(approval.answeredBy))) stale()
+      const permit = await port.issuePermit(
+        identity,
+        Object.freeze({
+          ...ready,
+          effectId,
+          intentSeq: String(intentSeq),
+          attempt: 1 as const,
+          generation: identity.generation,
+          authorizationId,
+          ...(approval ? { decisionId: approval.requestId } : {}),
+        }),
+        ctx.signal,
+      )
+      if (!validRef(permit)) stale()
+      ctx.signal.throwIfAborted()
+      commitCheck()
+      const invocation = port.invocation(permit)
+      if (typeof invocation?.invoke !== 'function') stale()
+      let used = false
+      // Neither object spread nor the public tool registry may transfer this capability.
+      Object.defineProperty(ctx, 'nativeActionInvocation', {
+        value: Object.freeze({
+          invoke(id: string, input: JsonValue, requested: AbortSignal) {
+            if (used || id !== call.toolUseId || canonicalJson(input) !== canonicalJson(call.args)) stale()
+            used = true
+            const combined = AbortSignal.any([requested, ctx.signal])
+            combined.throwIfAborted()
+            commitCheck()
+            return invocation.invoke(id, structuredClone(input), combined)
+          },
+        }),
+      })
+    },
+  }
+}

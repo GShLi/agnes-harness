@@ -15,7 +15,7 @@ export type RecoverableToolCall = Readonly<{
     | 'responded'
     | 'completed'
   replay: 'safe' | 'never' | 'idempotent'
-  executionDomain?: 'workspace' | 'host-computer-use'
+  executionDomain?: import('@agnes/protocol').ExecutionDomain
   effectId?: string
   dispatchAttempt?: 1 | 2
   dispatchPhase?: DispatchPhase
@@ -89,12 +89,13 @@ export function classifyToolRecovery(input: ToolRecoveryInput): ToolRecoveryDeci
     // An intent plus a durable Host attestation that no bytes left the process can be cancelled
     // without inventing an external outcome. Anything weaker remains unknown.
     return call.status === 'dispatch_pending' &&
-      call.executionDomain === 'host-computer-use' &&
+      (call.executionDomain === 'host-computer-use' || call.executionDomain === 'host-native-action') &&
       call.dispatchPhase === 'not_sent'
       ? 'cancelled'
       : 'unknown'
   }
 
+  if (call.executionDomain === 'host-native-action') return 'unknown'
   if (call.status === 'dispatch_pending') {
     // The same effect may cross the dispatch boundary at most one more time. A caller unable to
     // preserve the effect identity and attempt number must fail closed instead of translating this

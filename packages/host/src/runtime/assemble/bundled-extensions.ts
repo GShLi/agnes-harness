@@ -6,6 +6,7 @@ import {
   readBuiltinPluginDeclaration,
   readBundledExtensionDirs,
 } from '@agnes/host-extensions/ext-host/manifest'
+import { RELEASE_DEFAULTS } from '@agnes/package-manager'
 import type { AssemblyContext } from './context.js'
 import type { ExtensionHost } from './extension-host.js'
 import type { PackageSet } from './packages.js'
@@ -151,8 +152,16 @@ export function createBundledExtensions(
     const manifest = authorManifestOf(extensionId)
     // An unreadable manifest declares nothing to reserve: that extension fails to load on its own.
     if (manifest === 'unreadable') continue
+    // Keep the name reserved through migration, including while the optional row is dormant.
+    // Row activation independently checks the release grant and the published instance.
+    const owner =
+      extensionId === RELEASE_DEFAULTS.computerUseExtension &&
+      !ctx.profile.computerUse.enabled &&
+      ctx.deps.nativeAction
+        ? RELEASE_DEFAULTS.nativeActionRow
+        : `ext:${extensionId}`
     for (const name of manifest?.capabilities.tools?.names ?? [])
-      reservedTools.set(reservedToolName(name), `ext:${extensionId}`)
+      reservedTools.set(reservedToolName(name), owner)
   }
   rowExtensions.activate({
     ports: extPorts,

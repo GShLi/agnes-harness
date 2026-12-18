@@ -1,0 +1,150 @@
+import type { Action } from '@agnes/cua-contract'
+import { type TProperties, type TSchema, Type } from '@sinclair/typebox'
+
+export type View = 'text' | 'vision'
+
+const integer = (minimum: number, maximum: number) => Type.Integer({ minimum, maximum })
+const choices = (...values: string[]) => Type.Union(values.map((value) => Type.Literal(value)))
+const closed = (fields: TProperties) => Type.Object(fields, { additionalProperties: false })
+const ref = Type.String({ minLength: 1, maxLength: 1024, pattern: '^[^\\s/\\\\\\x00-\\x1f\\x7f-\\x9f]+$' })
+const target = { target: ref }
+const element = { ...target, observation: ref, element: ref }
+const app = { app: ref, interaction: choices('background', 'focus') }
+const input = { interaction: choices('background', 'focus', 'system_input') }
+const modifiers = Type.Array(choices('shift', 'ctrl', 'alt', 'meta'), { uniqueItems: true, maxItems: 4 })
+const button = choices('left', 'right', 'middle')
+const tree = { depth: Type.Optional(integer(1, 12)), limit: Type.Optional(integer(1, 200)) }
+const image = { maxEdge: Type.Optional(integer(8, 1456)) }
+const endpoint = closed({ element: ref })
+const drag = { ...input, button, durationMs: integer(1, 2000), modifiers: Type.Optional(modifiers) }
+const wait = { after: ref, timeoutMs: integer(1, 5000) }
+const point = (maximum: number) => Type.Array(integer(0, maximum), { minItems: 2, maxItems: 2 })
+
+function catalog(vision: boolean): Record<Action, TProperties[]> {
+  const planes = [
+    { fields: { ...target, space: Type.Literal('relative'), observation: ref }, point: point(999) },
+    ...(vision
+      ? [{ fields: { ...target, space: Type.Literal('pixel'), frame: ref }, point: point(1455) }]
+      : []),
+  ]
+  const positions = planes.map(({ fields, point }) => ({ ...fields, point, ...input }))
+  const aims = [{ ...element, ...input }, ...positions]
+  const focus = [
+    { ...element, ...input },
+    ...(vision ? [{ ...target, frame: ref, focusRef: ref, ...input }] : []),
+  ]
+  const sources = vision ? ['tree', 'pixels'] : ['tree']
+  const nonzero = Type.Union([integer(-10, -1), integer(1, 10)])
+
+  return {
+    capabilities: [{ target: Type.Optional(ref) }],
+    list_apps: [{}],
+    // TypeBox counts UTF-16 code units for maxLength. Bound Unicode scalar values instead.
+    find_apps: [
+      {
+        query: Type.String({
+          minLength: 1,
+          pattern: '^(?=\\s*\\S)(?:[\\uD800-\\uDBFF][\\uDC00-\\uDFFF]|[^\\uD800-\\uDFFF]){1,128}$',
+        }),
+      },
+    ],
+    get_app: [{ ...app, ensureRunning: Type.Boolean() }],
+    launch_app: [{ ...app, newInstance: Type.Literal(true) }],
+    list_windows: [{ instance: ref }],
+    show_window: [target, { instance: ref }],
+    focus_app: [target],
+    capture: [
+      { ...target, mode: Type.Literal('ax'), ...tree },
+      ...(vision
+        ? [
+            { ...target, mode: Type.Literal('vision'), ...image },
+            { ...target, mode: Type.Literal('som'), ...tree, ...image },
+          ]
+        : []),
+    ],
+    list_actions: [element],
+    get_action_schema: [{ ...element, actionRef: ref }],
+    // Only parameterless actions (expand/collapse) have a reviewed argument contract.
+    perform_action: [{ ...element, actionRef: ref, schemaRevision: ref }],
+    invoke: [element],
+    set_value: [
+      { ...element, textRef: ref },
+      {
+        ...element,
+        value: Type.Union([
+          Type.Boolean(),
+          Type.Number({ minimum: Number.MIN_SAFE_INTEGER, maximum: Number.MAX_SAFE_INTEGER }),
+        ]),
+      },
+      { ...element, optionRef: ref },
+    ],
+    select_text: [
+      {
+        ...element,
+        textRef: ref,
+        prefixRef: Type.Optional(ref),
+        suffixRef: Type.Optional(ref),
+        selection: choices('text', 'cursor_before', 'cursor_after'),
+      },
+    ],
+    mouse_move: aims,
+    click: aims.flatMap((aim) => [
+      {
+        ...aim,
+        button,
+        count: Type.Literal(1),
+        modifiers: Type.Optional(modifiers),
+        holdMs: Type.Optional(integer(1, 1500)),
+      },
+      { ...aim, button: Type.Literal('left'), count: Type.Literal(2), modifiers: Type.Optional(modifiers) },
+    ]),
+    drag: [
+      { ...drag, ...target, observation: ref, from: endpoint, to: endpoint },
+      ...planes.flatMap(({ fields, point }) => [
+        { ...drag, ...fields, from: point, to: point },
+        { ...drag, ...fields, observation: ref, from: endpoint, to: point },
+        { ...drag, ...fields, observation: ref, from: point, to: endpoint },
+      ]),
+    ],
+    scroll: positions.flatMap((position) => [
+      { ...position, deltaLinesX: nonzero, deltaLinesY: integer(-10, 10) },
+      { ...position, deltaLinesX: Type.Literal(0), deltaLinesY: nonzero },
+    ]),
+    type: focus.map((fields) => ({ ...fields, textRef: ref })),
+    paste: focus.map((fields) => ({ ...fields, textRef: ref, format: Type.Literal('text') })),
+    key: focus.map((fields) => ({
+      ...fields,
+      key: Type.String({
+        minLength: 1,
+        maxLength: 32,
+        pattern: '^(?:[A-Za-z][A-Za-z0-9]*|[^\\s\\x00-\\x1f\\x7f])$',
+      }),
+      modifiers,
+    })),
+    wait: [
+      { ...wait, ...target, condition: Type.Optional(choices(...sources, 'state', 'focus')) },
+      {
+        ...wait,
+        ...target,
+        condition: Type.Literal('stable'),
+        source: choices(...sources),
+        quietMs: integer(1, 5000),
+      },
+      { ...wait, condition: Type.Literal('windows'), instance: ref },
+    ],
+    handoff: [{ ...target, reason: choices('login', 'verification', 'user_action') }],
+  }
+}
+
+export function requestSchema(view: View): TSchema {
+  const actions = catalog(view === 'vision')
+  const branches = Object.entries(actions).flatMap(([action, variants]) =>
+    variants.map((fields) => closed({ action: Type.Literal(action), ...fields })),
+  )
+  // ToolDef requires an object root. Each union member closes its own exact set of fields.
+  return Type.Union(branches, {
+    type: 'object',
+    properties: { action: choices(...Object.keys(actions)) },
+    required: ['action'],
+  })
+}

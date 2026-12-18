@@ -216,7 +216,9 @@ permissions:
 
 本地 Web 只监听回环地址，无需登录。它防的是浏览器里打开的其他网页，不防你自己运行的其他程序：Web 服务和 daemon WebSocket 只接受带自身端口的回环 `Host`（防 DNS 重绑定）；daemon WebSocket 拒绝来自 Web 页面以外的浏览器 `Origin`；Web 服务及其管理接口的所有写请求都拒绝跨站的 `Origin` 或 `Sec-Fetch-Site`。这不是互联网用户认证。不要直接把它暴露到公网。手动 `--connect` 必须明确指定目标；Windows 命名管道还核对所属进程与发现记录。
 
-Computer Use 是另一个高权限面：本地 profile 有启用配置，但仍需要运行组件、可用模型和操作系统授权。`computer-use permissions grant` 会触发授权流程，`install/restart` 会改变运行组件；只读排查先用 `computer-use status` 和 `doctor computer-use`，不要为文档自动授予系统权限。
+新建的本地开发 profile 默认关闭 Computer Use，应用许可列表为空。已有 profile 保留原配置。可选的原生插件仍在开发中，当前构建无法操作真实桌面，也不会继承旧版许可。
+
+旧版驱动仍需显式配置、运行组件、可用模型和操作系统授权。`computer-use permissions grant` 会触发授权流程，`install/restart` 会改变运行组件；只读排查先用 `computer-use status` 和 `doctor computer-use`，不要为文档自动授予系统权限。
 
 ## Skill 管理的删除边界
 

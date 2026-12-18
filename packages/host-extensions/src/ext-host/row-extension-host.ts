@@ -37,6 +37,7 @@ import {
 
 export type RowExtensionHostOptions = Readonly<{
   /** Called only for a live, verified installed RowOrigin. */
+  nativeReview?: (origin: Readonly<RowOrigin>) => import('@agnes/core').ActionReviewPort | undefined
   hostGrants?: (origin: Readonly<RowOrigin>) => import('@agnes/package-manager').HostCapabilityGrant
   sessionWorkAuthority?: (
     origin: Readonly<RowOrigin>,
@@ -364,6 +365,7 @@ export function createRowExtensionHost(options: RowExtensionHostOptions) {
         ? { sessionWorkAuthority: () => backgroundAuthority(origin, sourceIntegrity) }
         : {}),
       ...(options.projectionNames ? { projectionNames: () => options.projectionNames!(origin) } : {}),
+      nativeReview: () => options.nativeReview?.(origin),
       ...(options.hostGrants ? { hostGrants: () => options.hostGrants!(origin) } : {}),
       ...(options.sideModels ? { sideModels: options.sideModels } : {}),
       ...(options.subscribeSideModels ? { subscribeSideModels: options.subscribeSideModels } : {}),

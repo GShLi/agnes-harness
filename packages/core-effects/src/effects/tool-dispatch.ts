@@ -385,12 +385,14 @@ export function assertToolDispatchAvailable(
   executionDomain: ExecutionDomain,
   hostPort: HostToolDispatchPort | undefined,
 ): void {
-  if (executionDomain === 'host-computer-use' && !hostPort)
-    throw new CoreError('E_SEAM_MISSING', 'host-computer-use dispatch port')
+  if (executionDomain !== 'workspace' && typeof hostPort?.dispatch !== 'function')
+    throw new CoreError('E_SEAM_MISSING', `${executionDomain} dispatch port`)
 }
 
 /** Dispatches one already-authorized attempt and returns only Core-minted phase observations. */
 export async function dispatchTool(input: DispatchInput): Promise<HostDispatchObservation> {
+  if (input.executionDomain === 'host-native-action' && input.attempt !== 1)
+    throw new CoreError('E_EXECUTE_PERMIT', 'native action cannot be replayed')
   if (input.hostPort?.preflight) {
     try {
       const value = await input.hostPort.preflight({

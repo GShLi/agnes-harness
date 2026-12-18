@@ -83,7 +83,11 @@ export async function requestToolDecision(
   const args = inspectJsonData(call.args, 96000).ok
     ? (call.args as JsonValue)
     : { contentRef: { sessionId: s.key, seq: call.argsSeq, hash: sha256Hex(canonicalJson(call.args)) } }
-  const handle = await s.decisions.port(source).request({
+  const bound =
+    call.executionDomain === 'host-native-action'
+      ? { ...source, expiresBy: Date.parse(offered.deadline) }
+      : source
+  const handle = await s.decisions.port(bound).request({
     key: `${call.toolUseId}:${offered.scope}`,
     purpose: call.name === 'exit_plan_mode' ? 'plan.exit' : 'tool.permission',
     subject: {

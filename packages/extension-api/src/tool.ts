@@ -309,6 +309,10 @@ export type ToolRequestAvailability = Readonly<{
 }>
 
 export interface ToolContext {
+  /** Non-enumerable, single-call facet bound after trusted Host review and commit. */
+  readonly nativeActionInvocation?: {
+    invoke(toolUseId: string, input: JsonValue, signal: AbortSignal): Promise<JsonValue>
+  }
   /** Invocation-scoped side calls, present only with Host authorization. */
   readonly sideCall?: import('./side-call.js').SideCallPort
   /** Read-only session resource access. Each operation acquires a fresh workspace invocation;

@@ -31,7 +31,7 @@ it.each([
   roots.push(root)
   const output = join(root, 'runtime')
   await copyBundledPlugins(output)
-  expect(OPTIONAL_BUNDLED_PACKAGES.map((pkg) => pkg.name)).toEqual(['jev-loop', 'judgment'])
+  expect(OPTIONAL_BUNDLED_PACKAGES.map((pkg) => pkg.name)).toEqual(['computer-use', 'jev-loop', 'judgment'])
   // The release digest is the same formula boot would otherwise compute over the final payload.
   const payload = { root: output, path: `bundled-plugins/${helper.name}` }
   expect(bundledPluginDigest(payload)).toBe(hashDirectory(join(output, payload.path)))
@@ -88,6 +88,17 @@ it.each([
       windowsHide: true,
     }).trim(),
   ).toBe(`@agnes/${helper.name}`)
+  if (helper.name === 'plugin-helper') {
+    const dir = join(relocated, 'bundled-plugins', 'computer-use')
+    await verifyPresentation(dir)
+    const { main } = await import(pathToFileURL(join(dir, 'index.mjs')).href)
+    const names: string[] = []
+    main.apply({
+      profileRuntime: { register: ({ id }: { id: string }) => names.push(id) },
+      tools: { register: ({ name }: { name: string }) => names.push(name) },
+    })
+    expect(names).toEqual(['aghdesktop', 'computer_use'])
+  }
   // A missing sidecar must not fall back to a same-named folder in the user's cwd.
   const impostor = join(root, 'bundled-plugins', helper.name)
   await mkdir(impostor, { recursive: true })

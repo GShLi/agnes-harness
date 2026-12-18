@@ -5,12 +5,19 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./desktop": "./src/desktop/index.ts",
     "./refinement-model": "./src/refinement-model.ts"
   },
   "scripts": {
     "typecheck": "tsc -b"
   },
+  "devDependencies": {
+    "@agnes/cua-testkit": "workspace:*"
+  },
   "dependencies": {
+    "@agnes/cua": "workspace:*",
+    "@agnes/cua-contract": "workspace:*",
+    "@agnes/computer-use": "workspace:*",
     "@agnes/ai": "workspace:*",
     "@agnes/core": "workspace:*",
     "@agnes/extension-api": "workspace:*",

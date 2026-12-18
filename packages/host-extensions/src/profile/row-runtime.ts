@@ -41,6 +41,9 @@ export function installProfileRuntime(
     managed: ProfileManagedResources
     streams: ProfileStreams
     /** Assembly-scoped release grants for verified rows; plugins never supply them. */
+    nativeLifecycle?(
+      origin: Readonly<RowOrigin>,
+    ): import('@agnes/extension-api').ProfileManagedInit['nativeActionLifecycle']
     hostGrants?(origin: Readonly<RowOrigin>): HostCapabilityGrant
     /** Backend inputs for rows whose release grant includes `bundledApp`. */
     bundledApp?: BundledAppHost
@@ -339,7 +342,18 @@ export function installProfileRuntime(
         ...(legacyChannelServices ? { legacyChannelServices: true } : {}),
         ...(meta ? { channelMeta: meta } : {}),
         ...(bundledApp ? { bundledApp } : {}),
-        definition,
+        definition:
+          deps.hostGrants?.(row.origin).nativeAction === true
+            ? {
+                ...definition,
+                async start(init: import('@agnes/extension-api').ProfileManagedInit) {
+                  init.assertCurrent()
+                  const lifecycle = deps.nativeLifecycle?.(row.origin)
+                  if (!lifecycle || definition.id !== 'aghdesktop') throw rpcError('CAPABILITY_DENIED')
+                  return definition.start({ ...init, nativeActionLifecycle: lifecycle })
+                },
+              }
+            : definition,
         descriptor,
         store: ownedStore(deps.namespace(row.owner, `managed:${definition.id}`), () => {}, true),
       })

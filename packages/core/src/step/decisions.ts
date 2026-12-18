@@ -64,6 +64,7 @@ export interface DecisionAuthority {
 }
 
 export interface DecisionSource {
+  readonly expiresBy?: number
   readonly permission?: true
   readonly owner: string
   readonly operationId: string
@@ -435,7 +436,10 @@ export class DecisionCommands {
           lane: this.s.lane,
           createdAt: new Date(now).toISOString(),
           expiresAt: new Date(
-            now + Math.min(this.s.ttlMs, clarificationWindow(spec, source) ?? Infinity),
+            Math.min(
+              source.expiresBy ?? Infinity,
+              now + Math.min(this.s.ttlMs, clarificationWindow(spec, source) ?? Infinity),
+            ),
           ).toISOString(),
         },
         result: null,

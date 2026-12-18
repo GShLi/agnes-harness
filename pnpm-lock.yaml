@@ -509,6 +509,110 @@ importers:
         specifier: workspace:*
         version: link:../protocol
 
+  packages/computer-use/computer-use:
+    dependencies:
+      '@agnes/cua':
+        specifier: workspace:*
+        version: link:../cua
+      '@agnes/cua-contract':
+        specifier: workspace:*
+        version: link:../cua-contract
+      '@agnes/extension-api':
+        specifier: workspace:*
+        version: link:../../extension-api
+      '@sinclair/typebox':
+        specifier: 0.34.33
+        version: 0.34.33
+    devDependencies:
+      '@agnes/cua-testkit':
+        specifier: workspace:*
+        version: link:../cua-testkit
+
+  packages/computer-use/cua:
+    dependencies:
+      '@agnes/cua-contract':
+        specifier: workspace:*
+        version: link:../cua-contract
+      '@sinclair/typebox':
+        specifier: 0.34.33
+        version: 0.34.33
+    devDependencies:
+      '@agnes/cua-testkit':
+        specifier: workspace:*
+        version: link:../cua-testkit
+
+  packages/computer-use/cua-animations:
+    dependencies:
+      '@agnes/cua-contract':
+        specifier: workspace:*
+        version: link:../cua-contract
+
+  packages/computer-use/cua-contract: {}
+
+  packages/computer-use/cua-linux:
+    dependencies:
+      '@agnes/cua':
+        specifier: workspace:*
+        version: link:../cua
+      '@agnes/cua-contract':
+        specifier: workspace:*
+        version: link:../cua-contract
+
+  packages/computer-use/cua-macos:
+    dependencies:
+      '@agnes/cua':
+        specifier: workspace:*
+        version: link:../cua
+      '@agnes/cua-contract':
+        specifier: workspace:*
+        version: link:../cua-contract
+
+  packages/computer-use/cua-testkit:
+    dependencies:
+      '@agnes/cua-contract':
+        specifier: workspace:*
+        version: link:../cua-contract
+
+  packages/computer-use/cua-ui:
+    dependencies:
+      '@agnes/cua-contract':
+        specifier: workspace:*
+        version: link:../cua-contract
+      '@agnes/protocol':
+        specifier: workspace:*
+        version: link:../../protocol
+      '@agnes/web-client':
+        specifier: workspace:*
+        version: link:../../web-client
+      '@agnes/web-ui':
+        specifier: workspace:*
+        version: link:../../web-ui
+    devDependencies:
+      '@types/react':
+        specifier: 18.3.12
+        version: 18.3.12
+      '@types/react-dom':
+        specifier: 18.3.1
+        version: 18.3.1
+      happy-dom:
+        specifier: 20.14.3
+        version: 20.14.3
+      react:
+        specifier: 18.3.1
+        version: 18.3.1
+      react-dom:
+        specifier: 18.3.1
+        version: 18.3.1(react@18.3.1)
+
+  packages/computer-use/cua-windows:
+    dependencies:
+      '@agnes/cua':
+        specifier: workspace:*
+        version: link:../cua
+      '@agnes/cua-contract':
+        specifier: workspace:*
+        version: link:../cua-contract
+
   packages/cordis:
     dependencies:
       '@agnes/cosmokit':
@@ -875,12 +979,21 @@ importers:
       '@agnes/ai':
         specifier: workspace:*
         version: link:../ai
+      '@agnes/computer-use':
+        specifier: workspace:*
+        version: link:../computer-use/computer-use
       '@agnes/cordis':
         specifier: workspace:*
         version: link:../cordis
       '@agnes/core':
         specifier: workspace:*
         version: link:../core
+      '@agnes/cua':
+        specifier: workspace:*
+        version: link:../computer-use/cua
+      '@agnes/cua-contract':
+        specifier: workspace:*
+        version: link:../computer-use/cua-contract
       '@agnes/extension-api':
         specifier: workspace:*
         version: link:../extension-api
@@ -896,6 +1009,10 @@ importers:
       '@agnes/protocol':
         specifier: workspace:*
         version: link:../protocol
+    devDependencies:
+      '@agnes/cua-testkit':
+        specifier: workspace:*
+        version: link:../computer-use/cua-testkit
 
   packages/error-sanitization: {}
 

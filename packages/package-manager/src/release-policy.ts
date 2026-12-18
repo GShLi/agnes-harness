@@ -56,6 +56,7 @@ export const RELEASE_DEFAULTS = freezeData({
   extensionOwner: '@agnes/base',
   skillExtension: 'agnes/skills',
   computerUseExtension: 'agnes/computer-use',
+  nativeActionRow: 'ext:agnes.computer-use/main',
   modelAdapterPackage: '@agnes/ai',
   modelAdapterCompanion: '@agnes/model-adapters',
   childProvider: 'in-process',
