@@ -8,10 +8,10 @@ import {
   computerUseStatusCommand,
   doctorComputerUseCommand,
   validateComputerUseOperationArgs,
-  validateNativeCommand,
   validateComputerUseRescueArgs,
   validateComputerUseStatusArgs,
   validateDoctorComputerUseArgs,
+  validateNativeCommand,
 } from '../src/commands/computer-use.js'
 import { UsageError } from '../src/errors.js'
 

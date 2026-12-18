@@ -22,6 +22,7 @@ import { commandHelp } from './command-help.js'
 import type { BranchContext, DaemonCommandArgs } from './commands/bin-branches.js'
 import type { ExportIntoRequest } from './commands/export-into.js'
 import { BootError, ExitCode, SIGNAL_EXIT_CODES, type SignalName, UsageError } from './errors.js'
+import { localMacBuild } from './mac-build.js'
 import type { ForcePrintResult } from './modes/print.js'
 import type { DiagnosticWriteMethods } from './output/fd-output.js'
 import { reportOutputAdmissionFailure } from './output/output-admission.js'
@@ -169,6 +170,11 @@ async function execute(argv: string[], io: MainIO, boot: Partial<LocalBootDeps>)
     io.stdout.write(versionLine(io.agnesVersion))
     return ExitCode.OK
   }
+  if (
+    localMacBuild &&
+    (p.command === 'computer-use' || (p.command === 'doctor' && p.positional[0] === 'computer-use'))
+  )
+    return (await import('./commands/native-computer-use.js')).runNativeCommand(p, io)
   if (p.help) {
     const help =
       p.command === 'api'

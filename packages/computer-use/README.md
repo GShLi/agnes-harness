@@ -6,6 +6,12 @@ a device helper, enable system input or authorize screenshots. New local develop
 profiles start with the legacy driver switched off and an empty allowlist. Existing
 profiles keep their configuration. Legacy approvals and artifacts are separate.
 
+For a local terminal session, see [macOS 安装、权限引导与操作](cua-macos/README.md).
+The explicit `build:mac-cua` workspace build routes `agh computer-use` to the
+verified Mac app before profile or daemon startup. Each write to the app chosen
+by the user requires a local confirmation. Regular builds and model sessions
+retain their existing routing.
+
 ## What runs here
 
 - `cua-contract` owns the request, review, receipt, lifecycle and wire types.
@@ -60,7 +66,7 @@ screen can invalidate an operation. Close any other debug control session first.
 
 The command sets `AGH_CUA_MACOS_LIVE=1` for its children and runs one Vitest
 worker because a login session has one input lock across all homes. Ordinary
-test runs skip the two GUI cases. Setting the flag requires staged artifacts.
+test runs skip the GUI cases. Setting the flag requires staged artifacts.
 For a transport-only check without GUI automation, run these steps instead.
 
 ```sh

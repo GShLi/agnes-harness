@@ -1,0 +1,56 @@
+import type { MacPayload } from '@agnes/distribution/desktop/mac'
+import type { ParsedArgs } from '../args.js'
+import type { MainIO } from '../bin.js'
+import { ExitCode, UsageError } from '../errors.js'
+import { macUsage } from '../mac-build.js'
+import { validateNativeCommand } from './computer-use.js'
+
+declare const __AGH_MAC_PAYLOAD__: MacPayload
+const messages: Record<string, string> = {
+  NOT_INSTALLED: '请先运行 agh computer-use install。',
+  UNVERIFIED_HELPER:
+    '安装目录或应用与本版不匹配。请核对 ~/Applications/AGH Computer Use.app，保留已有文件并移走冲突副本后重新安装。',
+  UNTRUSTED_DISTRIBUTION: '构建制品未通过签名验证，请重新构建本机开发版。',
+  HELPER_RUNNING: '应用正在使用，请先结束配对并关闭权限窗口。',
+  DESKTOP_UNAVAILABLE: '无法验证当前桌面或引导程序。请解锁屏幕并关闭其他配对和引导窗口。',
+  PERMISSIONS_REQUIRED: '请运行 agh computer-use permissions，允许辅助功能和输入监控。',
+  TTY_REQUIRED: '请在本机交互式终端中运行。',
+  PAIRING_REQUIRED: '未完成本机配对。',
+  CANCELLED: '本次操作已停止。若正在写入，请手动核对结果。',
+  BLOCKED: '操作被拒绝，可能是控件不支持或观察已过期。请重新检查目标。',
+  DEVELOPER_TOOLS_REQUIRED: '需要安装 Xcode 或命令行开发工具。',
+  CHECK_EFFECT: '操作结果不确定。请手动检查目标，程序不会重试。',
+}
+
+export async function runNativeCommand(p: ParsedArgs, io: MainIO) {
+  if (p.help) {
+    io.stdout.write(
+      `${[
+        ...macUsage,
+        'macOS 本机开发版。install 安装，permissions 引导授权，demo 仅操作两个临时窗口。',
+        'start 配对你选择的应用，每次写入单独确认。uninstall 需在终端确认。',
+      ].join('\n')}\n`,
+    )
+    return ExitCode.OK
+  }
+  try {
+    if (p.command === 'doctor' && p.positional.length !== 1) throw new UsageError(macUsage.join('\n'))
+    const command = validateNativeCommand(
+      p.command === 'doctor' ? { ...p, command: 'computer-use', positional: ['status'] } : p,
+    )
+    const { runMacCommand } = await import('@agnes/distribution/desktop/mac')
+    return await runMacCommand(command, __AGH_MAC_PAYLOAD__, io, !!p.json)
+  } catch (error) {
+    const usage = error instanceof UsageError
+    const code = usage
+      ? 'USAGE'
+      : error instanceof Error && /^[A-Z_]{2,42}$/.test(error.message)
+        ? error.message
+        : 'FAILED'
+    const message = usage
+      ? macUsage.join('\n')
+      : (messages[code] ?? '操作未完成，请检查应用状态和权限。若已尝试写入，请手动核对结果。')
+    io.stderr.write(`${p.json ? JSON.stringify({ code, message }) : `${code} · ${message}`}\n`)
+    return usage ? ExitCode.USAGE : code === 'CANCELLED' ? ExitCode.SIGINT : ExitCode.ERROR
+  }
+}
