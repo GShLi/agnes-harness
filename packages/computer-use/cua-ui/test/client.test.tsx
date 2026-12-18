@@ -3,7 +3,8 @@ import type { ClientContext, ConversationCard, SettingsSection } from '@agnes/we
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
-import { apply, createDesktopEvidenceImage, type DesktopViewer } from '../src/index.js'
+import { createDesktopEvidenceImage } from '../src/conversation/DesktopEvidenceImage.js'
+import { apply, type DesktopViewer } from '../src/index.js'
 import { catalog } from '../src/locales/index.js'
 import { desktopRow } from '../src/state/record.js'
 

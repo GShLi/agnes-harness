@@ -5,7 +5,8 @@
   "license": "Apache-2.0",
   "private": true,
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./viewer": "./src/conversation/DesktopEvidenceImage.tsx"
   },
   "scripts": {
     "typecheck": "tsc -b"
