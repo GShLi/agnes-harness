@@ -26,10 +26,13 @@ export function computerUseMenu(paths, dialog, zh, execute = promisify(execFile)
     })
     return stdout
   }
+  async function installedPlugin() {
+    const result = JSON.parse(await run('package', 'status', '--json'))
+    return result.packages.find((row) => row.id === packageId)
+  }
   async function enabled() {
     for (let attempt = 0; attempt < 5; attempt++) {
-      const result = JSON.parse(await run('package', 'status', '--json'))
-      const plugin = result.packages.find((row) => row.id === packageId)
+      const plugin = await installedPlugin()
       if (plugin?.integrity !== digest || plugin.trusted !== true) return false
       if (plugin.actual !== 'starting') return plugin.actual === 'running'
       await delay(400)
@@ -37,16 +40,42 @@ export function computerUseMenu(paths, dialog, zh, execute = promisify(execFile)
     return false
   }
   const show = (message, detail) => dialog.showMessageBox({ type: 'info', message, detail })
+  function deviceMessage(device) {
+    if (device?.installed === false)
+      return text(
+        '尚未安装配套应用，请选择“启用并设置权限…”。',
+        'Choose Enable and Set Up Permissions… to install the helper.',
+      )
+    if (!device?.installed)
+      return text(
+        '无法验证本机配套应用，请检查安装版本。',
+        'Could not verify the installed helper. Check its version.',
+      )
+    if (!device.available)
+      return text(
+        '请解锁 Mac，退出安全输入，并关闭其他配对或权限窗口，然后重新检查。',
+        'Unlock your Mac, leave secure input, close other sessions or permission windows and check again.',
+      )
+    if (device.ready === true) return text('本机权限已就绪', 'Mac permissions ready')
+    const missing = [
+      !device.permissions?.accessibility && text('辅助功能', 'Accessibility'),
+      !device.permissions?.inputMonitoring && text('输入监控', 'Input Monitoring'),
+    ]
+      .filter(Boolean)
+      .join(text('、', ', '))
+    return text(
+      '请打开权限引导并检查' + missing + '。',
+      'Open the permission guide and check ' + missing + '.',
+    )
+  }
   async function check() {
     const active = await enabled()
     const state = await run('computer-use', 'status', '--json').catch((error) => error.stdout)
     const device = state && JSON.parse(state)
-    const ready = active && device?.ready === true
+    const ready = active && device?.installed === true && device.available === true && device.ready === true
     const detail = [
       active ? text('新版插件已启用', 'Plugin enabled') : text('请先启用新版插件', 'Enable the plugin first'),
-      device?.ready
-        ? text('本机权限已就绪', 'Mac permissions ready')
-        : text('请检查安装和系统权限', 'Check installation and permissions'),
+      deviceMessage(device),
       ready
         ? text(
             '配置支持工具调用的模型后，新建对话。试试“用 computer_use 在文本编辑中新建临时文档并输入「你好」”。',
@@ -80,8 +109,55 @@ export function computerUseMenu(paths, dialog, zh, execute = promisify(execFile)
     await permissions()
   }
   async function permissions() {
-    await run('computer-use', 'permissions')
+    try {
+      await run('computer-use', 'permissions')
+    } catch (error) {
+      // An incomplete guide closes with exit 1. Re-probe instead of assuming consent.
+      if (error.code !== 1) throw error
+    }
     await check()
+  }
+  async function disable() {
+    const plugin = await installedPlugin()
+    if (!plugin || plugin.integrity !== digest)
+      return show(
+        text('未找到配套插件', 'Paired plugin not found'),
+        text('请在工作台插件列表中核对已安装的版本。', 'Check the installed version in the plugins list.'),
+      )
+    const choice = await dialog.showMessageBox({
+      type: 'question',
+      message: text('停用当前 Desktop 的 Computer Use？', 'Disable Computer Use for this Desktop profile?'),
+      detail: text(
+        '正在控制应用时，请先按 Esc 停止。停用后保留配套应用、历史记录和 macOS 系统权限。',
+        'Press Esc to stop active control first. The helper, history and macOS permissions are kept.',
+      ),
+      buttons: [text('取消', 'Cancel'), text('停用', 'Disable')],
+      defaultId: 0,
+      cancelId: 0,
+    })
+    if (choice.response !== 1) return
+    if ((await installedPlugin())?.integrity !== digest) throw new Error('Plugin changed')
+    await run('package', 'disable', packageId)
+    const after = await installedPlugin()
+    if (
+      after?.integrity !== digest ||
+      after.desired !== 'installed-disabled' ||
+      after.actual !== 'not-running'
+    )
+      return show(
+        text('尚未确认停用', 'Disable not confirmed'),
+        text(
+          '请按 Esc 停止控制，在插件列表检查运行状态。',
+          'Press Esc to stop control and check the plugin status.',
+        ),
+      )
+    await show(
+      text('插件已停用', 'Plugin disabled'),
+      text(
+        '如需撤销系统权限，请在系统设置的“隐私与安全性”中关闭 AGH Computer Use 的权限。',
+        'To revoke macOS permissions, turn off AGH Computer Use in System Settings → Privacy & Security.',
+      ),
+    )
   }
   function item(label, action) {
     return {
@@ -111,6 +187,7 @@ export function computerUseMenu(paths, dialog, zh, execute = promisify(execFile)
       item(text('启用并设置权限…', 'Enable and Set Up Permissions…'), setup),
       item(text('打开权限引导…', 'Open Permission Guide…'), permissions),
       item(text('检查状态', 'Check Status'), check),
+      item(text('停用本机插件…', 'Disable Local Plugin…'), disable),
     ],
   }
 }

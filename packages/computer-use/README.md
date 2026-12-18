@@ -3,13 +3,12 @@
 The optional `@agnes/computer-use` plugin ships with **desktop control disabled**.
 The macOS debug helper supports isolated AppKit tests and explicit local pairing. Installing the bundle does not grant access to applications, install
 a device helper, enable system input or authorize screenshots. New local development
-profiles start with the legacy driver switched off and an empty allowlist. Existing
-profiles keep their configuration. Legacy approvals and artifacts are separate.
+profiles start with no desktop access. The builtin driver, tool factory and management RPCs have been removed. Existing profiles keep their restrictions. Historical records remain readable under their original access and retention rules. Legacy approvals never authorize native actions.
 
 For a local terminal session, see [macOS 安装、权限引导与操作](cua-macos/README.md).
 The explicit `build:mac-cua` workspace build routes `agh computer-use` to the
 verified Mac app before profile or daemon startup. Each write to the app chosen
-by the user requires a local confirmation. Regular builds retain their existing routing.
+by the user requires a local confirmation. Other builds reject these commands without contacting a daemon.
 With the optional plugin explicitly installed and trusted, an attended local-dev
 session can also use the paired debug app. An explicit desktop policy blocks this
 development path. The gated chat test uses a loopback protocol fixture, an isolated
@@ -186,5 +185,5 @@ daemon endpoint.
 | macOS | Verify Developer ID signing, notarization, clean-install permission attribution, upgrades, the interactive permission guide and takeover. Expand hardware, OS, display and app coverage. |
 | Windows and Linux | Build and test the native candidates on their target systems. Verify UI Automation and desktop integrity, AT-SPI and X11, and Wayland portal and source binding separately. |
 | Evidence and user control | Connect the Host ledger resolver, session consent UI, authenticated same-origin transfer, revocation notifications and viewer. Verify masking outside the sample, retention cleanup and manual takeover. |
-| Distribution and migration | Pair release-signed packages and helpers, validate upgrades and removal, retire the legacy entry points and confirm no legacy grant transfers. |
+| Distribution and migration | Pair release-signed packages and helpers, validate upgrades and removal, validate cleanup of existing installations and confirm no legacy grant transfers. |
 | Acceptance | Use isolated homes with real release artifacts. Record platform, app version, mechanism and evidence for each action, including unregistered apps, multiple desktops and the WeChat scenarios. Keep every unverified action disabled. |
