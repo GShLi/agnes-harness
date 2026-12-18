@@ -18,6 +18,7 @@ import {
 type Observation = Extract<Basis, { kind: 'observation' }>
 type Authority = {
   owner: Call
+  destination?: 'local' | 'model'
   helperBuild: string
   allowedActions: readonly Action[]
   current(call: Call): boolean
@@ -82,7 +83,7 @@ export function createDesktopBindings(options: Authority) {
       helperBuild: options.helperBuild,
       capabilityRevision: 1,
       readModes: ['ax'],
-      destinations: ['model'],
+      destinations: [options.destination ?? 'model'],
       platform: 'darwin',
       backend: 'macos',
       permissions: [],

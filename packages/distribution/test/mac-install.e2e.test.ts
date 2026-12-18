@@ -137,3 +137,43 @@ it.skipIf(!live)(
   },
   15000,
 )
+
+it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
+  'operates only the paired sample through the installed application',
+  async () => {
+    const installer = macInstaller(signed(), temporaryHome())
+    installer.install()
+    const { withMacSession } = await import('../src/desktop/mac-session.js')
+    const { consoleSession, demo } = await import('../src/desktop/mac-console.js')
+    const result = await withMacSession(
+      installer.verify(),
+      { kind: 'sample' },
+      AbortSignal.timeout(16000),
+      async (act, id) => {
+        const report = await demo(act, id)
+        const lines: string[] = []
+        const steps = ['use', 'fill', 'end', 'type', 'stop']
+        await consoleSession(
+          act,
+          id,
+          async () => {
+            const next = steps.shift()
+            const number = (part: string) => lines.findLast((line) => line.includes(part))?.split(' ')[0]
+            if (next === 'use') return 'use ' + number('Sample A')
+            if (next === 'stop' || !next) return 'stop'
+            return next + ' ' + number('AXTextArea') + (next === 'end' ? '' : ' 你好')
+          },
+          (line) => {
+            lines.push(line)
+          },
+        )
+        expect(lines.filter((line) => line === '已确认操作结果。')).toHaveLength(2)
+        expect(lines.some((line) => line.includes('请检查指令'))).toBe(true)
+        expect(lines.join('')).not.toContain('你好')
+        return report
+      },
+    )
+    expect(result).toEqual({ windows: 2, text: 'confirmed', checkbox: 'confirmed', protectedDraft: true })
+  },
+  20000,
+)

@@ -65,9 +65,14 @@ function unpack({ manifest, archive }: VerifiedDistribution) {
   return tree
 }
 
-function paired(payload: MacPayload) {
+export function macArchitecture(): 'arm64' | 'x64' {
   const { platform, arch } = process // guards-allow-platform: bind the signed debug pair to this Mac
   if (platform !== 'darwin' || (arch !== 'arm64' && arch !== 'x64')) throw new Error('UNSUPPORTED_PLATFORM')
+  return arch
+}
+
+function paired(payload: MacPayload) {
+  const arch = macArchitecture()
   try {
     const manifest = decode(payload.manifest)
     const publicKey = createPublicKey(decode(payload.publicKey))
