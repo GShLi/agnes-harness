@@ -140,7 +140,23 @@ describe('apis.list / auth.claim', () => {
       '_agnes/v1/session.references.cancel',
     ])
       expect(r.result.families.find((f) => f.name === 'session')?.methods).toContain(method)
-    expect(methodsOf(r.result.families)).toContain('_agnes/v1/jobs.enqueue') // local ⇒ protected submit
+    const methods = methodsOf(r.result.families)
+    expect(methods).toContain('_agnes/v1/jobs.enqueue') // local ⇒ protected submit
+    expect(methods.some((method) => method.startsWith('_agnes/v1/computerUse.'))).toBe(false)
+    let id = 3
+    for (const suffix of [
+      'status',
+      'permissions.status',
+      'permissions.grant',
+      'doctor',
+      'operation.start',
+      'operation.status',
+      'operation.cancel',
+    ]) {
+      const method = `_agnes/v1/computerUse.${suffix}`
+      const reply = await ep.handle({ jsonrpc: '2.0', id: id++, method, params: {} })
+      expect(reply, method).toMatchObject({ error: { code: -32601 } })
+    }
     await ep.close()
     await h.close()
   })

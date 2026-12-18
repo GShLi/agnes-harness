@@ -152,10 +152,16 @@ it.skipIf(process.env.AGH_CUA_MACOS_CHAT !== '1')(
     const upstream = await chatProvider()
     let client: ReturnType<typeof createClient> | undefined
     try {
-      const installed = await run('plugins', 'add', 'file:./bundled-plugins/computer-use', '--yes')
-      expect(installed).toContain('trusted false')
-      expect(await run('plugins', 'trust', '@agnes/computer-use', '--yes')).toContain(
-        'actual running; trusted true',
+      // Use the same single opt-in as the Desktop menu, without a second trust command.
+      await run('plugins', 'add', 'file:./bundled-plugins/computer-use', '--yes')
+      const pluginStatus = async () => JSON.parse(await run('package', 'status', '--json')).packages
+      expect(await pluginStatus()).toContainEqual(
+        expect.objectContaining({
+          id: '@agnes/computer-use',
+          desired: 'enabled',
+          actual: 'running',
+          trusted: true,
+        }),
       )
       const scope = await resolveDaemonScope({ home, workspace, dataDir: join(home, 'data'), env })
       const discovery = await readDaemonDiscovery(scope)
@@ -203,6 +209,14 @@ it.skipIf(process.env.AGH_CUA_MACOS_CHAT !== '1')(
       ])
       expect(approvals).toHaveLength(1)
       expect(JSON.stringify(approvals)).not.toContain('你好')
+      await run('package', 'disable', '@agnes/computer-use')
+      expect(await pluginStatus()).toContainEqual(
+        expect.objectContaining({
+          id: '@agnes/computer-use',
+          desired: 'installed-disabled',
+          actual: 'not-running',
+        }),
+      )
     } finally {
       await upstream.close()
       await client?.close()

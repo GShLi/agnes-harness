@@ -11,7 +11,7 @@ import { expect, it } from 'vitest'
 // This gate deliberately consumes the real release output. Build @agnes/cli build:local first.
 const cli = fileURLToPath(new URL('../dist/local/agnes.mjs', import.meta.url))
 const execute = promisify(execFile)
-it('keeps official extensions and privileged CU tools in the built distribution', async () => {
+it('loads official extensions without reviving Computer Use from a legacy full-access profile', async () => {
   expect(existsSync(cli), 'run @agnes/cli build:local before this gate').toBe(true)
   const parent = join(tmpdir(), 'agh-real-eval')
   mkdirSync(parent, { recursive: true })
@@ -28,6 +28,7 @@ it('keeps official extensions and privileged CU tools in the built distribution'
     JSON.stringify({
       name: 'local-dev',
       provider,
+      computerUse: { enabled: true, appAccess: 'all' },
       extensionIsolation: { extensions: { 'agnes/hooks-runner': 'preferred' } },
     }),
   )
@@ -54,6 +55,7 @@ it('keeps official extensions and privileged CU tools in the built distribution'
     const extensions = report.find((section: { name: string }) => section.name === 'extensions')
     expect(extensions.status, JSON.stringify(report)).toBe('ok')
     const rows = extensions.detail.map((line: string) => JSON.parse(line))
+    expect(rows).not.toContainEqual(expect.objectContaining({ id: 'agnes/computer-use' }))
     for (const id of [
       'agnes/hooks-runner',
       'agnes/mcp-search',
