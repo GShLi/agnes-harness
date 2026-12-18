@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -169,7 +170,7 @@ it.skipIf(process.env.AGH_CUA_MACOS_CHAT !== '1')(
       await client.config.save({
         providerId: 'deepseek',
         baseUrl: upstream.baseUrl,
-        apiKey: 'fixture-local-only',
+        apiKey: randomUUID(),
         model: 'deepseek-flash',
         expectedRevision: (await client.config.get()).revision,
       })
