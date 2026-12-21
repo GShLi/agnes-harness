@@ -31,19 +31,29 @@ it.each([
   'checks Accessibility (%s/%s) and Screen Recording (%s/%s) for app and child',
   async (app, child, screen, childScreen, release) => {
     Object.assign(state, { app, child, screen, childScreen })
-    const status = await probe({
+    const install = {
       app: '/Applications/AGH Computer Use.app',
       helperBuild: release ? '1.2.0+release' : '1.2.0+debug',
       ...(release ? { channel: 'release' as const, teamId: 'ABCDE12345' } : {}),
       manifestDigest: 'test',
       executableSha256: 'test',
       contractSha256: 'test',
-    })
+    }
+    const status = await probe(install)
     expect(status.permissions).not.toHaveProperty('inputMonitoring')
     expect(status).toMatchObject({
       channel: release ? 'release' : 'debug',
       ready: app && child && screen && childScreen,
       permissions: { accessibility: app, screenRecording: screen },
     })
+    if (status.ready) {
+      state.childScreen = false
+      expect(await probe(install)).toMatchObject({ ready: false, permissions: { screenRecording: true } })
+      state.childScreen = true
+      state.screen = false
+      expect(await probe(install)).toMatchObject({ ready: false, permissions: { screenRecording: false } })
+      state.screen = true
+      expect(await probe(install)).toMatchObject({ ready: true })
+    }
   },
 )

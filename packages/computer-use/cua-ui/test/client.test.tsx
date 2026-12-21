@@ -48,7 +48,12 @@ afterEach(() => {
 function fixture() {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const readiness = store({ status: 'ready', sessionId: 'one', epoch: 1 })
-  const availability = store({ availability: 'active', lifetime: 'profile', owner: 'owner' })
+  const availability = store({
+    availability: 'active',
+    lifetime: 'profile',
+    owner: 'owner',
+    activationId: 'a',
+  })
   const query = vi.fn()
   const host = document.createElement('div')
   const root = createRoot(host)
@@ -109,6 +114,81 @@ it('opens only this node and hides the original view immediately on session swit
   expect(host.textContent).toBe('')
 })
 
+function macStatus() {
+  return {
+    runtime: 'ready',
+    enabled: true,
+    controlEpoch: 1,
+    installation: {
+      state: 'verified',
+      installedBuild: 'v2',
+      revision: 1,
+      activeLeases: 0,
+      otherOwners: 0,
+      inFlightWrites: 0,
+      cleanup: 'clear',
+    },
+    permissions: ['accessibility', 'screen_capture'].map((kind) => ({
+      platform: 'darwin',
+      kind,
+      state: 'granted',
+      helperBuild: 'v2',
+      processEpoch: 2,
+      revision: 1,
+      checkedAt: '2026-12-21T00:00:00Z',
+    })),
+  }
+}
+
+it('refreshes on focus without losing the permission rows or restoring a stale grant', async () => {
+  const { settings, root, host, query, availability } = fixture()
+  const Section = settings.component
+  const late = Promise.withResolvers<unknown>()
+  const revoked = macStatus()
+  revoked.runtime = 'limited'
+  for (const p of revoked.permissions) if (p.kind === 'screen_capture') p.state = 'not_granted'
+  query.mockResolvedValueOnce(macStatus()).mockReturnValueOnce(late.promise).mockResolvedValueOnce(revoked)
+  await act(async () => root.render(<Section context={{ t }} />))
+  expect(host.textContent).toContain('Ready')
+  const focus = () =>
+    act(async () => {
+      window.dispatchEvent(new Event('focus'))
+    })
+  await focus()
+  expect(host.textContent).toContain('Checking desktop access')
+  expect(host.textContent).not.toContain('Ready')
+  expect(host.querySelectorAll('li')).toHaveLength(2)
+  await focus()
+  expect(host.textContent).toContain('Screen recording · Permission needed')
+  await act(async () => late.resolve(macStatus()))
+  expect(host.textContent).toContain('Limited access')
+  expect(host.textContent).not.toContain('Ready')
+  query.mockRejectedValueOnce(new Error('not available')).mockResolvedValueOnce({ state: 'ready' })
+  await act(async () => availability.set({ ...availability.getSnapshot(), activationId: 'b' }))
+  expect(host.textContent).toContain('Desktop permissions could not be verified')
+  expect(host.textContent).not.toContain('Ready')
+})
+
+it.each(['missing', 'not required', 'old helper', 'restarted', 'empty'])(
+  'does not show ready for %s Mac permission evidence',
+  async (scenario) => {
+    const { settings, root, host, query } = fixture()
+    const Section = settings.component
+    const view = macStatus()
+    const screen = view.permissions.find((p) => p.kind === 'screen_capture')
+    if (!screen) throw Error('Missing fixture permission')
+    if (scenario === 'missing') view.permissions.pop()
+    if (scenario === 'empty') view.permissions = []
+    if (scenario === 'not required') screen.state = 'not_required'
+    if (scenario === 'old helper') screen.helperBuild = 'v1'
+    if (scenario === 'restarted') screen.processEpoch = 1
+    query.mockResolvedValueOnce(view).mockRejectedValueOnce(new Error('private failure'))
+    await act(async () => root.render(<Section context={{ t }} />))
+    expect(host.textContent).toContain('Desktop permissions could not be verified')
+    expect(host.textContent).not.toMatch(/Ready|private failure/)
+  },
+)
+
 it('uses managed fallback for malformed permissions, discards stale checks and hides revoked settings', async () => {
   const { settings, root, host, query, availability, readiness } = fixture()
   const Section = settings.component
@@ -120,24 +200,9 @@ it('uses managed fallback for malformed permissions, discards stale checks and h
   await act(async () => root.render(<Section context={{ t }} />))
   await act(async () => readiness.set({ sessionId: 'two', epoch: 2, status: 'ready' }))
   expect(host.textContent).toContain('Managed service · Failed')
-  await act(async () =>
-    late.resolve({
-      runtime: 'ready',
-      enabled: true,
-      controlEpoch: 1,
-      installation: {
-        state: 'verified',
-        revision: 1,
-        activeLeases: 0,
-        otherOwners: 0,
-        inFlightWrites: 0,
-        cleanup: 'clear',
-      },
-      permissions: [],
-    }),
-  )
+  await act(async () => late.resolve(macStatus()))
   expect(host.textContent).not.toContain('Ready')
-  act(() => availability.set({ availability: 'disabled', owner: 'owner', lifetime: 'profile' }))
+  act(() => availability.set({ ...availability.getSnapshot(), availability: 'disabled' }))
   expect(host.textContent).toBe('')
 })
 

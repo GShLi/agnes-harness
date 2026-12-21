@@ -17,6 +17,9 @@ it.each([
   'permissions',
   'child-blocked',
   'probe-error',
+  'incomplete-probe',
+  'close-during-probe',
+  'guide',
   'screen-missing',
   'disable',
   'disable-cancel',
@@ -46,6 +49,9 @@ it.each([
     },
   }
   const commands: string[] = []
+  const opened = Promise.withResolvers<void>()
+  const closed = Promise.withResolvers<void>()
+  let screenRecording = false
   const controller = computerUseController(
     paths,
     dialog,
@@ -93,6 +99,21 @@ it.each([
             ],
           }),
         }
+      if (mode === 'guide' || mode === 'close-during-probe' || mode === 'incomplete-probe') {
+        if (args[1] === 'permissions') {
+          opened.resolve()
+          if (mode === 'guide') await closed.promise
+          screenRecording = true
+        }
+        return {
+          stdout: JSON.stringify({
+            installed: true,
+            available: true,
+            ready: mode === 'incomplete-probe' ? undefined : screenRecording,
+            permissions: { accessibility: true, screenRecording },
+          }),
+        }
+      }
       if (args[1] === 'status' && mode === 'probe-error') throw new Error('Probe unavailable')
       if (args[1] === 'status' && mode === 'screen-missing')
         return {
@@ -147,6 +168,26 @@ it.each([
     expect(commands).not.toContain('open Accessibility')
     await controller.handle('settings', 'accessibility')
     expect(commands).toContain('open Accessibility')
+  } else if (mode === 'close-during-probe') {
+    const pending = controller.handle('permissions', 'screenRecording')
+    controller.cancelGuide()
+    await expect(pending).rejects.toThrow()
+    expect(commands).not.toContain('computer-use permissions screenRecording')
+  } else if (mode === 'guide') {
+    const pending = controller.handle('permissions', 'screenRecording')
+    await opened.promise
+    expect(await controller.status()).toMatchObject({
+      guiding: 'screenRecording',
+      ready: false,
+      permissions: { accessibility: true, screenRecording: false },
+    })
+    await expect(controller.handle('permissions', 'screenRecording')).rejects.toThrow()
+    closed.resolve()
+    expect(await pending).toMatchObject({ ready: true, guiding: undefined })
+  } else if (mode === 'incomplete-probe') {
+    expect(await controller.status()).toMatchObject({ ready: false, probeFailed: true })
+    await expect(controller.handle('permissions', 'screenRecording')).rejects.toThrow()
+    expect(commands).not.toContain('computer-use permissions screenRecording')
   } else if (mode === 'probe-error') {
     expect(await controller.status()).toMatchObject({
       ready: false,
@@ -200,13 +241,14 @@ it('binds saved approvals to verified identities, mode and actor, and rejects la
       async () => ({ index: 0, term }),
       () => true,
     )
+  let challenge = 0
   const request = (session = 'one', strong = true, actor = 'owner') => ({
     session,
     actor,
     query: 'Example',
     offer: JSON.stringify({
       protocol: 2,
-      challenge: '1'.repeat(64),
+      challenge: (++challenge).toString(16).padStart(64, '0'),
       apps: [{ name: 'Example', bundle: 'org.example', identity: '0'.repeat(64), strong }],
     }),
   })
@@ -224,12 +266,21 @@ it('binds saved approvals to verified identities, mode and actor, and rejects la
     grants: [{ id: 'existing' }],
   })
   first.revoke('existing')
+  const cancelled = request()
+  term = 'cancel'
+  expect(await first.authorize(cancelled, signal)).toEqual({ error: 'ACCESS_CANCELLED' })
+  term = 'session'
+  expect(await first.authorize(cancelled, signal)).toEqual({ error: 'ACCESS_CANCELLED' })
+  const invalid = JSON.parse(cancelled.offer)
+  invalid.challenge = [invalid.challenge]
+  await expect(first.authorize({ ...cancelled, offer: JSON.stringify(invalid) }, signal)).rejects.toThrow()
   const pending = await first.authorize(request(), signal)
   term = 'cancel'
   expect(await first.authorize(request(), signal)).toEqual({ error: 'ACCESS_CANCELLED' })
   pending.commit()
   expect(await first.authorize(request(), signal)).toHaveProperty('signature')
   expect(await first.authorize(request('other'), signal)).toHaveProperty('error')
+  expect(await open().authorize(request(), signal)).toEqual({ error: 'ACCESS_CANCELLED' })
   term = 'persistent'
   await expect(first.authorize(request('other', false), signal)).rejects.toThrow()
   const saved = await first.authorize(request('other'), signal)
@@ -244,6 +295,8 @@ it('binds saved approvals to verified identities, mode and actor, and rejects la
   launch.offer = JSON.stringify(offer)
   expect(await reopened.authorize(launch, signal)).toEqual({ error: 'ACCESS_CANCELLED' })
   term = 'session'
+  offer.challenge = 'f'.repeat(64)
+  launch.offer = JSON.stringify(offer)
   expect(await reopened.authorize(launch, signal)).toMatchObject({ launch: true, query: 'Example' })
   offer.apps[0].name = '示例'
   offer.apps[0].bundle = 'org.editor'
@@ -271,6 +324,21 @@ it('binds saved approvals to verified identities, mode and actor, and rejects la
   reopened.mode('step')
   expect(() => late.commit()).toThrow()
   expect(open().snapshot()).toEqual({ mode: 'step', grants: [] })
+  const step = await reopened.authorize(request(), signal)
+  step.commit()
+  const restarted = open()
+  term = 'cancel'
+  const remembered = await restarted.authorize(request('next'), signal)
+  expect(remembered.mode).toBe('step')
+  remembered.commit()
+  expect(await remembered.confirm('pixels')).toBe(false)
+  term = 'once'
+  expect(await remembered.confirm('pixels')).toBe(true)
+  term = 'persistent'
+  expect(await remembered.confirm('pixels')).toBe(false)
+  restarted.revoke(restarted.snapshot().grants[0].id)
+  term = 'cancel'
+  expect(await open().authorize(request('next'), signal)).toEqual({ error: 'ACCESS_CANCELLED' })
 })
 
 it('leaves unregistered transports disabled', () => {

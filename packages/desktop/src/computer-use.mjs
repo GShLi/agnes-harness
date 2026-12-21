@@ -75,7 +75,10 @@ export function computerUseController(paths, dialog, zh, access, execute = promi
     const probeFailed =
       enabled &&
       device?.installed !== false &&
-      (device?.installed !== true || Object.values(permissions).includes(null))
+      (device?.installed !== true ||
+        typeof device.ready !== 'boolean' ||
+        typeof device.available !== 'boolean' ||
+        Object.values(permissions).includes(null))
     return {
       enabled,
       update,
@@ -169,20 +172,26 @@ export function computerUseController(paths, dialog, zh, access, execute = promi
       return
     }
     if ((action === 'permissions' || action === 'settings') && Object.hasOwn(panes, value)) {
-      const device = await status()
-      if (!device.enabled || !device.helper || device.probeFailed) throw Error('Cannot verify access')
-      if (action === 'settings') {
-        if (device.permissions[value] === true) await access.settings(panes[value])
-        return
-      }
-      if (device.permissions[value] === true) return
-      if (device.permissions[value] !== false || !device.available) throw Error('Guide unavailable')
+      // The owner can close while the initial permission probe is still pending.
       const controller = new AbortController()
-      guide = { permission: value, signal: controller.signal, cancel: () => controller.abort() }
+      guide = {
+        permission: action === 'permissions' ? value : undefined,
+        signal: controller.signal,
+        cancel: () => controller.abort(),
+      }
       try {
-        await run('computer-use', 'permissions', value)
-      } catch (e) {
-        if (e.code !== 1) throw e
+        const device = await status()
+        controller.signal.throwIfAborted()
+        if (!device.enabled || !device.helper || device.probeFailed) throw Error('Cannot verify access')
+        if (action === 'settings') {
+          if (device.permissions[value] === true) await access.settings(panes[value])
+          return
+        }
+        if (device.permissions[value] === true) return
+        if (device.permissions[value] !== false || !device.available) throw Error('Guide unavailable')
+        await run('computer-use', 'permissions', value).catch((e) => {
+          if (e.code !== 1) throw e
+        })
       } finally {
         guide = undefined
       }

@@ -37,7 +37,12 @@
         reopened.select(.screen)
         reopened.request(.screen) { _ in XCTFail("Already granted") }
         XCTAssertTrue(reopened.completed)
+        reopened.stop()
+        XCTAssertFalse(reopened.completed)
+        reopened.request(.screen) { _ in XCTFail("Closed guide") }
         probe = .denied
+        state.refresh()
+        XCTAssertFalse(state.completed)
         reopened.refresh()
         XCTAssertFalse(reopened.completed)
       }

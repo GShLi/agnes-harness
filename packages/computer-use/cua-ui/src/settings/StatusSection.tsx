@@ -1,6 +1,6 @@
 import type { ClientContext, UiExtensionContext } from '@agnes/web-client'
 import { Button, SettingsBlock, SettingsTag } from '@agnes/web-ui'
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { decodeManaged, decodePublicState, type PublicState } from '../state/public-state.js'
 
 type Status = { view: PublicState } | { managed: ReturnType<typeof decodeManaged> } | { failed: true }
@@ -9,56 +9,56 @@ export function createStatusSection(ctx: ClientContext) {
   function Check({ context }: Props) {
     const { t } = context
     const [status, set] = useState<Status>()
-    useEffect(() => {
-      if (status) return
-      // Profile queries do not take an AbortSignal. Fence both results and fallback requests.
-      let current = true
+    const [checking, setChecking] = useState(true)
+    const revision = useRef(0)
+    const refresh = useCallback(async () => {
+      // Profile queries cannot be aborted. Only the latest check may publish or fall back.
+      const current = ++revision.current
       const query = (name: string) => ctx.profile.services.query(name, {})
-      async function load() {
+      setChecking(true)
+      let next: Status
+      try {
+        next = { view: decodePublicState(await query('aghdesktop.check')) }
+      } catch {
+        if (current !== revision.current) return
         try {
-          const view = decodePublicState(await query('aghdesktop.check'))
-          if (current) set({ view })
+          next = { managed: decodeManaged(await query('aghdesktop.status')) }
         } catch {
-          if (!current) return
-          try {
-            const managed = decodeManaged(await query('aghdesktop.status'))
-            if (current) set({ managed })
-          } catch {
-            if (current) set({ failed: true })
-          }
+          next = { failed: true }
         }
       }
-      void load()
-      return () => {
-        current = false
+      if (current === revision.current) {
+        set(next)
+        setChecking(false)
       }
-    }, [status])
+    }, [])
+    useEffect(() => {
+      void refresh()
+      window.addEventListener('focus', refresh)
+      return () => {
+        revision.current++
+        window.removeEventListener('focus', refresh)
+      }
+    }, [refresh])
     const view = status && 'view' in status ? status.view : undefined
+    const runtime = checking ? 'loading' : view?.runtime
     return (
       <SettingsBlock
         label={t('desktop.status')}
         bare
         actions={
-          <Button
-            size="small"
-            disabled={!status}
-            onClick={() => {
-              set(undefined)
-            }}
-          >
+          <Button size="small" disabled={checking} onClick={refresh}>
             {t('desktop.retry')}
           </Button>
         }
       >
         <div role="status">
-          {!status ? (
+          {!status || (checking && !view) ? (
             t('desktop.loading')
           ) : view ? (
             <>
-              <SettingsTag
-                tone={view.runtime === 'ready' ? 'ok' : view.runtime === 'failed' ? 'error' : 'muted'}
-              >
-                {t(`desktop.${view.runtime}`)}
+              <SettingsTag tone={runtime === 'ready' ? 'ok' : runtime === 'failed' ? 'error' : 'muted'}>
+                {t(`desktop.${runtime}`)}
               </SettingsTag>
               <p>
                 {t(view.enabled ? 'desktop.enabled' : 'desktop.disabled')} ·{' '}
@@ -68,7 +68,7 @@ export function createStatusSection(ctx: ClientContext) {
                 <ul>
                   {view.permissions.map((p) => (
                     <li key={p.kind}>
-                      {t(`desktop.${p.kind}`)} · {t(`desktop.${p.state}`)}
+                      {t(`desktop.${p.kind}`)} · {t(checking ? 'desktop.unknown' : `desktop.${p.state}`)}
                     </li>
                   ))}
                 </ul>
@@ -78,7 +78,8 @@ export function createStatusSection(ctx: ClientContext) {
             <>
               {'managed' in status && (
                 <p>
-                  {t('desktop.managed')} · {t(`desktop.${status.managed}`)}
+                  {t('desktop.managed')} ·{' '}
+                  {t(status.managed === 'ready' ? 'desktop.running' : `desktop.${status.managed}`)}
                 </p>
               )}
               {t('desktop.unavailable')}
@@ -102,6 +103,11 @@ export function createStatusSection(ctx: ClientContext) {
     const binding = useSyncExternalStore(ctx.availability.subscribe, ctx.availability.getSnapshot)
     const session = useSyncExternalStore(ctx.session.readiness.subscribe, ctx.session.readiness.getSnapshot)
     if (binding?.availability !== 'active' || binding.lifetime !== 'profile') return null
-    return <Check key={JSON.stringify([binding.owner, session.sessionId, session.epoch])} {...props} />
+    return (
+      <Check
+        key={JSON.stringify([binding.owner, binding.activationId, session.sessionId, session.epoch])}
+        {...props}
+      />
+    )
   }
 }

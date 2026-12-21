@@ -46,7 +46,7 @@
     @Published private(set) var requested = Set<PermissionKind>()
     @Published private(set) var damaged = false
     @Published var showHelp = false
-    var completed: Bool { !damaged && selected.granted(probe) }
+    var completed: Bool { active && selected.granted(probe) }
     private var active = true
     private let verify: () throws -> URL
     private let desktop: () -> Bool

@@ -26,6 +26,7 @@ export function computerAccess(home, storage, settings, ask, visible) {
   let state
   let generation = 0
   const sessions = new Set()
+  const cancelled = new Set()
   const connections = new Set()
   function read() {
     if (state) return state
@@ -53,6 +54,7 @@ export function computerAccess(home, storage, settings, ask, visible) {
   function stop() {
     generation++
     sessions.clear()
+    cancelled.clear()
     for (const client of connections) client.destroy()
   }
   async function authorize(request, signal) {
@@ -68,7 +70,16 @@ export function computerAccess(home, storage, settings, ask, visible) {
     )
     const { challenge, apps, protocol } = JSON.parse(offer)
     if (protocol !== 2) return { error: 'DESKTOP_UPDATE_REQUIRED' }
-    check(/^[a-f0-9]{64}$/.test(challenge) && Array.isArray(apps) && apps.length > 0 && apps.length <= 256)
+    check(
+      typeof challenge === 'string' &&
+        /^[a-f0-9]{64}$/.test(challenge) &&
+        Array.isArray(apps) &&
+        apps.length > 0 &&
+        apps.length <= 256,
+    )
+    signal.throwIfAborted()
+    // A cancelled helper challenge cannot reopen the card or use a later grant.
+    if (cancelled.has(challenge)) return { error: 'ACCESS_CANCELLED' }
     const revision = generation
     const { mode } = read()
     const options = apps.map(({ name, bundle, identity, strong, running, alternateName }, index) => {
@@ -134,7 +145,10 @@ export function computerAccess(home, storage, settings, ask, visible) {
         )
     signal.throwIfAborted()
     check(visible(session) && generation === revision)
-    if (!choice || choice.term === 'cancel') return { error: 'ACCESS_CANCELLED' }
+    if (!choice || choice.term === 'cancel') {
+      cancelled.add(challenge)
+      return { error: 'ACCESS_CANCELLED' }
+    }
     const selected = choices.find((item) => item.index === choice.index)
     check(selected && (choice.term === 'session' || (choice.term === 'persistent' && selected.strong)))
     const { index, id, name, bundle } = selected

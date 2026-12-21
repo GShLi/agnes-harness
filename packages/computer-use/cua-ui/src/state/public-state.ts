@@ -85,18 +85,28 @@ export function decodePublicState(raw: unknown): PublicState {
   check(Array.isArray(raw.permissions) && raw.permissions.length <= 4)
   const permissions: PublicState['permissions'] = []
   let platform: SystemPermission['platform'] | undefined
+  let processEpoch: number | undefined
   for (const p of raw.permissions) {
     check(
       permission(p) &&
         (!platform || platform === p.platform) &&
         !permissions.some((it) => it.kind === p.kind),
     )
+    if (raw.runtime === 'ready' && p.platform === 'darwin') {
+      processEpoch ??= p.processEpoch
+      check(p.helperBuild === i.installedBuild && p.processEpoch === processEpoch)
+    }
     platform = p.platform
     permissions.push({ kind: p.kind, state: p.state })
   }
   if (raw.runtime === 'ready' || raw.runtime === 'limited') check(raw.enabled && i.state === 'verified')
-  if (raw.runtime === 'ready')
-    check(permissions.every((p) => p.state === 'granted' || p.state === 'not_required'))
+  if (raw.runtime === 'ready') {
+    check(permissions.length && permissions.every((p) => p.state === 'granted' || p.state === 'not_required'))
+    if (platform === 'darwin') {
+      for (const kind of ['accessibility', 'screen_capture'])
+        check(permissions.some((p) => p.kind === kind && p.state === 'granted'))
+    }
+  }
   return {
     enabled: raw.enabled,
     runtime: raw.runtime,
