@@ -87,11 +87,17 @@ mise exec -- node tools/toolchain/run.mjs --filter @agnes/cua-macos test:actions
 | `handoff` | Host 接管并进入等待用户状态，不向 Helper 发送写指令 |
 | `launch_app`、`mouse_move`、`drag`、`paste` | 通用协议覆盖，macOS 模型接口不提供，样例拒绝执行 |
 
-Desktop 窗口验收时，先列出窗口，再执行 `focus_app`。聚焦或恢复成功后，旧窗口引用立即失效。再次调用 `list_windows`，用新 `target` 请求 `handoff(user_action)`。等接管卡出现后手动最小化窗口，点继续，再列出窗口。只对状态为 `minimized` 的目标调用一次 `show_window`，最后重新列出窗口核对。恢复成功时，应用可以留在后台。
+Desktop 窗口验收从 `list_windows` 返回的 `target` 开始。计划的 `effects` 限定获准动作，实际变化以 Helper 核验后的 `receipt.window` 为准。该字段的 `target` 只标识本次操作的原窗口。
+
+- 窗口已在当前空间显示或目标已聚焦时，对应动作重验后返回 `already_satisfied`、`not_sent` 和 `not_attempted`。原引用保留，`actualEffects` 为空。
+- `show_window` 仅在目标应用处于后台时尝试 L3 恢复。恢复后重查原 AX 窗口、前台应用和当前空间，前台应用变化时停止。不能保证后台恢复时交还用户。
+- `focus_app` 使用 L2。前台应用可提升明确选定的窗口，后台应用仅在唯一窗口与焦点证据匹配时可激活。应用激活不代表输入框已聚焦。
+- `focusChanged` 比较操作前后的前台应用，同一目标应用内提升窗口时比较 AX 焦点窗口。不会读取其他应用的 AX 内容。`onCurrentSpace` 表示已核实目标位于当前空间。证据不足时相应字段为 `unknown`。
+- 恢复或激活一经尝试，重新调用 `list_windows` 并获取新观察。未确认时只读核验，不重发。测试人工最小化时先用当前窗口请求 `handoff(user_action)`，继续后重新列窗。
 
 部分 AppKit 窗口在最小化期间会显示为 `AXDialog`。仅当同一连接已验证该标准窗口，进程、窗口对象、标题、边界均未变，且明确为非模态、无附属表单时，才允许按最小化窗口处理。首次发现即为对话框时，请手动恢复后再列出窗口。恢复动画期间仅重读状态，不重复发送恢复指令。
 
-无需模型即可单独验证原生窗口恢复。请在空闲的 macOS 图形会话运行，测试进程需要辅助功能和屏幕录制权限。测试编译并启动一个临时 AppKit 子进程，只对该进程执行窗口枚举、自动最小化、一次恢复和最终核对。窗口事件和新引用均需匹配。此项不经过 Desktop 的授权卡或签名 IPC，默认跳过。
+无需模型即可单独验证原生窗口恢复。请在空闲的 macOS 图形会话运行，测试进程需要辅助功能和屏幕录制权限。测试编译并启动一个临时 AppKit 子进程，核对已满足时零派发、自动最小化、一次恢复和旧引用失效，再验证同名双窗和附属表单的拒绝路径。此项不经过 Desktop 的授权卡或签名 IPC，默认跳过。
 
 ```sh
 AGH_CUA_WINDOW_LAB=1 mise exec -- node tools/toolchain/run.mjs exec swift test --package-path packages/computer-use/cua-macos/native --filter WindowDiscoveryTests.testAppKitWindowRestoresOnceAfterMinimization

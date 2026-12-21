@@ -162,6 +162,13 @@ export type Receipt = {
   mechanism: string
   code: Success | Failure
   evidenceRef?: string
+  // Identifies the original binding, never a replacement input capability.
+  window?: {
+    target: Ref
+    focusChanged: boolean | 'unknown'
+    onCurrentSpace: boolean | 'unknown'
+    actualEffects?: readonly ('focus_app' | 'show_window')[]
+  }
   dispatch: 'not_sent' | 'may_have_sent' | 'sent'
   effect: 'not_attempted' | 'unknown' | 'partial' | 'confirmed'
   business: 'not_applicable' | 'unverified' | 'confirmed' | 'local_echo' | 'user_handled' | 'not_applied'
@@ -470,6 +477,8 @@ export type CaptureResult = {
   integrity: 'complete' | 'partial'
 } & (({ mode: 'ax' } & Tree) | ({ mode: 'vision' } & Pixels) | ({ mode: 'som' } & Tree & Pixels))
 export type MutationData = {
+  focusChanged?: boolean
+  onCurrentSpace?: boolean
   target?: Ref
   changed: boolean
   observationInvalidated: boolean

@@ -189,7 +189,7 @@ it.each(['race', 'expire', 'pause', 'cancel'] as const)(
   },
 )
 
-it('binds window plans and masked model images to the live window and grant', async () => {
+async function windowSession() {
   const signal = new AbortController().signal
   let revision = 3
   let consent = false
@@ -198,7 +198,7 @@ it('binds window plans and masked model images to the live window and grant', as
   const binding = createDesktopBindings({
     owner: call,
     helperBuild: 'fixture',
-    allowedActions: ['list_apps', 'get_app', 'list_windows', 'show_window', 'capture'],
+    allowedActions: ['list_apps', 'get_app', 'list_windows', 'show_window', 'focus_app', 'capture'],
     current: () => true,
     revision: () => revision,
     content: () => '',
@@ -259,7 +259,7 @@ it('binds window plans and masked model images to the live window and grant', as
     'STALE_TARGET',
   )
   const show = { action: 'show_window', target: 'w' } as const
-  const { basis } = await ports.resolveTarget(ctx('restore'), show, signal)
+  const { basis, operationId } = await ports.resolveTarget(ctx('restore'), show, signal)
   if (basis?.kind !== 'window') throw Error('missing window')
   expect(basis.rev).toMatchObject({
     bindingId: 'w',
@@ -269,11 +269,136 @@ it('binds window plans and masked model images to the live window and grant', as
   })
   await expect(ports.verifySubject(ctx('restore'), basis, show, signal)).resolves.toMatchObject({
     kind: 'matched',
-    subject: { effects: ['show_window', 'focus_app'], maxWay: 'focus' },
+    subject: { effects: ['show_window'], maxWay: 'restore' },
   })
+  return {
+    binding,
+    ctx,
+    signal,
+    ports,
+    show,
+    handoff,
+    basis,
+    operationId,
+    revision,
+    received,
+    consent: (value: boolean) => {
+      consent = value
+    },
+    revoke: () => {
+      revoke = true
+    },
+  }
+}
+
+it('rejects contradictory window evidence and keeps references only for a no-op', async () => {
+  const { binding, ports, ctx, signal, show, handoff, operationId } = await windowSession()
+  const restore = {
+    actionId: 'action',
+    effectId: 'effect',
+    operationId,
+    way: 'restore',
+    mechanism: 'AXMinimized',
+    code: 'OK',
+    dispatch: 'sent',
+    effect: 'confirmed',
+    business: 'not_applicable',
+    cleanup: 'clear',
+    next: 'continue',
+    window: { target: 'w', focusChanged: false, onCurrentSpace: true, actualEffects: ['show_window'] },
+  } as const
+  for (const window of [
+    { ...restore.window, target: 'sibling' },
+    { ...restore.window, actualEffects: ['focus_app'] as const },
+    { ...restore.window, focusChanged: true },
+    { ...restore.window, onCurrentSpace: 'unknown' as const },
+  ]) {
+    await expect(ports.readback(ctx('restore'), show, { ...restore, window }, signal)).rejects.toThrow(
+      'STALE_REVIEW',
+    )
+  }
+  await expect(
+    ports.readback(
+      ctx('restore'),
+      show,
+      {
+        ...restore,
+        window: { ...restore.window, actualEffects: [] },
+        code: 'ALREADY_APPLIED',
+        evidenceRef: 'w',
+        way: 'background',
+        mechanism: 'already_satisfied',
+        dispatch: 'not_sent',
+        effect: 'not_attempted',
+      },
+      signal,
+    ),
+  ).resolves.toMatchObject({
+    target: 'w',
+    verification: 'already_satisfied',
+    actualEffects: [],
+    changed: false,
+    observationInvalidated: false,
+    focusChanged: false,
+  })
+  await expect(ports.readback(ctx('restore'), show, restore, signal)).resolves.toMatchObject({
+    changed: true,
+    actualEffects: ['show_window'],
+    observationInvalidated: true,
+    verification: 'confirmed',
+    focusChanged: false,
+    onCurrentSpace: true,
+  })
+  await expect(ports.resolveTarget(ctx('stale'), show, signal)).rejects.toThrow('STALE_TARGET')
+  await expect(ports.resolveTarget(ctx('expired'), handoff, signal)).rejects.toThrow('STALE_TARGET')
+  binding.close()
+})
+
+it('accepts exact L2 activation only with a measured focus change', async () => {
+  const { binding, ports, ctx, signal, show } = await windowSession()
+  const focus = { action: 'focus_app', target: 'w' } as const
+  const { operationId, maxWay } = await ports.resolveTarget(ctx('focus'), focus, signal)
+  expect(maxWay).toBe('focus')
+  const receipt = {
+    actionId: 'focus',
+    effectId: 'effect',
+    operationId,
+    way: 'focus',
+    mechanism: 'AXRaise',
+    code: 'OK',
+    dispatch: 'sent',
+    effect: 'confirmed',
+    business: 'not_applicable',
+    cleanup: 'clear',
+    next: 'continue',
+    window: { target: 'w', focusChanged: true, onCurrentSpace: true, actualEffects: ['focus_app'] },
+  } as const
+  await expect(
+    ports.readback(
+      ctx('focus'),
+      focus,
+      {
+        ...receipt,
+        window: { ...receipt.window, focusChanged: false },
+      },
+      signal,
+    ),
+  ).rejects.toThrow('STALE_REVIEW')
+  await expect(ports.readback(ctx('focus'), focus, receipt, signal)).resolves.toMatchObject({
+    actualEffects: ['focus_app'],
+    focusChanged: true,
+    observationInvalidated: true,
+  })
+  await expect(ports.resolveTarget(ctx('stale'), show, signal)).rejects.toThrow('STALE_TARGET')
+  binding.close()
+})
+
+it('binds masked model images to the live window and grant', async () => {
+  const { binding, ports, ctx, signal, show, handoff, basis, revision, received, consent, revoke } =
+    await windowSession()
   const capture = { action: 'capture', mode: 'vision', target: 'w' } as const
   await expect(ports.resolveTarget(ctx('frame'), capture, signal)).rejects.toThrow('STALE_REVIEW')
-  consent = true
+  consent(true)
   const frame = await ports.resolveTarget(ctx('frame'), capture, signal)
   expect(frame.readModes).toEqual(['vision', 'readPixels', 'publishModel'])
   const data = {
@@ -291,14 +416,14 @@ it('binds window plans and masked model images to the live window and grant', as
     redacted: true,
   } as const
   const raw = { data, rev: { ...basis.rev, observationSeq: 1 }, privateImage: Uint8Array.of(42) }
-  consent = false
+  consent(false)
   await expect(ports.publish(ctx('frame'), raw, revision, signal)).rejects.toThrow('STALE_REVIEW')
   expect(received).toEqual([])
-  consent = true
+  consent(true)
   await expect(ports.publish(ctx('frame'), raw, revision, signal)).resolves.toEqual(data)
   expect(received).toEqual([42])
   await ports.resolveTarget(ctx('next'), capture, signal)
-  revoke = true
+  revoke()
   await expect(ports.publish(ctx('next'), raw, revision, signal)).rejects.toThrow('STALE_REVIEW')
   binding.invalidateWindows()
   await expect(ports.resolveTarget(ctx('stale'), show, signal)).rejects.toThrow('STALE_TARGET')

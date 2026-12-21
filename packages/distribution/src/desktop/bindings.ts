@@ -71,7 +71,9 @@ export function createDesktopBindings(options: Authority) {
     let basis: Basis | undefined =
       'observation' in r && r.observation ? observations.get(r.observation) : undefined
     if (focus) {
-      check('target' in r && identity && windows.has(r.target))
+      check('target' in r && identity)
+      const geometryRevision = windows.get(r.target)
+      check(geometryRevision !== undefined)
       basis = {
         kind: 'window',
         rev: {
@@ -80,7 +82,7 @@ export function createDesktopBindings(options: Authority) {
           controlEpoch: call.cancelEpoch,
           grantRevision: options.revision(identity),
           targetRevision: 1,
-          geometryRevision: windows.get(r.target)!,
+          geometryRevision,
           fenceEpoch: call.cancelEpoch,
           observationSeq: 0,
           routeRevision: 1,
@@ -108,7 +110,7 @@ export function createDesktopBindings(options: Authority) {
       base: 'default_ask',
       enabled: true,
       locked: false,
-      maxWay: focus ? 'focus' : 'background',
+      maxWay: r.action === 'show_window' ? 'restore' : focus ? 'focus' : 'background',
       allowClipboard: false,
       allowSystemInput: false,
       helperBuild: options.helperBuild,
@@ -171,7 +173,7 @@ export function createDesktopBindings(options: Authority) {
           targetDigest: f.targetDigest,
           argumentDigest: f.argumentDigest,
           grantRevision: revision,
-          effects: r.action === 'show_window' ? [r.action, 'focus_app'] : [r.action],
+          effects: [r.action],
         },
       }
     },
@@ -254,24 +256,67 @@ export function createDesktopBindings(options: Authority) {
     },
     async readback(call, r, receipt, signal) {
       signal.throwIfAborted()
-      const { facts: f } = lookup(call)
+      const { facts: f, request } = lookup(call)
       check(
         receipt.operationId === f.operationId &&
-          receipt.effect === 'confirmed' &&
-          receipt.dispatch === 'sent' &&
           (f.basis?.kind === 'observation' || f.basis?.kind === 'window') &&
           'target' in r &&
           r.target,
       )
       if (f.basis.kind === 'window') {
+        const w = receipt.window
+        const focus = r.action === 'focus_app'
+        check(
+          request.action === r.action &&
+            (focus || r.action === 'show_window') &&
+            f.basis.rev.bindingId === r.target &&
+            w?.target === r.target &&
+            w.actualEffects &&
+            w.onCurrentSpace === true &&
+            receipt.cleanup === 'clear' &&
+            receipt.next === 'continue',
+        )
+        if (receipt.mechanism === 'already_satisfied') {
+          check(
+            receipt.way === 'background' &&
+              w.actualEffects.length === 0 &&
+              receipt.evidenceRef === r.target &&
+              receipt.code === (focus ? 'ALREADY_ACTIVE' : 'ALREADY_APPLIED') &&
+              receipt.dispatch === 'not_sent' &&
+              receipt.effect === 'not_attempted' &&
+              w.focusChanged === false,
+          )
+          return {
+            target: r.target,
+            changed: false,
+            observationInvalidated: false,
+            actualEffects: w.actualEffects,
+            verification: 'already_satisfied',
+            focusChanged: w.focusChanged,
+            onCurrentSpace: w.onCurrentSpace,
+          }
+        }
+        check(
+          receipt.code === 'OK' &&
+            receipt.dispatch === 'sent' &&
+            receipt.effect === 'confirmed' &&
+            w.focusChanged === focus &&
+            equal(w.actualEffects, [r.action]) &&
+            (focus
+              ? receipt.way === 'focus' && ['AXRaise', 'NSRunningApplication'].includes(receipt.mechanism)
+              : receipt.way === 'restore' && receipt.mechanism === 'AXMinimized'),
+        )
         invalidateWindows()
         return {
           changed: true,
           observationInvalidated: true,
-          actualEffects: [r.action],
+          actualEffects: w.actualEffects,
           verification: 'confirmed',
+          focusChanged: w.focusChanged,
+          onCurrentSpace: w.onCurrentSpace,
         }
       }
+      check(receipt.effect === 'confirmed' && receipt.dispatch === 'sent')
       observations.delete(f.basis.observation)
       return {
         target: r.target,

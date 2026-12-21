@@ -19,13 +19,149 @@ final class WindowDiscoveryTests: XCTestCase {
     XCTAssertFalse(allowed(kAXSystemDialogSubrole))
   }
 
+  func testOnlyExactNonModalSelectionAllowsRaisingAndActivationNeedsSingleWindow() throws {
+    func check(_ peers: [String], activating: Bool = false) throws {
+      try WindowDiscovery.checkSelection("second", in: peers, activating: activating) {
+        ["first", "second"].contains($0)
+      }
+    }
+    try check(["first", "second"])
+    try check(["second"], activating: true)
+    XCTAssertThrowsError(try check(["first", "second"], activating: true))
+    XCTAssertThrowsError(try check(["first"]))
+    XCTAssertThrowsError(try check(["second", "second"]))
+    XCTAssertThrowsError(try check(["second", "dialog"]))
+    XCTAssertThrowsError(
+      try WindowOperation.resolve(
+        "show_window", minimized: true, active: true, focused: false, onCurrentSpace: false))
+  }
+
+  private func windowRequest(_ action: String, _ target: String) -> Object {
+    let basis: Object = [
+      "kind": "window",
+      "rev": [
+        "bindingId": target, "desktopEpoch": 1, "controlEpoch": 1, "grantRevision": 1,
+        "targetRevision": 1, "geometryRevision": 1, "fenceEpoch": 1, "observationSeq": 0,
+        "routeRevision": 1,
+      ] as Object,
+    ]
+    return [
+      "basis": basis, "request": ["action": action, "target": target],
+      "operationId": "op", "targetDigest": "target", "argumentDigest": "args",
+    ]
+  }
+
+  func testWindowPlansDistinguishNoInputFromLostReplyAndFailedReadback() throws {
+    let fence = SessionFence(activity: { 0 })
+    try fence.open("lab", 1)
+    func plan(_ action: String, _ mechanism: WindowOperation) -> WindowPlan {
+      WindowPlan(
+        lease: "lab", version: "v", operation: "op", action: action, target: "selected",
+        epoch: 1, mechanism: mechanism, basis: [:], deadline: .now + .seconds(5))
+    }
+    for action in ["show_window", "focus_app"] {
+      let request = windowRequest(action, "selected")
+      let result = try XCTUnwrap(
+        WindowPlan.prepare(request, "lab", 1, 1, build: "test") {
+          try WindowOperation.resolve(
+            $0, minimized: false, active: true, focused: $1 == "selected", onCurrentSpace: true)
+        })
+      XCTAssertEqual(try result.reply.string("way"), "background")
+      XCTAssertEqual(try result.reply.string("mechanism"), "already_satisfied")
+      var wrong = request
+      wrong["request"] = ["action": action, "target": "sibling"]
+      XCTAssertThrowsError(
+        try WindowPlan.prepare(wrong, "lab", 1, 1, build: "test") { _, _ in
+          XCTFail("Wrong basis")
+          return .satisfied
+        })
+      let satisfied = result.plan
+      let receipt = satisfied.run(actionID: ref(), effect: "e", access: fence) {
+        .satisfied
+      } send: { _, _ in
+        XCTFail("No native dispatch")
+      }
+      XCTAssertEqual(try receipt.string("way"), "background")
+      XCTAssertEqual(try receipt.string("dispatch"), "not_sent")
+      XCTAssertEqual(try receipt.string("effect"), "not_attempted")
+      XCTAssertEqual(
+        try receipt.string("code"), action == "focus_app" ? "ALREADY_ACTIVE" : "ALREADY_APPLIED")
+      XCTAssertEqual(try receipt.string("evidenceRef"), "selected")
+      XCTAssertEqual(try receipt.object("window")["focusChanged"] as? Bool, false)
+      XCTAssertEqual(try receipt.object("window")["actualEffects"] as? [String], [])
+      XCTAssertTrue(JSONSerialization.isValidJSONObject(receipt))
+      let stale = satisfied.run(actionID: ref(), effect: "e", access: fence) {
+        action == "focus_app" ? .raise : .restore
+      } send: { _, _ in
+        XCTFail("Never upgrade a no-op")
+      }
+      XCTAssertEqual(try stale.string("code"), "STALE_TARGET")
+      XCTAssertEqual(try stale.string("dispatch"), "not_sent")
+    }
+
+    let restore = plan("show_window", .restore)
+    var sends = 0
+    for acknowledged in [false, true] {
+      let receipt = restore.run(actionID: ref(), effect: "e", access: fence) {
+        .restore
+      } send: { _, attempt in
+        sends += 1
+        attempt.dispatch = acknowledged ? .sent : .pending
+        throw Refusal.unavailable
+      }
+      XCTAssertEqual(try receipt.string("way"), "restore")
+      XCTAssertEqual(try receipt.string("dispatch"), acknowledged ? "sent" : "may_have_sent")
+      XCTAssertEqual(
+        try receipt.string("code"), acknowledged ? "READBACK_FAILED" : "UNKNOWN_OUTCOME")
+      XCTAssertEqual(try receipt.string("effect"), "unknown")
+      XCTAssertEqual(try receipt.string("next"), "verify")
+      XCTAssertEqual(try receipt.object("window").string("focusChanged"), "unknown")
+    }
+    XCTAssertEqual(sends, 2)
+    let stolen = restore.run(actionID: ref(), effect: "e", access: fence) {
+      .restore
+    } send: { _, attempt in
+      attempt.dispatch = .sent
+      attempt.focusChanged = true
+      attempt.onCurrentSpace = true
+    }
+    XCTAssertEqual(try stolen.string("code"), "READBACK_FAILED")
+    XCTAssertEqual(try stolen.object("window")["focusChanged"] as? Bool, true)
+    for mechanism in [WindowOperation.raise, .activate] {
+      let confirmed = plan("focus_app", mechanism).run(actionID: ref(), effect: "e", access: fence)
+      {
+        mechanism
+      } send: { _, attempt in
+        attempt.dispatch = .sent
+        attempt.focusChanged = true
+        attempt.onCurrentSpace = true
+      }
+      XCTAssertEqual(try confirmed.string("way"), "focus")
+      XCTAssertEqual(try confirmed.string("code"), "OK")
+      XCTAssertEqual(try confirmed.object("window")["focusChanged"] as? Bool, true)
+    }
+    _ = try fence.stop("lab", epoch: 2)
+    for mechanism in [WindowOperation.satisfied, .raise, .activate] {
+      let cancelled = plan("focus_app", mechanism).run(actionID: ref(), effect: "e", access: fence)
+      {
+        XCTFail()
+        return mechanism
+      } send: { _, _ in
+        XCTFail("Cancelled")
+      }
+      XCTAssertEqual(try cancelled.string("code"), "CANCELLED")
+      XCTAssertEqual(try cancelled.string("dispatch"), "not_sent")
+    }
+  }
+
   func testLateWindowsReplaceOldTargetsWithoutSelectingOne() throws {
     var now = ContinuousClock.now
     let ready = now + .milliseconds(150)
     var previous = ["old-target": "old-observation"]
     let found: [String] = try WindowDiscovery.read(
       instance: "current", requested: "current", deadline: now + .seconds(1),
-      check: {}, invalidate: { previous.removeAll() }, now: { now }, pause: { now += .milliseconds($0) }
+      check: {}, invalidate: { previous.removeAll() }, now: { now },
+      pause: { now += .milliseconds($0) }
     ) {
       now < ready ? [] : ["first", "second"]
     }
@@ -99,6 +235,8 @@ final class WindowDiscoveryTests: XCTestCase {
     // Opt in only on an attended, idle Mac. Never select a running app by name.
     func testAppKitWindowRestoresOnceAfterMinimization() throws {
       try XCTSkipUnless(ProcessInfo.processInfo.environment["AGH_CUA_WINDOW_LAB"] == "1")
+      try XCTSkipUnless(
+        Permissions.probe().ready, "WindowLab needs Accessibility and Screen Recording")
       let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
       let bundle = dir.appendingPathComponent("AGHWindowLab.app")
       let contents = bundle.appendingPathComponent("Contents")
@@ -111,7 +249,8 @@ final class WindowDiscoveryTests: XCTestCase {
         "CFBundleIdentifier": id, "CFBundleExecutable": "AGHWindowLab",
         "CFBundlePackageType": "APPL", "CFBundleVersion": "1",
       ]
-      try PropertyListEncoder().encode(info).write(to: contents.appendingPathComponent("Info.plist"))
+      try PropertyListEncoder().encode(info).write(
+        to: contents.appendingPathComponent("Info.plist"))
       let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         .deletingLastPathComponent().appendingPathComponent("Fixtures/WindowLab.swift")
       let compiler = Process()
@@ -122,7 +261,8 @@ final class WindowDiscoveryTests: XCTestCase {
       try demand(compiler.terminationStatus == 0)
 
       let child = Process()
-      let commands = Pipe(), events = Pipe()
+      let commands = Pipe()
+      let events = Pipe()
       child.executableURL = executable
       child.standardInput = commands
       child.standardOutput = events
@@ -137,7 +277,8 @@ final class WindowDiscoveryTests: XCTestCase {
       try expectEvent(1)
       let app = try XCTUnwrap(NSRunningApplication(processIdentifier: child.processIdentifier))
       let process = try XCTUnwrap(ProcessRef(app))
-      try demand(process.bundle == id && process.location.path == bundle.resolvingSymlinksInPath().path)
+      try demand(
+        process.bundle == id && process.location.path == bundle.resolvingSymlinksInPath().path)
       let access = SessionFence()
       try access.open("lab", 1)
       let desktop = try Desktop(
@@ -149,7 +290,32 @@ final class WindowDiscoveryTests: XCTestCase {
         XCTAssertEqual(rows.count, 1)
         return try XCTUnwrap(rows.first)
       }
+      func execute(_ action: String, _ target: String) throws -> Object {
+        let request = windowRequest(action, target)
+        let basis = try request.object("basis")
+        let plan = try desktop.prepare(request, "lab", 1, 1)
+        let id = try plan.string("planId")
+        let revision = try plan.string("planRevision")
+        let actionID = ref()
+        let binding = [
+          "agh-execute-v1", "conn", "lab", id, revision, "op", "effect", actionID,
+          "subject", "1", sha(Data()),
+        ]
+        let token = HMAC<SHA256>.authenticationCode(
+          for: Data(binding.joined(separator: "\u{0}").utf8), using: desktop.key)
+        let payload: Object = [
+          "actionId": actionID, "effectId": "effect", "operationId": "op",
+          "subjectRevision": "subject",
+          "cancelEpoch": 1, "planId": id, "basis": basis, "planRevision": revision,
+          "token": Data(token).base64EncodedString(),
+        ]
+        let reply = try desktop.execute(payload, "lab", "conn", actionID)
+        XCTAssertThrowsError(try desktop.execute(payload, "lab", "conn", actionID))
+        return reply
+      }
       let original = try list().string("target")
+      XCTAssertEqual(try execute("show_window", original).string("code"), "ALREADY_APPLIED")
+      XCTAssertEqual(try list().string("target"), original)
       try commands.fileHandleForWriting.write(contentsOf: Data([1]))
       try expectEvent(2)
       let minimized = try list()
@@ -165,15 +331,30 @@ final class WindowDiscoveryTests: XCTestCase {
           XCTFail("Input activity changed during verification. Run on an idle desktop.")
         }
       }
-      let result = try access.dispatch("lab", epoch: 1, action: "restore", activity: activity) {
-        try desktop.performWindowAction(
-          "show_window", target: target, operation: operation, lease: "lab",
-          epoch: 1, actionID: "restore", activity: activity, beforeSend: {})
-      }
-      XCTAssertEqual(try result.string("verification"), "confirmed")
+      let result = try execute("show_window", target)
+      XCTAssertEqual(try result.string("way"), "restore")
+      XCTAssertEqual(try result.string("effect"), "confirmed")
+      XCTAssertEqual(try result.object("window")["focusChanged"] as? Bool, false)
       try expectEvent(3)
       XCTAssertThrowsError(try desktop.windowOperation("show_window", target: target))
-      XCTAssertTrue(try ["visible", "occluded"].contains(list().string("visibility")))
+      let restored = try list()
+      XCTAssertTrue(try ["visible", "occluded"].contains(restored.string("visibility")))
+      let fresh = try restored.string("target")
+      XCTAssertNotEqual(fresh, target)
+      XCTAssertNotEqual(fresh, original)
+      try commands.fileHandleForWriting.write(contentsOf: Data([2]))
+      try expectEvent(4)
+      let pair = try desktop.discover(["action": "list_windows", "instance": desktop.instance])
+      let rows = try XCTUnwrap(pair["windows"] as? [Object])
+      XCTAssertEqual(rows.count, 2)
+      for row in rows {
+        let item = try row.string("target")
+        XCTAssertThrowsError(try desktop.windowOperation("focus_app", target: item))
+      }
+      XCTAssertEqual(try execute("show_window", fresh).string("dispatch"), "not_sent")
+      try commands.fileHandleForWriting.write(contentsOf: Data([3]))
+      try expectEvent(5)
+      XCTAssertThrowsError(try desktop.windowOperation("show_window", target: fresh))
     }
   }
 #endif
