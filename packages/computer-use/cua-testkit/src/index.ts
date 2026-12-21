@@ -173,6 +173,8 @@ export function syntheticDesktop(call = syntheticCall) {
           validForMs: 10000,
           integrity: 'complete',
           truncated: false,
+          hasUnreadableElements: false,
+          limits: [],
           mode: 'ax',
           elements: [{ element: 'submit', label: 'Submit', role: 'button', enabled: true, actions: [] }],
         },

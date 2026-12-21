@@ -478,6 +478,20 @@ const schema = either(
   ),
 )
 
+function validTreeCoverage(x: Obj): boolean {
+  // Legacy v1 may report partial coverage without explaining why. Preserve that uncertainty.
+  const hasLimits = Object.hasOwn(x, 'limits')
+  if (hasLimits !== Object.hasOwn(x, 'hasUnreadableElements')) return false
+  if (!hasLimits) return !x.truncated || x.integrity === 'partial'
+  if (!Array.isArray(x.limits)) return false
+  const truncated = x.limits.length > 0
+  return (
+    new Set(x.limits).size === x.limits.length &&
+    x.truncated === truncated &&
+    x.integrity === (truncated || x.hasUnreadableElements ? 'partial' : 'complete')
+  )
+}
+
 function readRule(r: ReadOp): Rule {
   switch (r.action) {
     case 'capabilities':
@@ -509,7 +523,7 @@ function readRule(r: ReadOp): Rule {
         (!x.timedOut || !x.changed)
     case 'capture': {
       const edge = int(1, r.mode === 'ax' ? 1456 : (r.maxEdge ?? 1456))
-      return shape(
+      const capture = shape(
         {
           mode: one(r.mode),
           target: one(r.target),
@@ -529,8 +543,14 @@ function readRule(r: ReadOp): Rule {
                 redacted: one(true),
               }),
         },
-        r.mode === 'ax' ? {} : { focusRef: ref },
+        {
+          ...(r.mode === 'ax' ? {} : { focusRef: ref }),
+          ...(r.mode === 'vision'
+            ? {}
+            : { hasUnreadableElements: bool, limits: array(one('depth', 'elements'), 2) }),
+        },
       )
+      return r.mode === 'vision' ? capture : (x) => object(x) && capture(x) && validTreeCoverage(x)
     }
     default:
       return () => false

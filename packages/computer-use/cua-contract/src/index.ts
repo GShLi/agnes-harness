@@ -432,7 +432,12 @@ export type WindowRow = {
   geometryRevision: number
 }
 export type ActionRow = { actionRef: Ref; name: string; schemaRevision: Ref; risk: Risk }
-export type Tree = {
+// Only the provider can report omissions (including privacy exclusions) and traversal limits.
+// Older v1 trees omit both fields. Absence supplies no evidence for relaxing completeness checks.
+type TreeCoverage =
+  | { hasUnreadableElements: boolean; limits: readonly ('depth' | 'elements')[] }
+  | { hasUnreadableElements?: never; limits?: never }
+export type Tree = TreeCoverage & {
   elements: readonly {
     element: Ref
     role: string

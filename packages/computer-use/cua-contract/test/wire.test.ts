@@ -94,7 +94,11 @@ describe('native IPC v1', () => {
       elements: [],
     }
     assertReadPayload(r, data)
+    assertReadPayload(r, { ...data, integrity: 'partial', truncated: true })
     for (const patch of [
+      { truncated: true },
+      { limits: [] },
+      { hasUnreadableElements: false },
       { target: 'other' },
       { mode: 'vision' },
       { privateImage: 'secret' },
@@ -110,5 +114,46 @@ describe('native IPC v1', () => {
         { instance: 'i', started: true, needsWindow: false },
       ),
     ).toThrow()
+  })
+  it('separates tree limits from unreadable elements and keeps vision free of tree evidence', () => {
+    const capture = { action: 'capture', target: 'window' } as const
+    const base = { target: capture.target, observation: 'o', validForMs: 20 }
+    const pixels = { frame: 'f', width: 8, height: 8, imageRef: 'i', mime: 'image/png', redacted: true }
+    const complete = { integrity: 'complete', truncated: false }
+    const limited = { integrity: 'partial', truncated: true }
+    const vision = { ...capture, mode: 'vision' } as const
+    const image = { ...base, ...pixels, ...complete, mode: 'vision' }
+    assertReadPayload(vision, image)
+    for (const field of [{ elements: [] }, { limits: [] }, { hasUnreadableElements: false }]) {
+      expect(() => assertReadPayload(vision, { ...image, ...field })).toThrow('INVALID_REQUEST')
+    }
+    for (const mode of ['ax', 'som'] as const) {
+      const request = { ...capture, mode }
+      const tree = { ...base, mode, elements: [], ...(mode === 'som' ? pixels : {}) }
+      for (const evidence of [
+        { ...complete, hasUnreadableElements: false, limits: [] },
+        { ...limited, hasUnreadableElements: false, limits: ['depth'] },
+        { integrity: 'partial', truncated: false, hasUnreadableElements: true, limits: [] },
+        { ...limited, hasUnreadableElements: true, limits: ['elements'] },
+        { ...limited, hasUnreadableElements: true, limits: ['depth', 'elements'] },
+      ]) {
+        assertReadResult(request, { data: { ...tree, ...evidence } })
+      }
+      const full = { ...tree, ...complete, hasUnreadableElements: false, limits: [] }
+      for (const patch of [
+        { hasUnreadableElements: true },
+        { hasUnreadableElements: 'false' },
+        { integrity: 'partial' },
+        { ...limited },
+        { truncated: true, limits: ['depth'] },
+        { integrity: 'partial', limits: ['depth'] },
+        { ...limited, limits: ['elements', 'elements'] },
+        { ...limited, limits: ['time'] },
+        { ...limited, limits: 'depth' },
+        { excludedRoles: ['private'] },
+      ]) {
+        expect(() => assertReadPayload(request, { ...full, ...patch })).toThrow('INVALID_REQUEST')
+      }
+    }
   })
 })
