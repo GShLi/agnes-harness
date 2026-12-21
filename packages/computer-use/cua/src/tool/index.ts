@@ -85,8 +85,8 @@ function macBody(raw: unknown): unknown {
   return field.value
 }
 
-export function parseMacRequest(raw: unknown): Request {
-  const request = parseRequest(macBody(raw), 'vision')
+export function parseMacRequest(raw: unknown, view: View = 'vision'): Request {
+  const request = parseRequest(macBody(raw), view)
   if (!Check(mac, request)) invalid()
   return request
 }

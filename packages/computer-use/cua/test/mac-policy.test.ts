@@ -1,9 +1,10 @@
 import { ok } from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import type { Action, Request } from '@agnes/cua-contract'
 import { proof } from '@agnes/cua-testkit'
 import { Check } from '@sinclair/typebox/value'
 import { describe, expect, it } from 'vitest'
-import { macModelSchema, parseMacRequest, parseRequest } from '../src/tool/index.js'
+import { macModelSchema, macToolSchema, parseMacRequest, parseRequest } from '../src/tool/index.js'
 import { scenario, signal, workspace } from './action-fixture.js'
 
 type Fields<R> = R extends Request ? Omit<R, 'action'> : never
@@ -157,4 +158,98 @@ it.each([
   { action: 'sendKeyEvent', ...inputs.key },
 ])('rejects $action combinations in both Mac argument formats', (request) => {
   for (const raw of [request, { request }]) expect(() => parseMacRequest(raw)).toThrow('INVALID_REQUEST')
+})
+
+it('keeps blocked variants visible but denies wrong controls and replaced capabilities', async () => {
+  const request = { action: 'invoke', ...inputs.invoke } as const
+  const row = await scenario(world, 'text', request)
+  const { runtime, call, options, cap, frames } = row
+  try {
+    const observed = { ...cap, observation: request.observation, elements: [request.element], revision: 1 }
+    options.caps = [{ ...observed, elements: ['different'] }]
+    expect(await runtime.prepare(call, request, signal)).toEqual({ kind: 'deny', code: 'UNSUPPORTED' })
+    options.caps = [observed]
+    const ready = await runtime.prepare(call, request, signal)
+    ok(ready.kind === 'write')
+    options.caps = [{ ...observed, revision: 2 }]
+    const permit = proof(ready, call)
+    expect(await runtime.invokeOnce(call, permit, signal)).toMatchObject({ ok: false, phase: 'preflight' })
+    options.caps = [observed]
+    await expect(runtime.invokeOnce(call, permit, signal)).rejects.toThrow('STALE_REVIEW')
+    expect(frames.some((f) => f.header.method === 'execute')).toBe(false)
+  } finally {
+    await runtime.close()
+  }
+})
+
+it('returns reasons and limits without promoting blocked or pixel-only capabilities', async () => {
+  const request = { action: 'capabilities', target: world.target } as const
+  const { runtime, call, options, cap } = await scenario(world, 'text', request)
+  try {
+    options.caps = [
+      {
+        ...cap,
+        action: 'click',
+        limits: { count: 1 },
+        canExecute: false,
+        status: 'unavailable',
+        reason: 'NO_MATCHING_CONTROL',
+      },
+      { ...cap, action: 'capture', variant: 'vision' },
+    ]
+    const ready = await runtime.prepare(call, request, signal)
+    ok(ready.kind === 'read')
+    expect(await runtime.invokeOnce(call, proof(ready, call), signal)).toMatchObject({
+      ok: true,
+      data: {
+        items: [
+          {
+            action: 'click',
+            canRequest: true,
+            canExecute: false,
+            reason: 'NO_MATCHING_CONTROL',
+            limits: { count: 1 },
+          },
+          { action: 'capture', canRequest: false, canExecute: false, reason: 'BLOCKED' },
+        ],
+      },
+    })
+  } finally {
+    await runtime.close()
+  }
+})
+
+it('shares native request vectors with the Mac model and both direct envelopes', () => {
+  const data = JSON.parse(
+    readFileSync(new URL('../../cua-macos/test/mac-contract.json', import.meta.url), 'utf8'),
+  ) as [string, { action: Action; mode?: string }][]
+  for (const [route, request] of data) {
+    for (const view of ['text', 'vision'] as const) {
+      const visible = route !== 'deny' && (view === 'vision' || !request.mode || request.mode === 'ax')
+      expect(Check(macModelSchema(view), { request })).toBe(visible)
+      for (const raw of [request, { request }]) {
+        expect(Check(macToolSchema(view), raw)).toBe(visible)
+        if (visible) expect(parseMacRequest(raw, view)).toEqual(request)
+        else expect(() => parseMacRequest(raw, view)).toThrow('INVALID_REQUEST')
+      }
+    }
+  }
+})
+
+it('invalidates a read permit when the device changes limits without changing the mechanism', async () => {
+  const request = { action: 'capture', target: world.target, mode: 'ax' } as const
+  const { runtime, call, options, cap, frames } = await scenario(world, 'text', request, 'ax')
+  try {
+    options.caps = [{ ...cap, limits: { limit: 200 } }]
+    const ready = await runtime.prepare(call, request, signal)
+    ok(ready.kind === 'read')
+    options.caps = [{ ...cap, limits: { limit: 1 } }]
+    expect(await runtime.invokeOnce(call, proof(ready, call), signal)).toMatchObject({
+      ok: false,
+      code: 'STALE_REVIEW',
+    })
+    expect(frames.some((f) => f.header.method === 'observe')).toBe(false)
+  } finally {
+    await runtime.close()
+  }
 })

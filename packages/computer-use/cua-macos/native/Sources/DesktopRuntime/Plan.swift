@@ -97,7 +97,7 @@ extension Desktop {
       try demand(el.insertionPoint != nil && el.control.insertionPoint == el.insertionPoint)
     case "select_text":
       try r.fields(common.union(["textRef", "selection"]))
-      try demand(!obs.restrictedWrite && r["textRef"] as? String == el.location)
+      try demand(!obs.restrictedWrite && el.selectable && r["textRef"] as? String == el.location)
       try demand(["text", "cursor_before", "cursor_after"].contains(try r.string("selection")))
     default: throw Refusal.forbidden
     }
@@ -122,13 +122,17 @@ extension Desktop {
     let id = ref()
     let version = ref()
     let duration = model ? 15000 : 10000
-    plans[id] = DevicePlan(
+    let prepared = DevicePlan(
       lease: lease, epoch: epoch, operation: try p.string("operationId"), version: version,
       mechanism: mechanism, action: action, observation: obs, request: r, basis: basis,
       deadline: min(.now + .milliseconds(duration), obs.expires), activity: activity,
       fence: access, creation: creation, scroll: scroll)
+    if obs.restrictedWrite && (action == "set_value" || action == "type") {
+      _ = try prepared.validateTarget()
+    }
+    plans[id] = prepared
     return [
-      "planId": id, "planRevision": version, "capabilityRevision": 1, "basis": basis,
+      "planId": id, "planRevision": version, "capabilityRevision": capabilityEpoch.revision, "basis": basis,
       "helperBuild": build,
       "way": "background", "mechanism": mechanism, "effects": [action],
       "targetDigest": try p.string("targetDigest"),

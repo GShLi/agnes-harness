@@ -100,9 +100,9 @@ it
       app = randomUUID()
       const approval = running ? undefined : once(peer, 'data')
       const { helper } = syntheticDesktop()
-      helper.probe = async () =>
-        (['get_app', 'find_apps'] as const).map((action) => ({
-          action,
+      let signedPlan = false
+      helper.probe = async () => {
+        const common = {
           way: 'background',
           mechanism: 'NSWorkspace',
           backend: 'macos',
@@ -110,7 +110,20 @@ it
           canRequest: true,
           canExecute: true,
           limits: {},
-        }))
+        } as const
+        return [
+          { ...common, action: 'find_apps' },
+          { ...common, action: 'get_app', ensureRunning: false },
+          {
+            ...common,
+            action: 'get_app',
+            ensureRunning: true,
+            ...(signedPlan
+              ? {}
+              : { canExecute: false, status: 'requires_user' as const, reason: 'LAUNCH_APPROVAL_REQUIRED' }),
+          },
+        ]
+      }
       helper.read = async ({ request }) => {
         if (request.action === 'find_apps')
           return { data: { apps: [{ app, label: 'Editor', running, identityStrength: 'strong' }] } }
@@ -125,6 +138,7 @@ it
         const signed = JSON.parse(String((await approval)[0]))
         expect(signed).toMatchObject({ launch: true, operation: op.operationId })
         await redeem('agh-desktop-launch-v3|' + selection.signature + '|' + op.operationId, signed.signature)
+        signedPlan = true
         return {
           planId: randomUUID(),
           planRevision: randomUUID(),

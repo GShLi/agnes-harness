@@ -61,7 +61,27 @@ export function macInput() {
   }
   return {
     clear,
+    available(target: string, observation: string | undefined, action: string, elements: readonly string[]) {
+      if (
+        !draft ||
+        draft.target !== target ||
+        draft.observation !== observation ||
+        performance.now() >= draft.expires
+      )
+        return []
+      return draft.offers
+        .filter((o) => o.purpose === action && elements.includes(o.element))
+        .map((o) => o.element)
+    },
     prepare(id: string, r: Request, input: Input) {
+      if (
+        r.action === 'capabilities' &&
+        draft &&
+        draft.seq === input?.seq &&
+        draft.instruction === input.text &&
+        (!input.draft || (input.draft.seq === draft.sourceSeq && input.draft.text === draft.value))
+      )
+        return
       const previous = draft
       clear()
       if (r.action === 'capture' && r.mode === 'ax' && input) {
@@ -167,11 +187,15 @@ export function macInput() {
 export function macWriteGuard() {
   const unresolved = new Map<string, { seq: number }>()
   let pending: { session: string; seq: number; id: string } | undefined
+  function allowed(session: string, seq: number) {
+    const prior = unresolved.get(session)
+    return prior ? seq > prior.seq : unresolved.size < 256
+  }
   return {
+    allowed,
     prepare(session: string, seq: number, id: string) {
       pending = undefined
-      const prior = unresolved.get(session)
-      if ((prior && seq <= prior.seq) || (!prior && unresolved.size >= 256)) return false
+      if (!allowed(session, seq)) return false
       pending = { session, seq, id }
       return true
     },

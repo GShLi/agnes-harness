@@ -4,6 +4,7 @@ export { mediaLedgerForHeader } from './request-media.js'
 
 import { estimateRequestTokens } from '@agnes/extension-api/host'
 import { guardRecapMessage, recapTurnScope } from '../../child/recap-validator.js'
+import { actionReviewFor } from '../../registry/tools.js'
 import { attachmentSurface } from '../../request/attachment-surface.js'
 import { verifyInlineRetry } from '../../request/inline-tool-image-snapshot.js'
 import { finishAborted } from '../../step/control.js'
@@ -183,6 +184,7 @@ export async function assembleRequestPrefix(
   ctx: OpContext,
   triggerSeq: number,
   durableSections?: Merged['sections'],
+  imageInput = s.computerUseAllowed({ route: ctx.model.route, model: ctx.model.model }),
 ): Promise<{
   merged: Merged
   disclosed: DeriveInput['disclosed']
@@ -275,10 +277,7 @@ export async function assembleRequestPrefix(
       : await s.hooks.context(merged.sections)
   t.prefix = { key: prefixKey, ...structuredClone(hookContext) }
   merged.sections = hookContext.sections
-  if (
-    !s.computerUseAllowed({ route: ctx.model.route, model: ctx.model.model }) &&
-    t.snapshot.byName.get('computer_use')?.meta.requiresImageInput === true
-  )
+  if (!imageInput && t.snapshot.byName.get('computer_use')?.meta.requiresImageInput === true)
     merged.sections.push({
       id: 'core:computer-use-model',
       order: 111,
@@ -287,7 +286,11 @@ export async function assembleRequestPrefix(
     })
   const disclosed = merged.tools.flatMap((name) => {
     const def = t.snapshot.byName.get(name)
-    return def ? [def] : []
+    if (!def) return []
+    // Only the authenticated Host can narrow native disclosure. Do not mutate
+    // the registration shared with other model routes or its execution schema.
+    const text = !imageInput && actionReviewFor(def)?.textModelParameters?.()
+    return [text ? { ...def, modelParameters: text } : def]
   })
   return {
     merged,
@@ -417,7 +420,7 @@ export async function prepareInferenceRequest(
   // go out rather than having to recompute either one itself.
   await runSlot(s, 'before-inference', ctx)
   const { merged, disclosed, additionalContext, untrustedContext, preloaded, memoryRevision } =
-    await assembleRequestPrefix(s, ctx, op.meta.triggerSeq)
+    await assembleRequestPrefix(s, ctx, op.meta.triggerSeq, undefined, computerUseAllowed)
   const sentPrefix = preparePrefix(s, model, merged, options)
   // A loop's own message list is not the ledger surface, so a row written for it would never be read.
   if (!options.messages) await appendHookData(s, untrustedContext)

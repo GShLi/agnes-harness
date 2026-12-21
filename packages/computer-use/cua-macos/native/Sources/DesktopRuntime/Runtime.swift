@@ -10,6 +10,14 @@ public struct Permissions: Codable {
       accessibility: AXIsProcessTrusted(), screen: CGPreflightScreenCaptureAccess())
   }
 
+  public static func capabilityStatus() -> [String: Bool] {
+    let current = probe()
+    return [
+      "accessibility": current.accessibility, "screen": current.screen,
+      "inputMonitoring": CGPreflightListenEventAccess(), "locked": !desktopAvailable(),
+    ]
+  }
+
   var ready: Bool { accessibility && screen }
 
   public var allowed: [String] {

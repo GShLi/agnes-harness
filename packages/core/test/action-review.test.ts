@@ -54,6 +54,7 @@ async function run(scenario: string, denial = 'private-failure-detail') {
     generation: 'g',
     instanceId: 'i',
     integrity: 'digest',
+    textModelParameters: () => ({ ...def.parameters, description: 'Text-only operations' }),
     prepare: async (_, __, ___, input) => {
       sources.push(input)
       return scenario === 'access' && !grants
@@ -121,8 +122,9 @@ async function run(scenario: string, denial = 'private-failure-detail') {
   const script = toolTurn(name, {})
   if (scenario === 'draft')
     script.splice(1, 0, { type: 'text_delta', delta: '```agh-draft\nMoon\nLight\n```' })
+  const provider = fakeProvider([script])
   const { session, log } = await openSession({
-    provider: fakeProvider([script]),
+    provider,
     registry,
     toolPolicies,
     hostToolDispatch: {
@@ -143,6 +145,11 @@ async function run(scenario: string, denial = 'private-failure-detail') {
   await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'go' }] })
   await session.acceptInput()
   await session.runInference()
+  if (scenario === 'draft') {
+    const tool = provider.requests[0]?.tools.find((t) => t.name === name)
+    expect(tool?.parameters).toMatchObject({ description: 'Text-only operations' })
+    expect(registry.resolve(name)?.parameters).toEqual(def.parameters)
+  }
   await expect(session.invokeTool(name, {}, { depth: 1 })).rejects.toMatchObject({ code: 'TOOL_NOT_FOUND' })
   await session.runToolsPhase()
   const rows = await log.scan({ fromSeq: 1, toSeq: log.lastSeq })

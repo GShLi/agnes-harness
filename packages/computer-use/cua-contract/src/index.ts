@@ -211,6 +211,11 @@ export type Capability = Readonly<
     status: 'supported' | 'unavailable' | 'requires_user' | 'degraded'
     canRequest: boolean
     canExecute: boolean
+    /** Optional device snapshot. IDs are scoped to one live observation. */
+    revision?: number
+    observation?: Ref
+    elements?: readonly Ref[]
+    ensureRunning?: boolean
     reason?: string
     limits: Readonly<Record<string, number>>
   }

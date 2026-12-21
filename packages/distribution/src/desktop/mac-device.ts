@@ -83,7 +83,25 @@ export function scopedPayload(payload: MacPayload, scope: MacOwner) {
   return copy
 }
 
-export async function acquireMacDevice(payload: MacPayload, signal: AbortSignal) {
+// Run only the verified noninteractive entry. No Launch Services, guide, or app chooser.
+export function capabilityStatus(install: VerifiedMac) {
+  const bytes = execFileSync(join(install.app, executable), ['--capability-status'], {
+    env: {},
+    timeout: 3000,
+    maxBuffer: 1024,
+    stdio: ['ignore', 'pipe', 'ignore'],
+  })
+  const { locked, inputMonitoring } = JSON.parse(bytes.toString())
+  requireSafe(typeof locked === 'boolean' && typeof inputMonitoring === 'boolean')
+  return {
+    ...permissions(bytes),
+    locked: Boolean(locked),
+    inputMonitoring: Boolean(inputMonitoring),
+    helperBuild: install.helperBuild,
+  }
+}
+
+export async function acquireMacDevice(payload: MacPayload, signal: AbortSignal, summary = false) {
   macArchitecture()
   const { homedir, uid } = userInfo()
   requireSafe(uid !== 0 && uid === process.getuid?.())
@@ -91,11 +109,21 @@ export async function acquireMacDevice(payload: MacPayload, signal: AbortSignal)
   try {
     const owner = scopes.get(payload)
     requireSafe(owner)
-    const verified = macInstaller(payload, homedir, owner).verify()
+    const installer = macInstaller(payload, homedir, owner)
+    const verified = installer.verify()
+    function inspect() {
+      // A paired session may outlive a file replacement. Reverify the entire
+      // installed tree before spawning each short-lived permission probe.
+      const current = installer.verify()
+      requireSafe(current.manifestDigest === verified.manifestDigest)
+      return capabilityStatus(current)
+    }
+    signal.throwIfAborted()
+    if (summary) return { verified, release, inspect }
     const status = await probe(verified)
     signal.throwIfAborted()
     if (!status.ready) throw new Error('DESKTOP_UNAVAILABLE')
-    return { verified, release }
+    return { verified, release, inspect }
   } catch (error) {
     release()
     throw error

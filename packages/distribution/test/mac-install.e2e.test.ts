@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished } from 'vitest'
 import { verifyDebug } from '../../computer-use/cua-macos/scripts/artifact.mjs'
+import { capabilityStatus } from '../src/desktop/mac-device.js'
 import { type MacPayload, macInstaller } from '../src/desktop/mac-install.js'
 
 const empty: MacPayload = { manifest: '', signature: '', archive: '', publicKey: '', contractSha256: '' }
@@ -86,6 +87,13 @@ it.skipIf(!live)(
       executableSha256: sha(readFileSync(bin)),
       helperBuild: JSON.parse(manifest.toString()).helperBuild,
       contractSha256: payload.contractSha256,
+    })
+    expect(capabilityStatus(installer.verify())).toEqual({
+      locked: expect.any(Boolean),
+      accessibility: expect.any(Boolean),
+      screen: expect.any(Boolean),
+      inputMonitoring: expect.any(Boolean),
+      helperBuild: JSON.parse(manifest.toString()).helperBuild,
     })
     const fd = openSync(bin, 'r')
     try {

@@ -48,6 +48,9 @@ it('issues a single-use input for one current turn, window, observation and blan
   const old = captureInput()
   expect(() => drafts.prepare('use', old, { ...prompt, seq: 6 })).toThrow('NO_DRAFT')
   const write = captureInput()
+  drafts.prepare('inspect', { action: 'capabilities', target: 'w' }, prompt)
+  expect(drafts.available('w', 'o', 'set_value', ['other', 'e'])).toEqual(['e'])
+  expect(drafts.available('w', 'stale', 'set_value', ['e'])).toEqual([])
   drafts.prepare('use', write, prompt)
   expect(drafts.content('use', write.textRef)).toBe('你好，世界')
   expect(() => drafts.content('other', write.textRef)).toThrow('NO_DRAFT')
@@ -306,4 +309,83 @@ it('fills the selected second field once and inserts only with fresh caret evide
   expect(drafts.content('insert', insert.textRef)).toBe('🥑')
   drafts.clear()
   expect(() => drafts.content('insert', insert.textRef)).toThrow('NO_DRAFT')
+})
+
+it('intersects live editor IDs with draft, approval, pixel consent and the unresolved write fence', async () => {
+  const { macCapabilities } = await import('../src/desktop/mac-capabilities.js')
+  const drafts = macInput()
+  const base = {
+    way: 'background',
+    mechanism: 'AXValue',
+    backend: 'macos',
+    limits: {},
+    status: 'supported',
+    canRequest: true,
+    canExecute: true,
+  } as const
+  const device = { locked: false, accessibility: true, screen: true, helperBuild: 'test' }
+  const context = {
+    target: 'w',
+    vision: true,
+    desktop: true,
+    generation: 'g',
+    writesAllowed: true,
+    requiresReview: (a: string) => a === 'click',
+    drafts,
+  }
+  const inspect = (writesAllowed = true, busy = false) =>
+    macCapabilities(
+      {
+        platform: 'darwin',
+        displayBackend: 'macos',
+        locked: false,
+        control: 'active',
+        permissions: [],
+        revision: 1,
+        items: [
+          { ...base, action: 'set_value', elements: ['e', 'not-offered'], observation: 'o' },
+          { ...base, action: 'capture', variant: 'vision', mechanism: 'SCWindow' },
+          { ...base, action: 'click', mechanism: 'AXPress', observation: 'o', elements: ['box'] },
+          {
+            ...base,
+            action: 'type',
+            status: 'unavailable',
+            canExecute: false,
+            reason: busy ? 'USER_BUSY' : 'NO_MATCHING_CONTROL',
+          },
+        ],
+      },
+      device,
+      { ...context, writesAllowed },
+    )
+  const before = inspect()
+  expect(before.items.slice(0, 4)).toMatchObject([
+    { canExecute: false, reason: 'NO_DRAFT' },
+    { canExecute: false, canRequest: true, reason: 'PIXEL_CONSENT_REQUIRED' },
+    { canExecute: false, canRequest: true, reason: 'APPROVAL_REQUIRED' },
+    { canExecute: false, reason: 'NO_MATCHING_CONTROL' },
+  ])
+  drafts.prepare('read', capture, prompt)
+  drafts.offer('read', tree)
+  const current = inspect()
+  expect(current.items[0]).toMatchObject({ canExecute: true, elements: ['e'] })
+  expect(current.revision).not.toBe(before.revision)
+  expect(current.revision).toBe(inspect().revision)
+  expect(inspect(false).items[0]).toMatchObject({
+    canRequest: false,
+    canExecute: false,
+    reason: 'VERIFY_REQUIRED',
+  })
+  expect(inspect(true, true).items[0]).toMatchObject({
+    canRequest: false,
+    canExecute: false,
+    reason: 'USER_BUSY',
+  })
+  device.locked = true
+  expect(
+    inspect()
+      .items.filter((c) => c.canExecute)
+      .map((c) => c.action),
+  ).toEqual(['capabilities'])
+  drafts.clear()
 })

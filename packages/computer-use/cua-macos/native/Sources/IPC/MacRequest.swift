@@ -1,0 +1,75 @@
+import Foundation
+
+// Validate the public Mac subset before touching grants, observations or launch intent.
+// Host-only capabilities and handoff never arrive as device operations.
+enum MacRequest {
+  static func validate(_ r: Object, method: String) throws {
+    let action = try r.string("action")
+    let anchor: Set<String> = ["action", "target", "observation", "element"]
+    func fields(_ required: Set<String>, _ optional: Set<String> = []) throws {
+      try r.fields(required, optional)
+      for name in required.intersection([
+        "target", "app", "instance", "observation", "element", "textRef", "actionRef",
+        "schemaRevision", "after",
+      ]) {
+        let ref = try r.string(name)
+        try demand(
+          ref.utf16.count <= 1024 && !ref.contains { $0.isWhitespace || $0 == "/" || $0 == "\\" })
+      }
+      if required.contains("interaction") {
+        try demand(r["interaction"] as? String == "background")
+      }
+    }
+    switch (method, action) {
+    case ("discover", "list_apps"): try fields(["action"])
+    case ("discover", "find_apps"):
+      try fields(["action", "query"])
+      let q = try r.string("query")
+      try demand(
+        q.utf16.count <= 128 && q.contains { !$0.isWhitespace }
+          && !q.contains { "/:\\".contains($0) })
+    case ("discover", "get_app"), ("prepare", "get_app"):
+      try fields(["action", "app", "ensureRunning", "interaction"])
+      guard let value = r["ensureRunning"] as? NSNumber, CFGetTypeID(value) == CFBooleanGetTypeID(),
+        value.boolValue == (method == "prepare")
+      else { throw Refusal.forbidden }
+    case ("discover", "list_windows"): try fields(["action", "instance"])
+    case ("observe", "capture"):
+      let mode = try r.string("mode")
+      try demand(["ax", "vision", "som"].contains(mode))
+      var options: Set<String> = mode == "vision" ? [] : ["depth", "limit"]
+      if mode != "ax" { options.insert("maxEdge") }
+      try fields(["action", "target", "mode"], options)
+      for (key, range) in ["depth": 1...12, "limit": 1...200, "maxEdge": 8...1456]
+      where r[key] != nil {
+        try demand(range.contains(try r.number(key)))
+      }
+    case ("observe", "wait"):
+      try fields(["action", "target", "after", "timeoutMs"], ["condition"])
+      try demand((1...5000).contains(try r.number("timeoutMs")))
+      if r["condition"] != nil { try demand(r["condition"] as? String == "tree") }
+    case ("observe", "list_actions"), ("prepare", "invoke"): try fields(anchor)
+    case ("observe", "get_action_schema"): try fields(anchor.union(["actionRef"]))
+    case ("prepare", "show_window"), ("prepare", "focus_app"): try fields(["action", "target"])
+    case ("prepare", "perform_action"): try fields(anchor.union(["actionRef", "schemaRevision"]))
+    case ("prepare", "set_value"): try fields(anchor.union(["textRef"]))
+    case ("prepare", "type"): try fields(anchor.union(["textRef", "interaction"]))
+    case ("prepare", "select_text"):
+      try fields(anchor.union(["textRef", "selection"]))
+      try demand(["text", "cursor_before", "cursor_after"].contains(try r.string("selection")))
+    case ("prepare", "click"):
+      try fields(anchor.union(["interaction", "count", "button"]))
+      try demand(try r.number("count") == 1 && r["button"] as? String == "left")
+    case ("prepare", "key"):
+      try fields(anchor.union(["key", "modifiers", "interaction"]))
+      try NewDocument.validateShortcut(r)
+    case ("prepare", "scroll"):
+      try fields([
+        "action", "target", "observation", "space", "point", "interaction", "deltaLinesX",
+        "deltaLinesY",
+      ])
+      _ = try ScrollRequest(r)
+    default: throw Refusal.forbidden
+    }
+  }
+}
