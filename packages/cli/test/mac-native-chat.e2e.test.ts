@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -98,6 +98,9 @@ async function chatProvider() {
     const delta = finished
       ? { content: 'finished' }
       : {
+          ...(args?.action === 'capture' && last?.action === 'list_windows'
+            ? { content: '```agh-draft\n月光照在窗前\n\n风过一池星影 👩🏽‍🔬\n```' }
+            : {}),
           tool_calls: [
             {
               index: 0,
@@ -136,7 +139,7 @@ const cli = fileURLToPath(new URL('../dist/local/agnes.mjs', import.meta.url))
 it.skipIf(process.env.AGH_CUA_MACOS_CHAT !== '1')(
   'uses the shipped desktop plugin in an attended daemon session with the installed sample only',
   async () => {
-    const home = mkdtempSync(join(tmpdir(), 'aghchat-'))
+    const home = mkdtempSync(join(realpathSync(tmpdir()), 'aghchat-'))
     const workspace = join(home, 'workspace')
     initializeHome(home)
     mkdirSync(workspace)
@@ -160,9 +163,46 @@ it.skipIf(process.env.AGH_CUA_MACOS_CHAT !== '1')(
       p.child.stdin?.end()
       return (await p).stdout
     }
+    // Register this isolated test profile only on a machine that already has
+    // the same managed debug build. Never confirm last-owner removal.
+    const unregister = async () => {
+      const { stdout } = await promisify(execFile)(
+        '/usr/bin/expect',
+        [
+          '-c',
+          String.raw`
+set timeout 8
+spawn -noecho $env(NODE_BIN) $env(CLI_BIN) computer-use uninstall
+expect {
+  -glob "*保留共享应用*确认 > " { send -- "uninstall\r" }
+  timeout {exit 1}
+  eof {exit 2}
+}
+expect {
+  -glob "*已从当前配置移除*" { expect eof }
+  timeout {exit 3}
+  eof {exit 4}
+}
+`,
+        ],
+        {
+          env: { ...env, NODE_BIN: process.execPath, CLI_BIN: cli },
+          cwd: workspace,
+          timeout: 20000,
+        },
+      )
+      expect(stdout).toContain('已从当前配置移除')
+    }
     const upstream = await chatProvider()
+    let registered = false
     let client: ReturnType<typeof createClient> | undefined
     try {
+      await expect(run('computer-use', 'status', '--json')).rejects.toMatchObject({
+        stderr: expect.stringContaining('DENIED'),
+      })
+      const device = JSON.parse(await run('computer-use', 'install', '--json'))
+      registered = true
+      expect(device).toMatchObject({ channel: 'debug', ready: true })
       // Use the same single opt-in as Desktop plugin settings, without a second trust command.
       await run('plugins', 'add', 'file:./bundled-plugins/computer-use', '--yes')
       const pluginStatus = async () => JSON.parse(await run('package', 'status', '--json')).packages
@@ -205,7 +245,7 @@ it.skipIf(process.env.AGH_CUA_MACOS_CHAT !== '1')(
               : 'rejected',
         }
       })
-      const result = await session.prompt('在 AGH Computer Use 测试窗口中输入「你好」')
+      const result = await session.prompt('在 AGH Computer Use 测试窗口的新文档中写两行关于月亮的诗')
       expect(result.reason).toBe('completed')
 
       const timeline = JSON.stringify(await session.projectUI(undefined, { surface: 'web' }))
@@ -219,7 +259,7 @@ it.skipIf(process.env.AGH_CUA_MACOS_CHAT !== '1')(
         'capture',
       ])
       expect(approvals).toHaveLength(1)
-      expect(JSON.stringify(approvals)).not.toContain('你好')
+      expect(JSON.stringify(approvals)).not.toContain('月光照在窗前')
       await run('package', 'disable', '@agnes/computer-use')
       expect(await pluginStatus()).toContainEqual(
         expect.objectContaining({
@@ -231,7 +271,11 @@ it.skipIf(process.env.AGH_CUA_MACOS_CHAT !== '1')(
     } finally {
       await upstream.close()
       await client?.close()
-      await run('daemon', 'stop')
+      try {
+        if (client) await run('daemon', 'stop')
+      } finally {
+        if (registered) await unregister()
+      }
       rmSync(home, { recursive: true, force: true })
     }
   },
