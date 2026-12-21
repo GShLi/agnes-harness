@@ -78,6 +78,16 @@ it.each(['exited', 'delayed', 'unconfirmed', 'release failed', 'write attempted'
     try {
       const initial = await find('first')
       expect(initial).toMatchObject({ kind: 'read' })
+      expect(await find('second')).toEqual({ kind: 'deny', code: 'SESSION_BUSY' })
+      for (const other of [{ lane: 'other' }, { actor: 'other' }]) {
+        const denied = await review.prepare(
+          { ...id, session: 'first', generation: review.generation, ...other },
+          { request: { action: 'capture', mode: 'ax', target: 'private' } },
+          signal,
+          { text: 'read draft', seq: 2 },
+        )
+        expect(denied).toEqual({ kind: 'deny', code: 'SESSION_BUSY' })
+      }
       if (state === 'write attempted') {
         fake.consume.mockReturnValueOnce(true)
         expect(attempt?.()).toBe(true)

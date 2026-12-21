@@ -40,7 +40,7 @@
     }
 
     static func select(
-      _ candidates: [ProcessRef], checkSession: () throws -> Void
+      _ candidates: [ProcessRef], verified: (pid_t) -> Void, checkSession: () throws -> Void
     ) throws -> ProcessRef {
       let helper = try InstalledApp()
       _ = try helper.current()
@@ -68,7 +68,7 @@
       }
       let index = try offer.authorize(data) { peer in
         try checkSession()
-        try peer.confirm()
+        verified(try peer.confirm())
       }
       try checkSession()
       if list.indices.contains(index) {

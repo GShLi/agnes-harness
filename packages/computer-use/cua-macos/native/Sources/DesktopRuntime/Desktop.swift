@@ -47,6 +47,8 @@ final class Desktop {
   var minimizedTargets = Set<String>()
   var observations = [String: Observation]()
   var windowPlans = [String: WindowPlan]()
+  var capturedActivity = [String: ActivityTracker.Stamp]()
+  var reviewedActivity = [String: ActivityTracker.Review]()
   var plans = [String: DevicePlan]()
   var createdEditor: CreatedEditor?
   var needsCreatedEditor = false
@@ -140,6 +142,7 @@ final class Desktop {
     try access.check(lease, epoch)
     // A private history frame records the reviewed observation. It must not replace
     // or retire it between prepare and execute. Ordinary recaptures retire it even on failure.
+    let stamp = ActivityTracker.stamp()
     let history = scopes.contains("historyScreenshots")
     if action == "capture" && !history { observations[target] = nil }
     guard let identity = windows[target], !minimizedTargets.contains(target) else {
@@ -281,7 +284,11 @@ final class Desktop {
       target: target, window: identity, elements: nodes, depth: depth, limit: limit, revision: rev,
       expires: .now + .milliseconds(duration), editor: verified ? editor : nil,
       restrictedWrite: !complete || needsCreatedEditor)
-    if !history { observations[target] = obs }
+    if !history {
+      observations[target] = obs
+      capturedActivity = capturedActivity.filter { observations[$0.key] != nil }
+      capturedActivity[target] = stamp
+    }
     var result: Object = [
       "mode": mode, "target": target, "observation": obs.id, "validForMs": duration,
       "integrity": complete ? "complete" : "partial", "truncated": mode == "vision" || !limits.isEmpty,

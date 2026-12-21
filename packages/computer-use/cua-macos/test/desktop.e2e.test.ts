@@ -106,9 +106,14 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
         const reader =
           (lease: typeof bound.lease) =>
           (request: ReadOp, scopes = bound.scopes) =>
-            conn.read({ ...bound, lease, scopes, operationId: randomUUID(), request }, signal).catch((e) => {
-              throw new Error(`conn.read ${request.action} ${e.message}`)
-            })
+            conn
+              .read(
+                { ...bound, lease, cancelEpoch: lease.epoch, scopes, operationId: randomUUID(), request },
+                signal,
+              )
+              .catch((e) => {
+                throw new Error(`conn.read ${request.action} ${e.message}`)
+              })
         const read = reader(lease)
         const prepare = (request: WriteOp, basis: Basis, operationId = randomUUID()) =>
           conn.prepare({ ...bound, operationId, request, basis }, signal).catch((e) => {
@@ -369,17 +374,9 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
         const press = { action: 'perform_action', ...ref, actionRef, schemaRevision } as const
         await expect(run(observed, { ...press, schemaRevision: randomUUID() })).rejects.toThrow('DENIED')
         await run(observed, press)
-        const watcher = await conn.open({ ...call, lane: 'monitor' }, signal)
-        const watch = reader(watcher)
-        await expect(watch({ action: 'get_app', ...background, ensureRunning: false })).rejects.toThrow(
-          'DENIED',
-        )
-        await expect(watch({ action: 'list_windows', instance })).rejects.toThrow('STALE_TARGET')
-        const watching = (await discover(watch)).windows.find((w) => w.label === 'Sample A')?.target ?? ''
-        expect(watching).not.toBe(target)
-        await expect(watch({ action: 'capture', mode: 'ax', target })).rejects.toThrow('STALE_TARGET')
-        const prior = await watch({ action: 'capture', mode: 'ax', target: watching })
-        if (!('observation' in prior.data)) throw new Error('Missing watched tree')
+        // A second lane cannot even discover an editable window or its draft.
+        await expect(conn.open({ ...call, lane: 'monitor' }, signal)).rejects.toThrow('RESOURCE_BUSY')
+        await expect(conn.open({ ...call, session: 'other' }, signal)).rejects.toThrow('RESOURCE_BUSY')
         const next = await capture(target)
         await run(next, {
           action: 'click',
@@ -388,18 +385,6 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
           count: 1,
           interaction: 'background',
         })
-        const watchTree = {
-          action: 'wait',
-          target: watching,
-          after: prior.data.observation,
-          condition: 'tree',
-          timeoutMs: 1000,
-        } as const
-        const changed = await watch(watchTree)
-        expect(changed.data).toMatchObject({ matched: true, changed: true, timedOut: false })
-        await expect(watch(watchTree)).rejects.toThrow('STALE_TARGET')
-        expect(await conn.close(watcher, signal)).toMatchObject({ cleanup: 'clear', inFlight: [] })
-        await expect(watch({ action: 'list_apps' })).rejects.toThrow('INVALID_REQUEST')
         const untouched = protectedTree.elements.find((e) => e.role === 'AXTextArea')
         expect(untouched?.textRef).toBeTruthy()
         await expect(
@@ -494,6 +479,17 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
         await expect(conn.execute(lease, revoked, signal)).rejects.toThrow('INVALID_REQUEST')
         await expect(capture(target)).rejects.toThrow()
         await conn.close(lease, signal)
+        const watcher = await conn.open({ ...call, cancelEpoch: 1 }, signal)
+        const watch = reader(watcher)
+        await expect(watch({ action: 'get_app', ...background, ensureRunning: false })).rejects.toThrow(
+          'DENIED',
+        )
+        await expect(watch({ action: 'list_windows', instance })).rejects.toThrow('STALE_TARGET')
+        const watching = (await discover(watch)).windows.find((w) => w.label === 'Sample A')?.target ?? ''
+        expect(watching).not.toBe(target)
+        await expect(watch({ action: 'capture', mode: 'ax', target })).rejects.toThrow('STALE_TARGET')
+        expect(await conn.close(watcher, signal)).toMatchObject({ cleanup: 'clear', inFlight: [] })
+        await expect(watch({ action: 'list_apps' })).rejects.toThrow('INVALID_REQUEST')
       } finally {
         await conn.dispose()
       }

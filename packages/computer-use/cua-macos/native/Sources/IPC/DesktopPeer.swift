@@ -8,9 +8,9 @@
     let path: String
     let signature: Data
 
-    func confirm() throws {
+    func confirm() throws -> pid_t {
       try demand(Self.valid(path) && signature.count == 64)
-      try withVerifiedConnection { fd in
+      return try withVerifiedConnection { fd in
         let payload = Data("{\"verify\":\"\(sha(signature))\"}\n".utf8)
         let written = payload.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
         var ack: UInt8 = 0
@@ -18,7 +18,8 @@
       }
     }
 
-    func withVerifiedConnection(_ run: (Int32) throws -> Void) throws {
+    @discardableResult
+    func withVerifiedConnection(_ run: (Int32) throws -> Void) throws -> pid_t {
       try demand(Self.valid(path))
       let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
       try demand(fd >= 0)
@@ -41,8 +42,9 @@
         }
       }
       try demand(connected == 0)
-      try Self.validate(fd)
+      let pid = try Self.validate(fd)
       try run(fd)
+      return pid
     }
 
     static func valid(_ path: String) -> Bool {
@@ -50,7 +52,7 @@
         of: #"\A/tmp/agh-control-[a-zA-Z0-9]{6}/owner\.sock\z"#, options: .regularExpression) != nil
     }
 
-    static func validate(_ fd: Int32) throws {
+    static func validate(_ fd: Int32) throws -> pid_t {
       var uid: uid_t = 0
       var gid: gid_t = 0
       var token = audit_token_t()
@@ -119,6 +121,7 @@
             && String(decoding: arguments[1], as: UTF8.self) == executable.path
             && String(decoding: arguments[2], as: UTF8.self) == desktop.path + "/")
       #endif
+      return pid_t(bitPattern: token.val.5)
     }
   }
 #endif
