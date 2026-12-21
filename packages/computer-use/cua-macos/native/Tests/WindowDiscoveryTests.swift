@@ -433,3 +433,103 @@ final class WindowDiscoveryTests: XCTestCase {
     }
   }
 #endif
+
+extension WindowDiscoveryTests {
+  func testHiddenMinimizedAndAmbiguousSpaceNeverProveScreenIdentity() {
+    let rect = CGRect(x: 10, y: 20, width: 340, height: 220)
+    let window = WindowLayer(id: 7, pid: 1, bounds: rect, layer: 0, alpha: 1)
+    let other = WindowLayer(id: 8, pid: 2, bounds: rect, layer: 0, alpha: 1)
+    func place(
+      hidden: Bool = false, minimized: Bool = false, peers: [CGRect?]? = nil,
+      layers: [WindowLayer]? = nil
+    ) -> WindowPlacement {
+      WindowPlacement(
+        hidden: hidden, minimized: minimized, pid: 1, bounds: rect, index: 0,
+        peers: peers ?? [rect], layers: layers ?? [window])
+    }
+    XCTAssertEqual(place().id, 7)
+    XCTAssertEqual(place(layers: [other, window]).state, "occluded")
+    XCTAssertEqual(place(hidden: true).state, "hidden")
+    XCTAssertEqual(place(minimized: true).state, "minimized")
+    for unknown in [
+      place(peers: [rect, nil]), place(peers: [rect, rect]), place(layers: [other]),
+      place(layers: [window, window]), place(layers: []),
+    ] {
+      XCTAssertNil(unknown.id)
+      XCTAssertEqual(unknown.state, "unknown")
+    }
+  }
+
+  func testRecoveryCannotSubstituteInstanceOrExposeHiddenSiblings() throws {
+    func route(_ hidden: Bool, _ count: Int, _ exact: Bool, _ minimized: Bool = false) throws
+      -> WindowRecovery
+    {
+      try WindowRecovery.select(
+        hidden: hidden, active: false, windowCount: count, exact: exact, minimized: minimized)
+    }
+    XCTAssertEqual(try route(false, 0, false), .reopen)
+    XCTAssertEqual(try route(true, 1, true), .unhide)
+    XCTAssertThrowsError(try route(false, 0, true))
+    XCTAssertThrowsError(try route(true, 1, true, true))
+    XCTAssertThrowsError(try route(true, 2, true))
+    XCTAssertThrowsError(try route(true, 1, false))
+    XCTAssertThrowsError(try route(false, 1, false))
+  }
+
+  func testReopenOnlyRepeatsReadsAndReturnsTheNewIdentity() throws {
+    var sends = 0
+    var windows: [String?] = [nil, nil, "fresh"]
+    var retired = false
+    let attempt = WindowAttempt()
+    let result = try WindowRecovery.once(
+      attempt: attempt, check: {}, invalidate: { retired = true },
+      send: { sends += 1 }, read: { windows.removeFirst() }, pause: {})
+    XCTAssertEqual(result, "fresh")
+    XCTAssertEqual(attempt.dispatch, .sent)
+    XCTAssertTrue(retired)
+    XCTAssertEqual(sends, 1)
+  }
+
+  func testLostReopenOrUnverifiedLandingInvalidatesExactlyOnce() throws {
+    for lost in [true, false] {
+      let attempt = WindowAttempt()
+      var sends = 0
+      var retired = 0
+      let execute = {
+        try WindowRecovery.once(
+          attempt: attempt, check: {}, invalidate: { retired += 1 },
+          send: { sends += 1; if lost { throw Refusal.unconfirmed } },
+          read: { () -> String? in nil }, pause: {})
+      }
+      XCTAssertThrowsError(try execute())
+      XCTAssertThrowsError(try execute())
+      XCTAssertEqual(attempt.dispatch, lost ? .pending : .sent)
+      XCTAssertNil(attempt.onCurrentSpace)
+      XCTAssertEqual(sends, 1)
+      XCTAssertEqual(retired, 1)
+    }
+  }
+
+  func testReopenStopsForUserInputBeforeOrAfterDispatch() throws {
+    for before in [true, false] {
+      var input = 0
+      let fence = SessionFence(activity: { input })
+      try fence.open("lab", 1)
+      try fence.observeActivity(0)
+      let attempt = WindowAttempt()
+      var retired = false
+      var sent = false
+      XCTAssertThrowsError(try fence.dispatch("lab", epoch: 1, action: "open", activity: 0) {
+        if before { input += 1 }
+        return try WindowRecovery.once(
+          attempt: attempt,
+          check: { try fence.checkDispatch("lab", epoch: 1, action: "open", activity: 0) },
+          invalidate: { retired = true }, send: { sent = true; input += 1 },
+          read: { XCTFail("No read after takeover"); return "new" })
+      }) { XCTAssertTrue($0 is UserBusy) }
+      XCTAssertEqual(sent, !before)
+      XCTAssertEqual(retired, sent)
+      XCTAssertThrowsError(try fence.requireControl())
+    }
+  }
+}

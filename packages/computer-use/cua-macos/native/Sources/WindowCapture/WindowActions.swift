@@ -83,15 +83,17 @@ extension Desktop {
         try WindowRef(owner: process, ax: focused).validate()
       }
     }
-    let visibility: WindowLayer.Visibility =
-      minimized
-      ? .unknown
-      : try WindowLayer.visibility(WindowLayer.current(), pid: process.pid, bounds: identity.rect)
+    var onCurrentSpace = false
+    if !minimized, let id = identity.screenID {
+      onCurrentSpace = try WindowLayer.visibility(
+        WindowLayer.current(), pid: process.pid, bounds: identity.rect, id: id) != .unknown
+    }
     let operation = try WindowOperation.resolve(
       action, minimized: minimized, active: app.isActive,
       focused: focused.map { CFEqual($0, identity.window.ax) } == true,
-      onCurrentSpace: visibility != .unknown)
-    try identity.checkPeers(root, activating: operation == .activate)
+      onCurrentSpace: onCurrentSpace)
+    try identity.checkPeers(
+      root, activating: operation == .activate, matchingScreen: !minimized)
     if operation == .raise {
       try demand(identity.window.ax.actions().contains(kAXRaiseAction))
     }
@@ -172,9 +174,10 @@ extension Desktop {
     }
     let rebound = try WindowIdentity(identity.window)
     try rebound.check()
-    try rebound.checkPeers(root, activating: plan.mechanism == .activate)
-    guard rebound.title == identity.title,
-      try WindowLayer.visibility(WindowLayer.current(), pid: process.pid, bounds: rebound.rect)
+    try rebound.checkPeers(root, activating: plan.mechanism == .activate, matchingScreen: true)
+    guard !app.isHidden, rebound.title == identity.title,
+      try WindowLayer.visibility(
+        WindowLayer.current(), pid: process.pid, bounds: rebound.rect, id: identity.screenID)
         != .unknown
     else { throw Refusal.unconfirmed }
     attempt.onCurrentSpace = true

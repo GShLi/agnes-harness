@@ -56,10 +56,15 @@ extension Desktop {
     windowPlans.removeAll()
   }
 
-  func listWindows(_ r: Object, deadline: ContinuousClock.Instant, check: () throws -> Void) throws
+  func listWindows(
+    _ r: Object, deadline: ContinuousClock.Instant, remember: (WindowSnapshot?) -> Void = { _ in },
+    check: () throws -> Void
+  ) throws
     -> Object
   {
     try r.fields(["action", "instance"])
+    remember(nil)
+    let snapshot = ref()
     let root = AXUIElementCreateApplication(process.pid)
     func validate() throws {
       try check()
@@ -79,16 +84,27 @@ extension Desktop {
       }
       return list
     }
-    if found.isEmpty { return ["snapshot": ref(), "windows": [Object]()] }
+    if found.isEmpty {
+      remember(WindowSnapshot(id: snapshot, instance: instance, rows: [:]))
+      return ["snapshot": snapshot, "windows": [Object]()]
+    }
+    var states = [String: WindowSnapshot.Row]()
     var published = false
     defer { if !published { invalidateWindows() } }
     var next = [String: WindowIdentity]()
     var rows = [Object]()
     var minimized = Set<String>()
     let layers = authorizedDesktop ? try? WindowLayer.current() : nil
-    let focused = root.read(kAXFocusedWindowAttribute)
-    let active = try process.validate().isActive
-    for ax in found.prefix(128) {
+    let focused = root.element(kAXFocusedWindowAttribute)
+    let app = try process.validate()
+    let active = app.isActive
+    let hidden = app.isHidden
+    guard found.count <= 128 else { throw Refusal.ambiguous }
+    let peers = try found.map { peer -> CGRect? in
+      try validate()
+      return peer.belongs(to: process.pid) ? peer.bounds : nil
+    }
+    for (index, ax) in found.enumerated() {
       try validate()
       let w = WindowRef(owner: process, ax: ax)
       guard ax.belongs(to: process.pid), ax.read(kAXRoleAttribute) as? String == kAXWindowRole,
@@ -101,12 +117,10 @@ extension Desktop {
       } catch Refusal.stale {
         continue
       }
-      if let layers, !isMinimized {
-        let matches = layers.filter {
-          $0.pid == process.pid && $0.layer == 0 && $0.bounds == identity.rect
-        }
-        if matches.count == 1 { identity.screenID = matches[0].id }
-      }
+      let placement = WindowPlacement(
+        hidden: hidden, minimized: isMinimized, pid: process.pid, bounds: identity.rect,
+        index: index, peers: peers, layers: layers)
+      identity.screenID = placement.id
       let token =
         windows.first(where: {
           minimizedTargets.contains($0.key) == isMinimized && CFEqual($0.value.window.ax, w.ax)
@@ -115,16 +129,17 @@ extension Desktop {
         })?.key ?? ref()
       next[token] = identity
       if isMinimized { minimized.insert(token) }
-      let visibility =
-        layers.map {
-          WindowLayer.visibility($0, pid: process.pid, bounds: identity.rect)
-        } ?? .unknown
-      let state =
-        isMinimized ? "minimized" : (authorizedDesktop ? visibility.rawValue : "available")
+      let state = authorizedDesktop ? placement.state : "available"
       var onSpace: Any = "unknown"
-      if !isMinimized && visibility != .unknown { onSpace = true }
+      if placement.id != nil { onSpace = true }
       var hasFocus: Any = "unknown"
-      if let focused { hasFocus = active && CFEqual(focused, w.ax) }
+      var focus: WindowSnapshot.Focus?
+      if let focused, found.contains(focused) {
+        focus = .init(active: active, receiver: focused == w.ax)
+        hasFocus = active && CFEqual(focused, w.ax)
+      }
+      states[token] = .init(
+        identity: identity, state: .init(bounds: identity.rect, visibility: state), focus: focus)
       let title = PixelControl.sensitive(identity.title) ? "" : short(identity.title)
       rows.append([
         "target": token, "label": title, "visibility": state,
@@ -133,6 +148,7 @@ extension Desktop {
       ])
     }
     try validate()
+    guard app.isHidden == hidden, app.isActive == active else { throw Refusal.stale }
     guard !rows.isEmpty else { throw Refusal.unavailable }
     minimizedTargets = minimized
     windows = next
@@ -141,12 +157,16 @@ extension Desktop {
     plans = plans.filter { next[$0.value.observation.target] != nil }
     windowPlans = windowPlans.filter { next[$0.value.target] != nil }
     published = true
-    return ["snapshot": ref(), "windows": rows]
+    // A filtered or truncated list cannot establish membership.
+    if authorizedDesktop && states.count == found.count {
+      remember(WindowSnapshot(id: snapshot, instance: instance, rows: states))
+    }
+    return ["snapshot": snapshot, "windows": rows]
   }
 }
 
 extension WindowIdentity {
-  func checkPeers(_ root: AXUIElement, activating: Bool) throws {
+  func checkPeers(_ root: AXUIElement, activating: Bool, matchingScreen: Bool = false) throws {
     let budget = AXReadBudget()
     guard let peers = try root.checkedRead(kAXWindowsAttribute, budget: budget) as? [AXUIElement]
     else { throw Refusal.unavailable }
@@ -157,6 +177,9 @@ extension WindowIdentity {
       // Selected subrole, including the known AppKit exception, was checked
       // by WindowRef.validate. Never extend the exception to an unknown peer.
       if CFEqual(peer, window.ax) { return true }
+      if matchingScreen {
+        guard let other = peer.bounds, other != rect else { throw Refusal.ambiguous }
+      }
       return try peer.checkedRead(kAXRoleAttribute, budget: budget) as? String == kAXWindowRole
         && peer.checkedRead(kAXSubroleAttribute, budget: budget) as? String
           == kAXStandardWindowSubrole

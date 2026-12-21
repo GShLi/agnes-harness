@@ -240,6 +240,65 @@
     }
 
     #if DEBUG
+      // Exercise the real LaunchServices flags without weakening the signed
+      // catalog. A disposable fixture is deliberately outside that catalog.
+      func testBackgroundLaunchCreatesSeparateLabProcesses() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["AGH_CUA_LAUNCH_LAB"] == "1")
+        let files = FileManager.default
+        let nonce = UUID().uuidString
+        let dir = files.temporaryDirectory.appendingPathComponent(nonce, isDirectory: true)
+        let bundle = dir.appendingPathComponent("LaunchLab.app", isDirectory: true)
+        let contents = bundle.appendingPathComponent("Contents")
+        let executable = contents.appendingPathComponent("MacOS/LaunchLab")
+        let sentinel = dir.appendingPathComponent("live")
+        let id = "ai.agnes.test.launchlab." + nonce
+        try files.createDirectory(
+          at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: dir) }
+        let info = [
+          "CFBundleIdentifier": id, "CFBundleExecutable": "LaunchLab",
+          "CFBundlePackageType": "APPL", "CFBundleVersion": "1",
+        ]
+        try PropertyListEncoder().encode(info).write(to: contents.appendingPathComponent("Info.plist"))
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+          .deletingLastPathComponent().appendingPathComponent("Fixtures/LaunchLab.swift")
+        let compiler = Process()
+        compiler.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+        compiler.arguments = ["swiftc", source.path, "-o", executable.path]
+        try compiler.run()
+        compiler.waitUntilExit()
+        try demand(compiler.terminationStatus == 0)
+        try Data().write(to: sentinel)
+        let workspace = NSWorkspace.shared
+        let front = try XCTUnwrap(workspace.frontmostApplication)
+        var launched = [NSRunningApplication]()
+        func launch(_ request: DesktopInstallation.Request) async throws -> ProcessRef {
+          let app = try await workspace.openApplication(at: bundle, configuration: request.configuration)
+          launched.append(app)
+          let process = try XCTUnwrap(ProcessRef(app))
+          try demand(process.bundle == id && process.location == bundle.resolvingSymlinksInPath())
+          try demand(front == workspace.frontmostApplication && !app.isActive)
+          return process
+        }
+        var failure: Error?
+        do {
+          let first = try await launch(.ensureRunning)
+          let second = try await launch(.newInstance(selected: first))
+          XCTAssertNotEqual(first.pid, second.pid)
+          XCTAssertTrue(first.isCurrent && second.isCurrent)
+          XCTAssertThrowsError(try DesktopInstallation.selectedInstallation(first))
+        } catch {
+          failure = error
+        }
+        try files.removeItem(at: sentinel)
+        let end = ContinuousClock.now + .seconds(10)
+        while launched.contains(where: { !$0.isTerminated }) && .now < end {
+          try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertTrue(launched.allSatisfy(\.isTerminated))
+        if let failure { throw failure }
+      }
+
       // Compare public code metadata only. Never open Notes or inspect its windows.
       func testRunningNotesMatchesTheInstallationOfferedBeforeLaunch() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["AGH_CUA_NOTES_IDENTITY"] == "1")
@@ -312,6 +371,36 @@
         try verify([LaunchReceipt(pid: 12, started: 1235, identity: installed.identity)]))
       XCTAssertThrowsError(
         try verify([LaunchReceipt(pid: 13, started: 1234, identity: installed.identity)]))
+    }
+
+    func testExplicitLaunchRequiresOneAdditionalVerifiedKernelInstance() throws {
+      let config = DesktopInstallation.Request.newInstance(selected: nil).configuration
+      XCTAssertTrue(config.createsNewApplicationInstance)
+      XCTAssertFalse(config.activates || config.promptsUserIfNeeded || config.addsToRecentItems)
+      XCTAssertFalse(config.allowsRunningApplicationSubstitution)
+      XCTAssertFalse(DesktopInstallation.Request.ensureRunning.configuration.createsNewApplicationInstance)
+      let old = LaunchReceipt(pid: 11, started: 90, identity: installed.identity)
+      let new = LaunchReceipt(pid: 12, started: 110, identity: installed.identity)
+      let concurrent = LaunchReceipt(pid: 13, started: 110, identity: installed.identity)
+      func verify(_ opened: LaunchReceipt, _ live: [LaunchReceipt]) throws {
+        try opened.verify(
+          expected: installed.identity, previous: [11, 14], dispatched: 100,
+          current: live, existing: [old])
+      }
+      try verify(new, [new, old])
+      XCTAssertThrowsError(try verify(old, [old])) {
+        XCTAssertTrue($0 is LaunchReceipt.ExistingInstance)
+      }
+      for live in [[new], [old], [new, new], [old, new, concurrent], [old, concurrent]] {
+        XCTAssertThrowsError(try verify(new, live))
+      }
+      for invalid in [
+        LaunchReceipt(pid: 14, started: 110, identity: installed.identity),
+        LaunchReceipt(pid: 12, started: 99, identity: installed.identity),
+        LaunchReceipt(pid: 12, started: 110, identity: running.identity),
+      ] {
+        XCTAssertThrowsError(try verify(invalid, [old, invalid]))
+      }
     }
 
     func testLaunchRequiresUniqueQueryFreshOfferAndTrustedDesktop() throws {
