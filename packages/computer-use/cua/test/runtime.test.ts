@@ -168,12 +168,15 @@ it.each([
 it('isolates unknown cleanup after losing a receipt and never repeats input', async () => {
   const { state, runtime, prepare } = setup()
   state.lost = true
-  const r = await prepare()
-  expect(await runtime.invokeOnce(call, proof(r), signal)).toMatchObject({
+  const commit = proof(await prepare())
+  expect(await runtime.invokeOnce(call, commit, signal)).toMatchObject({
     ok: false,
+    phase: 'write',
     code: 'UNKNOWN_OUTCOME',
-    receipt: { dispatch: 'may_have_sent', next: 'verify' },
+    next: 'verify',
+    receipt: { dispatch: 'may_have_sent', cleanup: 'unknown', next: 'verify' },
   })
+  await expect(runtime.invokeOnce(call, commit, signal)).rejects.toThrow()
   expect(await runtime.prepare(call, input, signal)).toMatchObject({ kind: 'deny' })
   expect(state.accepted).toEqual(['operation'])
   await expect(runtime.close()).rejects.toThrow('CLEANUP_FAILED')
@@ -267,6 +270,31 @@ it.each([
     await runtime.close()
   },
 )
+
+it('requires verification when a local write was sent but readback failed', async () => {
+  const { runtime, ports, helper, state, prepare } = setup()
+  state.subject = { ...state.subject, risk: 'ordinary' }
+  const execute = helper.execute
+  helper.execute = async (...args) => ({
+    ...(await execute(...args)),
+    business: 'not_applicable',
+    next: 'continue',
+  })
+  ports.readback = async () => {
+    throw new Error('TIMEOUT')
+  }
+  const commit = proof(await prepare())
+  expect(await runtime.invokeOnce(call, commit, signal)).toMatchObject({
+    ok: false,
+    phase: 'write',
+    code: 'READBACK_FAILED',
+    next: 'verify',
+    receipt: { dispatch: 'sent', cleanup: 'clear', next: 'verify' },
+  })
+  await expect(runtime.invokeOnce(call, commit, signal)).rejects.toThrow()
+  expect(state.accepted).toEqual(['operation'])
+  await runtime.close()
+})
 
 it('withholds submission evidence if access changes during verification', async () => {
   const { runtime, ports, state, prepare } = setup()

@@ -176,14 +176,16 @@ export async function write(
     next: 'verify',
   }
   function failure(code: Failure): Result {
+    // Verification never authorizes replay. Cleanup independently fences the runtime.
+    const next = 'verify'
     return {
       v: 1,
       ok: false,
       phase: 'write',
       action,
-      receipt,
+      receipt: { ...receipt, next },
       code,
-      next: receipt.cleanup === 'clear' ? 'verify' : 'stop',
+      next,
     }
   }
   try {
