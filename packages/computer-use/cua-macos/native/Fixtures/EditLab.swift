@@ -1,0 +1,57 @@
+import AppKit
+
+// Two disposable documents with identically labelled fields. The parent can
+// simulate interference, but only AX can perform the writes under test.
+let app = NSApplication.shared
+app.setActivationPolicy(.regular)
+app.finishLaunching()
+func document(_ name: String, x: CGFloat) -> (NSWindow, NSTextView, NSTextView) {
+  let window = NSWindow(
+    contentRect: NSRect(x: x, y: 200, width: 360, height: 210),
+    styleMask: [.titled], backing: .buffered, defer: false)
+  window.title = name
+  window.isReleasedWhenClosed = false
+  func area(_ label: String, _ y: CGFloat) -> NSTextView {
+    let view = NSTextView(frame: NSRect(x: 12, y: y, width: 330, height: 84))
+    view.isRichText = false
+    view.setAccessibilityLabel(label)
+    window.contentView?.addSubview(view)
+    return view
+  }
+  let title = area("Heading", 110)
+  let body = area("Body", 12)
+  window.orderBack(nil)
+  return (window, title, body)
+}
+
+let other = document("Other", x: 460)
+other.2.string = "Protected draft"
+let target = document("Target", x: 70)
+target.0.makeKey()
+target.0.makeFirstResponder(target.2)
+let owner = getppid()
+Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
+  if getppid() != owner { exit(0) }
+}
+DispatchQueue.main.asyncAfter(deadline: .now() + 30) { exit(1) }
+func ready() {
+  FileHandle.standardOutput.write(Data([1]))
+}
+DispatchQueue.main.async {
+  ready()
+  DispatchQueue.global().async {
+    while let command = FileHandle.standardInput.readData(ofLength: 1).first {
+      DispatchQueue.main.sync {
+        switch command {
+        case 1: target.0.makeFirstResponder(target.1)
+        case 2: target.0.makeFirstResponder(target.2)
+        case 3: target.2.string = "User change"
+        default: exit(1)
+        }
+        ready()
+      }
+    }
+    exit(0)
+  }
+}
+app.run()

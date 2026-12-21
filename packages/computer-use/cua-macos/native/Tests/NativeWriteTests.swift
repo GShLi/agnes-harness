@@ -93,6 +93,30 @@ final class NativeWriteTests: XCTestCase {
     }
   }
 
+  func testTextContextRejectsFocusSelectionAndDocumentDrift() throws {
+    // Opaque identities only. No AX reads, applications or permissions needed.
+    let a = AXUIElementCreateApplication(getpid())
+    let b = AXUIElementCreateApplication(pid_t.max)
+    func snapshot(
+      window: AXUIElement = a, focus: AXUIElement = b, document: String = "é",
+      offset: Int = 2, length: Int = 0, purpose: String? = "type"
+    ) -> TextContext {
+      TextContext(
+        window: window, focus: focus, document: Array(document.utf16),
+        selection: NSRange(location: offset, length: length), purpose: purpose)
+    }
+    let captured = snapshot()
+    try captured.check(snapshot())
+    XCTAssertEqual(captured.caret, 2)
+    XCTAssertNil(snapshot(length: 1).caret)
+    for changed: TextContext? in [
+      nil, snapshot(window: b), snapshot(focus: a), snapshot(document: "e\u{301}"),
+      snapshot(length: 1), snapshot(offset: 0), snapshot(purpose: nil),
+    ] {
+      XCTAssertThrowsError(try captured.check(changed))
+    }
+  }
+
   func testTextWritesPreserveDraftsAndRequireLiteralUTF16Readback() throws {
     let poem = "月光\n落在河上"
     for role in [kAXTextAreaRole, kAXTextFieldRole] {
@@ -109,10 +133,31 @@ final class NativeWriteTests: XCTestCase {
         value: "", action: "set_value"))
     XCTAssertFalse(
       TextWrite.allowed(role: kAXTextFieldRole, subrole: nil, value: "draft", action: "type"))
-    XCTAssertEqual(try TextWrite.inserting(poem, into: "🥑!", at: 2), "🥑" + poem + "!")
-    XCTAssertThrowsError(try TextWrite.inserting(poem, into: "🥑!", at: 1))
-    XCTAssertThrowsError(try TextWrite.inserting(poem, into: "👩🏽‍💻", at: 2))
-    XCTAssertThrowsError(try TextWrite.inserting(poem, into: "", at: Int.max))
+    // Keep existing single-line drafts out of scope. Only an AX text area
+    // with a verified collapsed selection can accept an insertion into a draft.
+    XCTAssertTrue(
+      TextWrite.allowed(role: kAXTextAreaRole, subrole: nil, value: "draft", action: "type"))
+    XCTAssertFalse(
+      TextWrite.allowed(role: kAXTextAreaRole, subrole: nil, value: "draft", action: "set_value"))
+    try TextWrite.validate(poem, multiline: true)
+    let insertion = "月光👩🏽‍💻"
+    XCTAssertEqual(try TextWrite.inserting(insertion, into: "🥑!", at: 2), "🥑" + insertion + "!")
+    for lineBreak in ["\n", "\r", "\u{2028}", "\u{2029}", "\t"] {
+      XCTAssertThrowsError(try TextWrite.inserting("a" + lineBreak + "b", into: "🥑!", at: 2))
+      XCTAssertThrowsError(try TextWrite.validate(lineBreak, multiline: false))
+    }
+    XCTAssertThrowsError(try TextWrite.inserting(insertion, into: "🥑!", at: 1))
+    XCTAssertThrowsError(try TextWrite.inserting(insertion, into: "👩🏽‍💻", at: 2))
+    XCTAssertThrowsError(try TextWrite.inserting(insertion, into: "", at: Int.max))
+    for raw in [
+      CFRange(location: -1, length: 0), CFRange(location: 0, length: -1),
+      CFRange(location: 2, length: Int.max), CFRange(location: 2, length: 1),
+    ] {
+      XCTAssertThrowsError(try TextWrite.range(raw, in: "🥑e\u{301}"))
+    }
+    XCTAssertEqual(
+      try TextWrite.range(CFRange(location: 2, length: 2), in: "🥑e\u{301}"),
+      NSRange(location: 2, length: 2))
     XCTAssertTrue(TextWrite.emptyEvidence(.noValue, count: 0, caret: 0))
     for status: AXError in [.success, .cannotComplete, .attributeUnsupported, .apiDisabled] {
       XCTAssertFalse(TextWrite.emptyEvidence(status, count: 0, caret: 0))
