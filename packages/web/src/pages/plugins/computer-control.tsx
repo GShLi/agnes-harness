@@ -1,6 +1,7 @@
 import {
   Badge,
   Button,
+  Disclosure,
   Icon,
   IconButton,
   ListRow,
@@ -350,6 +351,30 @@ export function ComputerPage({ view }: { view: PluginView | undefined }) {
             </SettingsItem>
           ))}
         </SettingsGroup>
+        {state?.enabled &&
+          state.helper &&
+          !state.probeFailed &&
+          !failed &&
+          Object.values(state.permissions).includes(false) && (
+            <Disclosure
+              variant="plain"
+              summary={t('系统设置中已开启？', 'Already enabled in System Settings?')}
+            >
+              <SettingsItem
+                label={t('检查当前版本的授权', 'Check access for this version')}
+                description={t(
+                  '请先按系统提示退出并重新打开应用。若更新后仍未生效，开关可能对应旧版本。请仅在未生效的权限列表中移除 AGH Computer Use，再添加 ~/Applications/AGH Computer Use.app 并打开开关。',
+                  'Follow any macOS prompts to quit and reopen the app. After an update, the switch may still refer to an older build. In the affected permission list only, remove AGH Computer Use, then add ~/Applications/AGH Computer Use.app and turn it on.',
+                )}
+              >
+                {!guiding && (
+                  <Button disabled={!!busy} onClick={() => void run('status')}>
+                    {t('重新检测权限', 'Recheck permissions')}
+                  </Button>
+                )}
+              </SettingsItem>
+            </Disclosure>
+          )}
         <h3 className="plugins-page-builtin-label">{t('偏好设置', 'Preferences')}</h3>
         <SettingsGroup>
           <SettingsItem

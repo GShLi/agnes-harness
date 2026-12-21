@@ -1250,12 +1250,18 @@ it('offers only missing Mac grants and manages approved permissions without anot
       Array.from(panel.querySelectorAll('button')).filter((b) =>
         /申请权限|Request access/.test(b.textContent ?? ''),
       )
+    const help = () =>
+      Array.from(panel.querySelectorAll('button')).find((b) =>
+        /系统设置中已开启|Already enabled in System Settings/.test(b.textContent ?? ''),
+      )
+    expect(help()).toBeDefined()
     expect(grants()).toHaveLength(1)
     expect(request()).toHaveLength(1)
     await act(async () => request()[0]!.click())
     expect(settings).toHaveBeenCalledWith('permissions', 'screenRecording')
     expect(request()).toHaveLength(0)
     expect(grants()).toHaveLength(2)
+    expect(help()).toBeUndefined()
     await act(async () =>
       panel
         .querySelector<HTMLButtonElement>('button[aria-label^="Manage"],button[aria-label^="管理"]')!
@@ -1268,6 +1274,21 @@ it('offers only missing Mac grants and manages approved permissions without anot
     })
     expect(request()).toHaveLength(1)
     expect(grants()).toHaveLength(1)
+    const recovery = help()
+    if (!recovery) throw Error('Missing permission recovery after revocation')
+    await act(async () => recovery.click())
+    expect(recovery.getAttribute('aria-expanded')).toBe('true')
+    expect(panel.textContent).toContain('~/Applications/AGH Computer Use.app')
+    const recheck = Array.from(panel.querySelectorAll('button')).find((b) =>
+      /重新检测权限|Recheck permissions/.test(b.textContent ?? ''),
+    )
+    permissions.accessibility = true
+    if (!recheck) throw Error('Missing permission recheck')
+    await act(async () => recheck.click())
+    expect(request()).toHaveLength(0)
+    expect(grants()).toHaveLength(2)
+    expect(help()).toBeUndefined()
+    expect(settings).not.toHaveBeenCalledWith('permissions', 'accessibility')
   } finally {
     await act(async () => root.unmount())
     Reflect.deleteProperty(window, 'aghComputerUse')
