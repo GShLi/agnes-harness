@@ -19,6 +19,16 @@ final class NativeWriteTests: XCTestCase {
     XCTAssertFalse(DocumentRows.provesInsertion(prior, [3, 1, 2, 4], selected: [3]))
     XCTAssertFalse(DocumentRows.provesInsertion(prior, [3, 1, 4], selected: [3]))
     XCTAssertFalse(DocumentRows.provesInsertion(prior, [3, 1, 1], selected: [3]))
+    XCTAssertTrue(
+      DocumentRows.provesInsertion(prior, [4, 3, 1, 2], selected: [3]) { $0 == 4 && $1 == 3 })
+    XCTAssertFalse(
+      DocumentRows.provesInsertion(prior, [4, 3, 1, 2], selected: [3]) { _, _ in false })
+    XCTAssertFalse(
+      DocumentRows.provesInsertion(prior, [4, 1, 3, 2], selected: [3]) { _, _ in true })
+    XCTAssertFalse(
+      DocumentRows.provesInsertion(prior, [1, 3, 4, 2], selected: [3]) { _, _ in true })
+    XCTAssertFalse(
+      DocumentRows.provesInsertion(prior, [4, 3, 1, 2, 5], selected: [3]) { _, _ in true })
     // An editor newly visible in a partial snapshot does not prove a new document.
     XCTAssertFalse(NewDocument.changed(newWindow: false, before: nil, after: nil))
     XCTAssertFalse(NewDocument.changed(newWindow: false, before: "same", after: "same"))
@@ -103,6 +113,14 @@ final class NativeWriteTests: XCTestCase {
     XCTAssertThrowsError(try TextWrite.inserting(poem, into: "🥑!", at: 1))
     XCTAssertThrowsError(try TextWrite.inserting(poem, into: "👩🏽‍💻", at: 2))
     XCTAssertThrowsError(try TextWrite.inserting(poem, into: "", at: Int.max))
+    XCTAssertTrue(TextWrite.emptyEvidence(.noValue, count: 0, caret: 0))
+    for status: AXError in [.success, .cannotComplete, .attributeUnsupported, .apiDisabled] {
+      XCTAssertFalse(TextWrite.emptyEvidence(status, count: 0, caret: 0))
+    }
+    XCTAssertFalse(TextWrite.emptyEvidence(.noValue, count: nil, caret: 0))
+    XCTAssertFalse(TextWrite.emptyEvidence(.noValue, count: 1, caret: 0))
+    XCTAssertFalse(TextWrite.emptyEvidence(.noValue, count: 0, caret: nil))
+    XCTAssertFalse(TextWrite.emptyEvidence(.noValue, count: 0, caret: 1))
     XCTAssertTrue(TextWrite.matches(poem, poem))
     XCTAssertFalse(TextWrite.matches("é", "e\u{301}"))
     XCTAssertFalse(TextWrite.matches(poem, "月光"))

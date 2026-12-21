@@ -188,11 +188,28 @@ struct Control {
     // AX acceptance is delivery only. The caller must independently observe the effect.
   }
 
+  // An empty text view may report AXError.noValue. Require independent
+  // character and focus evidence before treating that specific reply as empty.
+  var textAreaValue: String? {
+    guard role == kAXTextAreaRole,
+      AXUIElementSetMessagingTimeout(node, 0.25) == .success
+    else { return nil }
+    var raw: CFTypeRef?
+    let status = AXUIElementCopyAttributeValue(node, kAXValueAttribute as CFString, &raw)
+    if status == .success { return raw as? String }
+    guard status == .noValue, raw == nil,
+      let count = node.read(kAXNumberOfCharactersAttribute) as? NSNumber,
+      CFGetTypeID(count) == CFNumberGetTypeID(),
+      TextWrite.emptyEvidence(status, count: Int(exactly: count), caret: insertionPoint)
+    else { return nil }
+    return ""
+  }
+
   private func editableValue() throws -> String {
     try validate()
     guard [kAXTextAreaRole, kAXTextFieldRole].contains(role),
       try role != kAXTextFieldRole || node.subrole() == nil,
-      let text = node.read(kAXValueAttribute) as? String
+      let text = role == kAXTextAreaRole ? textAreaValue : node.read(kAXValueAttribute) as? String
     else { throw Refusal.forbidden }
     return text
   }
@@ -252,6 +269,10 @@ extension Control {
 }
 
 enum TextWrite {
+  static func emptyEvidence(_ status: AXError, count: Int?, caret: Int?) -> Bool {
+    status == .noValue && count == 0 && caret == 0
+  }
+
   static func allowed(role: String, subrole: String?, value: String, action: String) -> Bool {
     guard subrole != kAXSecureTextFieldSubrole, value.utf8.count <= 65536,
       role == kAXTextAreaRole || (role == kAXTextFieldRole && subrole == nil && value.isEmpty)

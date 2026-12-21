@@ -7,12 +7,47 @@ struct DocumentRows {
   private let rows: [AXUIElement]
   private let selection: [AXUIElement]
 
-  static func provesInsertion<T: Hashable>(_ before: [T], _ after: [T], selected: [T]) -> Bool {
-    guard selected.count == 1, let row = selected.first,
-      after.count == before.count + 1, !before.contains(row)
+  static func provesInsertion<T: Hashable>(
+    _ before: [T], _ after: [T], selected: [T],
+    grouped: (T, T) -> Bool = { _, _ in false }
+  ) -> Bool {
+    guard selected.count == 1, let row = selected.first, !before.contains(row),
+      let index = after.firstIndex(of: row), Set(after).count == after.count
     else { return false }
     let old = Set(before)
-    return old.count == before.count && Set(after) == old.union([row])
+    guard old.count == before.count, old.isSubset(of: Set(after)) else { return false }
+    if after.count == before.count + 1 { return true }
+    // Some tables insert a static section heading immediately before the
+    // first document of a new group. Two ordinary rows remain ambiguous.
+    guard after.count == before.count + 2, index > 0, !old.contains(after[index - 1])
+    else { return false }
+    return grouped(after[index - 1], row)
+  }
+
+  private static func grouped(
+    _ header: AXUIElement, _ document: AXUIElement, in window: WindowRef
+  ) -> Bool {
+    func shape(_ row: AXUIElement, childRole: String, actionable: Bool) -> Bool {
+      guard row.read(kAXRoleAttribute) as? String == kAXRowRole,
+        let cells = row.read(kAXChildrenAttribute) as? [AXUIElement],
+        cells.count == 1, let cell = cells.first,
+        cell.read(kAXRoleAttribute) as? String == kAXCellRole,
+        let children = cell.read(kAXChildrenAttribute) as? [AXUIElement],
+        children.count == 1, let child = children.first,
+        child.read(kAXRoleAttribute) as? String == childRole
+      else { return false }
+      for node in [row, cell, child] {
+        guard node.belongs(to: window.owner.pid), node.same(kAXWindowAttribute, window.ax)
+        else { return false }
+        var names: CFArray?
+        guard AXUIElementCopyActionNames(node, &names) == .success, let names,
+          (CFArrayGetCount(names) > 0) == actionable
+        else { return false }
+      }
+      return true
+    }
+    return shape(header, childRole: kAXStaticTextRole, actionable: false)
+      && shape(document, childRole: kAXRowRole, actionable: true)
   }
 
   private init?(_ table: AXUIElement, _ window: WindowRef) {
@@ -43,7 +78,9 @@ struct DocumentRows {
 
   func inserted(in window: WindowRef) -> DocumentRows? {
     guard let next = DocumentRows(table, window),
-      Self.provesInsertion(rows, next.rows, selected: next.selection)
+      Self.provesInsertion(rows, next.rows, selected: next.selection, grouped: {
+        Self.grouped($0, $1, in: window)
+      })
     else { return nil }
     return next
   }

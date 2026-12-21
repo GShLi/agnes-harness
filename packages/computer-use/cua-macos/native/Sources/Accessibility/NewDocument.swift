@@ -187,7 +187,7 @@ struct CreatedEditor {
       && editor.read(kAXRoleAttribute) as? String == kAXTextAreaRole
       && (try? editor.subrole() != kAXSecureTextFieldSubrole) == true
       && editor.enabled(for: kAXTextAreaRole)
-      && editor.read(kAXValueAttribute) as? String == ""
+      && Control(window: w, node: editor, role: kAXTextAreaRole, depth: 0).textAreaValue == ""
       && AXUIElementIsAttributeSettable(editor, kAXValueAttribute as CFString, &writable) == .success
       && writable.boolValue
   }

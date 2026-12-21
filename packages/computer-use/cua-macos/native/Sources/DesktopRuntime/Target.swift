@@ -64,8 +64,12 @@ struct ElementState {
     let title = node.read(kAXTitleAttribute) as? String
     rawLabel = title?.isEmpty == false ? title : node.read(kAXDescriptionAttribute) as? String
     label = short(rawLabel)
-    let raw = node.read(kAXValueAttribute)
-    value = (raw as? String) ?? (raw as? NSNumber)?.stringValue
+    if control.role == kAXTextAreaRole {
+      value = control.textAreaValue
+    } else {
+      let raw = node.read(kAXValueAttribute)
+      value = (raw as? String) ?? (raw as? NSNumber)?.stringValue
+    }
     pressed = enabled && node.actions().contains(kAXPressAction)
     frame = node.bounds
     insertionPoint = control.insertionPoint
