@@ -71,10 +71,12 @@ export function computerAccess(home, storage, settings, ask, visible) {
     check(/^[a-f0-9]{64}$/.test(challenge) && Array.isArray(apps) && apps.length > 0 && apps.length <= 256)
     const revision = generation
     const { mode } = read()
-    const options = apps.map(({ name, bundle, identity, strong, running }, index) => {
+    const options = apps.map(({ name, bundle, identity, strong, running, alternateName }, index) => {
       check(
         typeof name === 'string' &&
           name.length <= 255 &&
+          (alternateName === undefined ||
+            (typeof alternateName === 'string' && alternateName.length <= 255)) &&
           typeof bundle === 'string' &&
           bundle.length <= 255 &&
           /^[a-f0-9]{64}$/.test(identity) &&
@@ -82,16 +84,25 @@ export function computerAccess(home, storage, settings, ask, visible) {
           (running === undefined || typeof running === 'boolean') &&
           (running !== false || strong),
       )
-      return { name, bundle, strong, running, index, id: hash(JSON.stringify([actor, mode, identity])) }
+      const labels = [name, bundle, ...(alternateName ? [alternateName] : [])].map((s) => s.toLowerCase())
+      return {
+        name,
+        bundle,
+        labels,
+        strong,
+        running,
+        index,
+        id: hash(JSON.stringify([actor, mode, identity])),
+      }
     })
-    const needle = query.trim().toLocaleLowerCase()
-    const same = (app) => [app.name, app.bundle].some((s) => s.toLocaleLowerCase() === needle)
+    const needle = query.trim().toLowerCase()
+    const same = (app) => app.labels.includes(needle)
     const matches = options.filter(same)
     const candidates = !needle
       ? options
       : matches.length
         ? matches
-        : options.filter((app) => [app.name, app.bundle].some((s) => s.toLocaleLowerCase().includes(needle)))
+        : options.filter((app) => app.labels.some((s) => s.includes(needle)))
     const choices = candidates.filter(
       (app) =>
         app.running !== false ||

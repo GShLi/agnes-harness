@@ -1,4 +1,5 @@
 #if DEBUG || AGH_RELEASE
+  import AppKit
   import CryptoKit
   import XCTest
 
@@ -100,6 +101,25 @@
     }
 
     #if DEBUG
+      // Compare public code metadata only. Never open Notes or inspect its windows.
+      func testRunningNotesMatchesTheInstallationOfferedBeforeLaunch() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["AGH_CUA_NOTES_IDENTITY"] == "1")
+        let id = "com.apple.Notes"
+        let live = try XCTUnwrap(
+          NSRunningApplication.runningApplications(withBundleIdentifier: id).first)
+        let process = try XCTUnwrap(ProcessRef(live))
+        let record = try XCTUnwrap(
+          DesktopInstallation.discover(
+            limit: 255, active: [], domains: [.system]
+          ).first { $0.app.bundle == id })
+        let signature = DesktopApproval.identity(process)
+        XCTAssertTrue(signature.strong)
+        XCTAssertEqual(record.app.identity, signature.id)
+        if #available(macOS 15.4, *) {
+          XCTAssertEqual(record.app.name, live.localizedName)
+        }
+      }
+
       // Only authenticate the peer. Never send an approval or read its decisions.
       func testRunningDevelopmentDesktopPeer() throws {
         guard let socket = ProcessInfo.processInfo.environment["AGH_CUA_DESKTOP_TEST_SOCKET"] else {
@@ -114,6 +134,12 @@
       let apps = DesktopInstallation.discover(
         limit: 255, active: ["com.apple.Safari"], domains: [.system])
       XCTAssertFalse(apps.contains { $0.app.bundle == "com.apple.Safari" })
+      if #available(macOS 15.4, *) {
+        let notes = try XCTUnwrap(Bundle(path: "/System/Applications/Notes.app"))
+        XCTAssertEqual(
+          DesktopInstallation.displayName(
+            notes, fallback: "Notes", languages: ["zh-Hans-CN"]), "备忘录")
+      }
       let editor = try XCTUnwrap(apps.first { $0.app.bundle == "com.apple.TextEdit" })
       XCTAssertTrue(editor.app.strong)
       XCTAssertEqual(editor.app.running, false)
@@ -151,6 +177,12 @@
 
     func testLaunchRequiresUniqueQueryFreshOfferAndTrustedDesktop() throws {
       let offer = try DesktopOffer(apps: [installed, running])
+      var localized = installed
+      localized.alternateName = "示例"
+      let translated = try DesktopOffer(apps: [localized, running])
+      XCTAssertEqual(try translated.authorize(reply(translated, query: "示例")) { _ in }, 0)
+      let ambiguous = try DesktopOffer(apps: [localized, localized])
+      XCTAssertThrowsError(try ambiguous.authorize(reply(ambiguous, query: "示例")) { _ in })
       let valid = try reply(offer, query: " Example ")
       XCTAssertEqual(
         try offer.authorize(valid) {

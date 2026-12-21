@@ -245,6 +245,13 @@ it('binds saved approvals to verified identities, mode and actor, and rejects la
   expect(await reopened.authorize(launch, signal)).toEqual({ error: 'ACCESS_CANCELLED' })
   term = 'session'
   expect(await reopened.authorize(launch, signal)).toMatchObject({ launch: true, query: 'Example' })
+  offer.apps[0].name = '示例'
+  offer.apps[0].bundle = 'org.editor'
+  offer.apps[0].alternateName = 'Example'
+  launch.offer = JSON.stringify(offer)
+  for (const query of ['示例', 'Example']) {
+    expect(await reopened.authorize({ ...launch, query }, signal)).toMatchObject({ launch: true, query })
+  }
   term = 'cancel'
   const channel = await reopened.authorize(request('new'), signal)
   channel.commit()

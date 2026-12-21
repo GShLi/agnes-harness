@@ -57,6 +57,19 @@
       return result
     }
 
+    // A headless helper can default to English even on a localized desktop.
+    static func displayName(_ package: Bundle, fallback: String, languages: [String]) -> String {
+      if #available(macOS 15.4, *) {
+        for key in ["CFBundleDisplayName", "CFBundleName"] {
+          let label = package.localizedString(
+            forKey: key, value: nil, table: "InfoPlist",
+            localizations: languages.map { Locale.Language(identifier: $0) })
+          if label != key && !short(label).isEmpty { return short(label) }
+        }
+      }
+      return short(fallback)
+    }
+
     private static func inspect(_ url: URL, bundle: String, full: Bool) -> Self? {
       var disk: SecStaticCode?
       var requirement: SecRequirement?
@@ -79,9 +92,11 @@
       let name =
         package.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
         ?? package.object(forInfoDictionaryKey: "CFBundleName") as? String ?? bundle
+      let label = displayName(package, fallback: name, languages: Locale.preferredLanguages)
+      let base = short(package.infoDictionary?["CFBundleName"] as? String ?? name)
       let app = DesktopOffer.App(
-        name: short(name), bundle: bundle, identity: id, strong: true,
-        running: false)
+        name: label, bundle: bundle, identity: id, strong: true,
+        running: false, alternateName: base.isEmpty || base == label ? nil : base)
       return Self(app: app, url: url)
     }
 

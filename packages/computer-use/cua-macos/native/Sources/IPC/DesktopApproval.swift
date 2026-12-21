@@ -24,10 +24,13 @@
       var disk: SecStaticCode?
       var requirement: SecRequirement?
       let flags = SecCSFlags()
+      // Match discovery's whole-bundle reference. A universal app can run a
+      // different architecture than the one selected by a path lookup.
+      let all = SecCSFlags(rawValue: kSecCSUseAllArchitectures)
       let attrs = [kSecGuestAttributePid as String: NSNumber(value: target.pid)]
       guard
         SecCodeCopyGuestWithAttributes(nil, attrs as CFDictionary, flags, &code) == errSecSuccess,
-        let code, SecCodeCopyStaticCode(code, flags, &disk) == errSecSuccess, let disk,
+        let code, SecCodeCopyStaticCode(code, all, &disk) == errSecSuccess, let disk,
         SecRequirementCreateWithString("anchor apple generic" as CFString, flags, &requirement)
           == errSecSuccess,
         SecCodeCheckValidity(code, flags, requirement) == errSecSuccess,
@@ -47,9 +50,11 @@
       let running = try list.map { target in
         let name = try target.validate().localizedName ?? target.bundle
         let identity = identity(target)
+        let base = short(Bundle(url: target.location)?.infoDictionary?["CFBundleName"] as? String)
         return DesktopOffer.App(
           name: short(name), bundle: target.bundle, identity: identity.id,
-          strong: identity.strong, running: true)
+          strong: identity.strong, running: true,
+          alternateName: base.isEmpty || base == short(name) ? nil : base)
       }
       let installed = DesktopInstallation.discover(limit: 255 - list.count)
       let offer = try DesktopOffer(apps: running + installed.map(\.app))

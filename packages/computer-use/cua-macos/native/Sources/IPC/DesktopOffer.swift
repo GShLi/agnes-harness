@@ -9,6 +9,7 @@
       let name, bundle, identity: String
       let strong: Bool
       let running: Bool?
+      var alternateName: String? = nil
     }
     private struct Payload: Encodable {
       let `protocol` = 2
@@ -43,7 +44,7 @@
           && !needle.contains(":") && !needle.contains("\\"))
       let choices = apps.indices.filter { apps[$0].running != nil }
       func labels(_ i: Int) -> [String] {
-        [apps[i].name.lowercased(), apps[i].bundle.lowercased()]
+        [apps[i].name, apps[i].bundle, apps[i].alternateName].compactMap { $0?.lowercased() }
       }
       let exact = choices.filter { labels($0).contains(needle) }
       let matches =
