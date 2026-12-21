@@ -26,11 +26,16 @@ function bridge() {
     for (const stream of [desktop, pipe, helper]) stream.destroy()
   })
   const signal = AbortSignal.timeout(2000)
-  async function offer(protocol: number, address = endpoint.address) {
-    if (protocol === 2)
+  async function offer(protocol: number, address = endpoint.address, extra = {}) {
+    if (protocol === 3)
       desktop.once('data', () => {
         desktop.write(
-          JSON.stringify({ mode: 'step', signature: 'decision', endpoint: { ...endpoint, address } }) + '\n',
+          JSON.stringify({
+            mode: 'step',
+            signature: 'decision',
+            endpoint: { ...endpoint, address },
+            ...extra,
+          }) + '\n',
         )
       })
     helper.write(JSON.stringify({ protocol }) + '\n')
@@ -42,7 +47,7 @@ function bridge() {
 it('keeps an application decision inactive until native readiness and revokes on disconnect', async () => {
   const { approval, desktop, helper, offer, stop, host } = bridge()
   const response = once(helper, 'data')
-  const ready = await offer(2)
+  const ready = await offer(3)
   expect(JSON.parse(String((await response)[0]))).toEqual({
     mode: 'step',
     signature: 'decision',
@@ -61,7 +66,28 @@ it('keeps an application decision inactive until native readiness and revokes on
 
 it('rejects outdated helpers and decisions for a different endpoint', async () => {
   const { approval, offer } = bridge()
-  await expect(offer(1)).rejects.toThrow('DESKTOP_UPDATE_REQUIRED')
-  await expect(offer(2, 'other')).rejects.toThrow('PAIRING_INCOMPLETE')
+  await expect(offer(2)).rejects.toThrow('DESKTOP_UPDATE_REQUIRED')
+  await expect(offer(3, 'other')).rejects.toThrow('PAIRING_INCOMPLETE')
   expect(approval.current()).toBe(false)
+})
+
+it('rejects a launch decision in place of discovery', async () => {
+  const { approval, offer } = bridge()
+  await expect(offer(3, 'owner', { launch: true, query: 'Editor' })).rejects.toThrow('PAIRING_INCOMPLETE')
+  expect(approval.current()).toBe(false)
+})
+
+it('discards a launch on abort and cannot use it in a later call', async () => {
+  const { approval, desktop, offer } = bridge()
+  const ready = await offer(3, 'owner', { launch: false, query: 'Editor' })
+  desktop.once('data', () => desktop.write('{"live":true}\n'))
+  await ready()
+  const controller = new AbortController()
+  const request = once(desktop, 'data')
+  const decision = approval.launch('a'.repeat(64), controller.signal)
+  await request
+  controller.abort()
+  await expect(decision).rejects.toThrow('PAIRING_INCOMPLETE')
+  expect(approval.current()).toBe(false)
+  await expect(approval.launch('a'.repeat(64), AbortSignal.timeout(100))).rejects.toThrow()
 })

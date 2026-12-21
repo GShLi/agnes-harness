@@ -247,9 +247,9 @@ it('binds saved approvals to verified identities, mode and actor, and rejects la
     actor,
     query: 'Example',
     offer: JSON.stringify({
-      protocol: 2,
+      protocol: 3,
       challenge: (++challenge).toString(16).padStart(64, '0'),
-      apps: [{ name: 'Example', bundle: 'org.example', identity: '0'.repeat(64), strong }],
+      apps: [{ name: 'Example', bundle: 'org.example', identity: '0'.repeat(64), strong, running: true }],
     }),
   })
   const signal = new AbortController().signal
@@ -288,8 +288,16 @@ it('binds saved approvals to verified identities, mode and actor, and rejects la
   term = 'cancel'
   const reopened = open()
   expect((await reopened.authorize(request('new'), signal)).publicKey).not.toBe(saved.publicKey)
+  const rememberedInstall = request('new')
+  const rememberedOffer = JSON.parse(rememberedInstall.offer)
+  rememberedOffer.apps[0].running = false
+  rememberedInstall.offer = JSON.stringify(rememberedOffer)
+  const stopped = await reopened.authorize(rememberedInstall, signal)
+  expect(stopped.launch).toBe(false)
+  stopped.commit()
+  expect(await stopped.openOnce('a'.repeat(64))).toEqual({ error: 'ACCESS_CANCELLED' })
   expect(await reopened.authorize(request('new', true, 'other'), signal)).toHaveProperty('error')
-  const launch = request('new')
+  const launch = request('new', true, 'unsaved')
   const offer = JSON.parse(launch.offer)
   offer.apps[0].running = false
   launch.offer = JSON.stringify(offer)
@@ -297,13 +305,27 @@ it('binds saved approvals to verified identities, mode and actor, and rejects la
   term = 'session'
   offer.challenge = 'f'.repeat(64)
   launch.offer = JSON.stringify(offer)
-  expect(await reopened.authorize(launch, signal)).toMatchObject({ launch: true, query: 'Example' })
+  const selection = await reopened.authorize(launch, signal)
+  expect(selection).toMatchObject({ launch: false, query: 'Example' })
+  selection.commit()
+  term = 'cancel'
+  expect(await selection.openOnce('a'.repeat(64))).toEqual({ error: 'ACCESS_CANCELLED' })
+  term = 'session'
   offer.apps[0].name = '示例'
   offer.apps[0].bundle = 'org.editor'
   offer.apps[0].alternateName = 'Example'
   launch.offer = JSON.stringify(offer)
   for (const query of ['示例', 'Example']) {
-    expect(await reopened.authorize({ ...launch, query }, signal)).toMatchObject({ launch: true, query })
+    const selected = await reopened.authorize({ ...launch, query }, signal)
+    expect(selected).toMatchObject({ launch: false, query })
+    selected.commit()
+    term = 'once'
+    const operation = 'b'.repeat(64)
+    const open = await selected.openOnce(operation)
+    expect(open).toMatchObject({ launch: true, operation })
+    expect(open.signature).not.toBe(selected.signature)
+    await expect(selected.openOnce(operation)).rejects.toThrow()
+    term = 'session'
   }
   term = 'cancel'
   const channel = await reopened.authorize(request('new'), signal)
@@ -374,7 +396,7 @@ it.skipIf(process.platform !== 'darwin')(
           return undefined
         }
       })
-      .toBe(2)
+      .toBe(3)
     const { token, endpoint } = JSON.parse(readFileSync(locator, 'utf8'))
     expect(endpoint.kind).toBe('macos-unix')
     const socket = endpoint.address
@@ -387,7 +409,7 @@ it.skipIf(process.platform !== 'darwin')(
       client.write(JSON.stringify(payload) + '\n')
       return done
     }
-    const request = (session: string, protocol = 2) => ({
+    const request = (session: string, protocol = 3) => ({
       token,
       actor: 'tester',
       session,
@@ -413,6 +435,25 @@ it.skipIf(process.platform !== 'darwin')(
     expect(await verify(result)).toBe('')
     expect(JSON.parse(await send(client, { accepted: true }))).toEqual({ live: true })
     client.destroy()
+    const stopped = connect()
+    const discovery = request('stopped')
+    const catalog = JSON.parse(discovery.offer)
+    catalog.apps[0].running = false
+    discovery.offer = JSON.stringify(catalog)
+    const selection = JSON.parse(await send(stopped, discovery))
+    expect(selection.launch).toBe(false)
+    expect(await verify(selection)).toBe('1')
+    expect(JSON.parse(await send(stopped, { accepted: true }))).toEqual({ live: true })
+    choice = 'once'
+    const operation = 'e'.repeat(64)
+    const intent = JSON.parse(await send(stopped, { reason: 'launch', operation }))
+    expect(intent).toMatchObject({ launch: true, operation })
+    visible = false
+    expect(await verify(intent)).toBe('')
+    visible = true
+    expect(await verify(intent)).toBe('')
+    stopped.destroy()
+    choice = 'session'
     const stale = connect()
     const pending = JSON.parse(await send(stale, request('two')))
     visible = false

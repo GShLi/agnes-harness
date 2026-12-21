@@ -288,6 +288,16 @@ extension Desktop {
     _ version: String, _ operation: String, _ effect: String, _ actionID: String,
     _ epoch: Int, _ content: String?
   ) throws {
+    try Self.verifyToken(
+      key, p, connection, lease, id, version, operation, effect, actionID, epoch, content)
+  }
+
+  static func verifyToken(
+    _ key: SymmetricKey,
+    _ p: Object, _ connection: String, _ lease: String, _ id: String,
+    _ version: String, _ operation: String, _ effect: String, _ actionID: String,
+    _ epoch: Int, _ content: String?
+  ) throws {
     let binding = [
       "agh-execute-v1", connection, lease, id, version, operation, effect, actionID,
       try p.string("subjectRevision"), String(epoch), sha(Data((content ?? "").utf8)),
