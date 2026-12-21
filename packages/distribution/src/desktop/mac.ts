@@ -7,11 +7,12 @@ import { AGH_DIR } from '@agnes/protocol'
 import { consoleSession, demo } from './mac-console.js'
 import { probe, scopedPayload, withLease } from './mac-device.js'
 import { requireSafe } from './mac-files.js'
+import type { HandoffViewer } from './mac-handoff-control.js'
 import { type MacPayload, macArchitecture, macInstaller } from './mac-install.js'
 import { macNativeAction as createNativeAction } from './mac-row.js'
 import { type VerifiedMac, withMacSession } from './mac-session.js'
 
-export type { MacPayload }
+export type { HandoffViewer, MacPayload }
 
 type Command =
   | 'install'
@@ -189,6 +190,6 @@ export async function runMacCommand(command: Command, payload: MacPayload, io: I
   }
 }
 
-export function macNativeAction(payload: MacPayload, profile: string, home: string) {
-  return createNativeAction(scopedPayload(payload, { profile, home }), profile, home)
+export function macNativeAction(payload: MacPayload, profile: string, home: string, viewer?: HandoffViewer) {
+  return createNativeAction(scopedPayload(payload, { profile, home }), profile, home, viewer)
 }

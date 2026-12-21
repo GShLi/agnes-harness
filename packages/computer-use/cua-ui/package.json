@@ -6,6 +6,7 @@
   "private": true,
   "exports": {
     ".": "./src/index.ts",
+    "./handoff": "./src/conversation/HandoffControls.tsx",
     "./viewer": "./src/conversation/DesktopEvidenceImage.tsx"
   },
   "scripts": {

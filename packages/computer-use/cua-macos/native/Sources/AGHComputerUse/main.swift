@@ -29,6 +29,8 @@ case ["--self-test"]:
       try PermissionGuideController.check()
       print("agh-cu-guide-v1")
     } catch { exit(77) }
+  case ["--handoff"], ["--handoff-paused"]:
+    print(MainActor.assumeIsolated { handoffChoice(paused: CommandLine.arguments[1] == "--handoff-paused") })
   case ["--key-watch"]:
     do { try KeyWatch.run() } catch { exit(77) }
   case ["--desktop-session"]:

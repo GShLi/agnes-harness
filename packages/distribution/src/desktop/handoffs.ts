@@ -6,7 +6,7 @@ type State = Handoff['state']
 const transitions: Record<State, readonly State[]> = {
   waiting_for_user: ['paused', 'resuming', 'revoked', 'cancelled', 'expired'],
   paused: ['waiting_for_user', 'revoked', 'cancelled', 'expired'],
-  resuming: ['completed', 'revoked', 'cancelled', 'expired'],
+  resuming: ['paused', 'completed', 'revoked', 'cancelled', 'expired'],
   completed: [],
   expired: [],
   revoked: [],
@@ -72,7 +72,7 @@ export function createDesktopHandoffs(store: PersistenceMetadataNamespace, now =
     async advance(ctx, id, revision, epoch, to) {
       return store.transaction(() => {
         const h = load(ctx, id)
-        if (h.state === 'expired') return h
+        if (h.state === 'expired' || h.state === 'revoked') return h
         requireCurrent(h.revision === revision && h.cancelEpoch === epoch && epoch === ctx.cancelEpoch)
         const updated = next(h, to)
         store.set(key(ctx, id), updated)
@@ -104,5 +104,21 @@ export function createDesktopHandoffs(store: PersistenceMetadataNamespace, now =
       return { revision: current.revision, state: current.state }
     }
   }
-  return { ...ports, resolver }
+  function extend(ctx: Call, snapshot: Handoff) {
+    return store.transaction(() => {
+      const h = load(ctx, snapshot.id)
+      if (h.state !== 'waiting_for_user' && h.state !== 'paused') return h
+      requireCurrent(
+        h.revision === snapshot.revision &&
+          h.cancelEpoch === ctx.cancelEpoch &&
+          h.cancelEpoch === snapshot.cancelEpoch &&
+          h.expiresAt === snapshot.expiresAt,
+      )
+      const expiresAt = new Date(Date.parse(h.expiresAt) + 30 * 60_000).toISOString()
+      const updated = { ...h, revision: h.revision + 1, expiresAt }
+      store.set(key(ctx, h.id), updated)
+      return updated
+    })
+  }
+  return { ...ports, resolver, extend }
 }

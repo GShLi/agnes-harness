@@ -33,11 +33,32 @@ function open(home: string) {
     db.exec(`PRAGMA trusted_schema=OFF;
       CREATE TABLE IF NOT EXISTS handoffs (
         id TEXT PRIMARY KEY, binding TEXT NOT NULL, grantRevision INTEGER NOT NULL, record TEXT NOT NULL
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS handoff_inputs (
+        principal TEXT PRIMARY KEY, seq INTEGER NOT NULL
       ) STRICT`)
     return db
   } catch (error) {
     db.close()
     throw error
+  }
+}
+
+type Principal = { org: string; actor: string; session: string; lane: string }
+function principal(profile: string, { org, actor, session, lane }: Principal) {
+  return digest([profile, org, actor, session, lane])
+}
+
+// The direct user event, unlike a tool ID or connection generation, survives
+// a Host restart. No further computer access from this event after parking.
+export function afterHandoff(home: string, profile: string, id: Principal, seq: number) {
+  if (!present(join(home, 'mac-handoffs'))) return true
+  const db = open(home)
+  try {
+    const row = db.prepare('SELECT seq FROM handoff_inputs WHERE principal=?').get(principal(profile, id))
+    return !row || (typeof row.seq === 'number' && Number.isSafeInteger(seq) && seq > row.seq)
+  } finally {
+    db.close()
   }
 }
 
@@ -73,7 +94,12 @@ function validate(h: Handoff) {
 
 // revision must be monotonic across revoke/regrant and plugin retirement.
 // No live references, inputs, approvals or callback functions survive a restart.
-export function createMacHandoffs(home: string, revision: Revision, now = Date.now) {
+export function createMacHandoffs(
+  home: string,
+  revision: Revision,
+  now = Date.now,
+  source?: { org: string; seq(tool: string): number | undefined },
+) {
   const db = open(home)
   const read = db.prepare('SELECT * FROM handoffs WHERE id=?')
   const save = db.prepare(`INSERT INTO handoffs VALUES (?,?,?,?)
@@ -129,6 +155,15 @@ export function createMacHandoffs(home: string, revision: Revision, now = Date.n
         validate(h)
         const grant = h.revision === 1 ? revision(call, h.appIdentity) : read.get(key)?.grantRevision
         check(typeof grant === 'number' && Number.isSafeInteger(grant) && grant > 0)
+        if (source && h.revision === 1) {
+          const seq = source.seq(call.toolUseId)
+          check(typeof seq === 'number' && Number.isSafeInteger(seq) && seq > 0)
+          const result = db
+            .prepare(`INSERT INTO handoff_inputs VALUES (?,?)
+            ON CONFLICT(principal) DO UPDATE SET seq=excluded.seq WHERE seq < excluded.seq`)
+            .run(principal(call.profile, { ...call, org: source.org }), seq)
+          check(result.changes === 1)
+        }
         save.run(key, binding, grant, JSON.stringify(h))
         if (['revoked', 'expired', 'cancelled', 'paused'].includes(h.state))
           invalidate = waking.get(wakeKey(h))
@@ -163,7 +198,12 @@ export function createMacHandoffs(home: string, revision: Revision, now = Date.n
       const remaining = Date.parse(claim.expiresAt) - now()
       if (remaining <= 0) return
       const stop = new AbortController()
-      const abort = AbortSignal.any([signal, stop.signal, lifetime.signal, AbortSignal.timeout(remaining)])
+      const abort = AbortSignal.any([
+        signal,
+        stop.signal,
+        lifetime.signal,
+        AbortSignal.timeout(Math.min(remaining, 2147483647)),
+      ])
       const key = wakeKey(claim)
       waking.set(key, stop)
       // Recheck after each asynchronous rebind, before asking Core to wake a live turn.
@@ -180,13 +220,16 @@ export function createMacHandoffs(home: string, revision: Revision, now = Date.n
       try {
         if ((await current()) && !abort.aborted) await resume(claim, abort, current)
       } finally {
-        waking.delete(key)
+        if (waking.get(key) === stop) waking.delete(key)
       }
     })
   }
   return {
     ...ports,
     resolver,
+    extend(call: Call, h: Handoff) {
+      return forCall(call).extend(call, h)
+    },
     close() {
       lifetime.abort()
       if (db.isOpen) db.close()
