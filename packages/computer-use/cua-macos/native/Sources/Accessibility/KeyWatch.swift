@@ -44,10 +44,16 @@ public final class KeyWatch {
     let shift: Bool
     let hold: Int
     var paste: Bool? = nil
+    var pointer: PointerPair? = nil
 
     var current: Bool { ProcessRef.started(target) == launched }
     var valid: Bool {
-      parent > 1 && target > 1 && target != parent && tag > 0 && (1...1000).contains(hold)
+      guard parent > 1, target > 1, target != parent, tag > 0 else { return false }
+      if let pointer {
+        return paste == nil && code == 0 && !shift && pointer.valid
+          && (1...(pointer.end == nil ? 1500 : 2000)).contains(hold)
+      }
+      return (1...1000).contains(hold)
         && (paste == true
           ? !shift && hold == 1 && (try? KeyboardLayout.current().commandCode("v")) == code
           : [CGKeyCode(kVK_LeftArrow), CGKeyCode(kVK_RightArrow)].contains(code))
@@ -99,7 +105,11 @@ public final class KeyWatch {
     self.child = child
     guard config.parent == getpid(), config.valid, config.current, let own = Self.identity(getpid())
     else { throw Refusal.unavailable }
-    down = try PairReceipt(tag: config.tag).pair(config.code, shift: config.shift, paste: config.paste == true).0
+    if let pair = config.pointer {
+      down = try pair.event(pair.button.down, at: pair.start, tag: config.tag)
+    } else {
+      down = try PairReceipt(tag: config.tag).pair(config.code, shift: config.shift, paste: config.paste == true).0
+    }
     var sockets: [Int32] = [-1, -1]
     guard socketpair(AF_UNIX, SOCK_STREAM, 0, &sockets) == 0 else { throw Refusal.unavailable }
     let peer = FileHandle(fileDescriptor: sockets[1], closeOnDealloc: true)
@@ -117,7 +127,7 @@ public final class KeyWatch {
   var ready: Bool {
     child.isRunning && config.current && CGPreflightPostEventAccess()
       && CGPreflightListenEventAccess()
-      && (try? KeyboardPlan.released(config.code)) != nil
+      && (config.pointer == nil ? (try? KeyboardPlan.released(config.code)) != nil : PointerPair.released)
   }
 
   func post() {
@@ -125,6 +135,27 @@ public final class KeyWatch {
     down.timestamp = DispatchTime.now().uptimeNanoseconds
     down.postToPid(config.target)
   }
+  private var acceptedDrag = false
+  func drag(to point: CGPoint, check: () -> Bool) -> Bool {
+    if !acceptedDrag {
+      guard link.read(60) == Data([4]) else { return false }
+      acceptedDrag = true
+    }
+    guard let pair = config.pointer, pair.end != nil,
+      let event = try? pair.event(pair.button.drag, at: point, tag: config.tag),
+      ready, check(), link.send(Data([1])) else { return false }
+    event.timestamp = DispatchTime.now().uptimeNanoseconds
+    event.postToPid(config.target)
+    return true
+  }
+  func pointerAck() -> KeyGuardian.Result {
+    var response = link.read(260)
+    // Cancellation may arrive before the first motion consumed the down.
+    if response == Data([4]) { response = link.read(200) }
+    guard let ack = response, config.current, PointerPair.released else { return .isolated }
+    return ack == Data([2]) ? .completed : ack == Data([3]) ? .interrupted : .isolated
+  }
+
   func heartbeat() { _ = link.send(Data([1])) }
   func end() { link.end() }
   func confirmed() -> Bool { link.read(260) == Data([2]) && config.current }
@@ -143,6 +174,9 @@ public final class KeyWatch {
     let (link, config) = try receive()
     guard CGPreflightPostEventAccess(), CGPreflightListenEventAccess() else {
       throw Refusal.unavailable
+    }
+    if let pointer = config.pointer {
+      return try PointerReceipt.run(link, config: config, pair: pointer)
     }
     let receipt = PairReceipt(sender: config.parent, tag: config.tag)
     let up = try receipt.pair(config.code, shift: config.shift, paste: config.paste == true).1
@@ -166,7 +200,7 @@ public final class KeyWatch {
   // Main thread of the watcher. Keep pumping the PID-local tap even if
   // the sender is stuck inside postToPid, suspended, or already dead.
   static func monitor(
-    _ link: WatchLink, hold: Int, receipt: PairReceipt,
+    _ link: WatchLink, hold: Int, receipt: PressReceipt,
     canRelease: () -> Bool, release: () -> Void
   ) -> Bool {
     var heartbeat: DispatchTime?

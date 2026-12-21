@@ -408,3 +408,42 @@ it('rejects open-ended setters and deletion claims from incomplete trees', () =>
       'INVALID_REQUEST',
     )
 })
+
+it('keeps directed pointer receipts free of coordinates and rejects changed focus on success', () => {
+  const payload = {
+    actionId: 'a',
+    effectId: 'e',
+    operationId: 'o',
+    way: 'focus',
+    mechanism: 'CGEventToPid',
+    code: 'OK',
+    dispatch: 'sent',
+    effect: 'confirmed',
+    business: 'not_applicable',
+    cleanup: 'clear',
+    next: 'continue',
+    pointer: { focusChanged: false, systemPointerMoved: false },
+  }
+  const frame = { kind: 'response', requestId: 'r', seq: 1, ok: true, payload }
+  assertWireFrame(frame, 'execute')
+  for (const change of [{ systemPointerMoved: true }, { focusChanged: 'unknown' }, { location: [0, 0] }])
+    expect(() =>
+      assertWireFrame(
+        { ...frame, payload: { ...payload, pointer: { ...payload.pointer, ...change } } },
+        'execute',
+      ),
+    ).toThrow()
+  assertWireFrame(
+    {
+      ...frame,
+      payload: {
+        ...payload,
+        code: 'UNKNOWN_OUTCOME',
+        next: 'verify',
+        effect: 'unknown',
+        pointer: { systemPointerMoved: false, focusChanged: true },
+      },
+    },
+    'execute',
+  )
+})

@@ -112,6 +112,9 @@ extension Desktop {
     }
     let obs = target.flatMap { observations[$0] }.flatMap { $0.expires > .now ? $0 : nil }
     let missing = unavailable ?? (obs?.elements.isEmpty != false ? "OBSERVATION_REQUIRED" : nil)
+    if authorizedDesktop && !ownedSample {
+      items += pointerRows(obs, reason: blocked ?? unavailable ?? (obs == nil ? "OBSERVATION_REQUIRED" : nil))
+    }
     let baseline =
       obs ?? target.flatMap { comparisons[$0] }.flatMap { $0.expires > .now ? $0 : nil }
     items.append(

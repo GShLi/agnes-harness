@@ -121,12 +121,22 @@ const receipt: Rule = (x) => {
       },
       {
         evidenceRef: ref,
+        pointer: shape({ systemPointerMoved: flag, focusChanged: flag }),
         window: shape(
           { target: ref, focusChanged: flag, onCurrentSpace: flag },
           { actualEffects: array(one('focus_app', 'show_window'), 1) },
         ),
       },
     )(x)
+  )
+    return false
+  if (
+    x.pointer !== undefined &&
+    (!object(x.pointer) ||
+      x.mechanism !== 'CGEventToPid' ||
+      x.way !== 'focus' ||
+      x.dispatch === 'not_sent' ||
+      (x.code === 'OK' && (x.pointer.systemPointerMoved !== false || x.pointer.focusChanged !== false)))
   )
     return false
   if ((x.dispatch === 'not_sent') !== (x.effect === 'not_attempted')) return false

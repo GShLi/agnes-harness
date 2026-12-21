@@ -15,7 +15,12 @@ final class EditLabTests: XCTestCase {
     try runLab(vision: true)
   }
 
-  private func runLab(vision: Bool) throws {
+  func testAuthorizedWindowPointer() throws {
+    try XCTSkipUnless(ProcessInfo.processInfo.environment["AGH_CUA_POINTER_LIVE"] == "1")
+    try runLab(vision: true, pointer: true)
+  }
+
+  private func runLab(vision: Bool, pointer: Bool = false) throws {
     try XCTSkipUnless(Permissions.probe().ready, "Requires existing AX and screen permissions")
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     let bundle = dir.appendingPathComponent("AGHEditLab.app")
@@ -130,14 +135,19 @@ final class EditLabTests: XCTestCase {
       ]
       payload["content"] = content
       if let arbiter {
-        let done = expectation(description: "directed key acknowledgement")
+        let done = expectation(description: "directed input acknowledgement")
         DispatchQueue.global().async { [payload] in
           defer { done.fulfill() }
           do {
             let result = try desktop.executeGuarded(payload, "lab", "connection", action, arbiter: arbiter)
             XCTAssertEqual(result["code"] as? String, "OK")
             XCTAssertEqual(result["cleanup"] as? String, "clear")
-          } catch { XCTFail("key dispatch failed: \(error)") }
+            if pointer {
+              let evidence = try result.object("pointer")
+              XCTAssertEqual(evidence["systemPointerMoved"] as? Bool, false)
+              XCTAssertEqual(evidence["focusChanged"] as? Bool, false)
+            }
+          } catch { XCTFail("directed input failed: \(error)") }
         }
         wait(for: [done], timeout: 5)
         return [:]
@@ -145,6 +155,51 @@ final class EditLabTests: XCTestCase {
       return try desktop.execute(payload, "lab", "connection", action)
     }
 
+    if pointer {
+      try XCTSkipUnless(CGPreflightPostEventAccess() && CGPreflightListenEventAccess())
+      let original = try capture("Target")
+      let click: Object = ["action":"click", "interaction":"focus", "button":"left",
+                           "count":1, "target":original.target, "observation":original.id,
+                           "element":try field(original).id]
+      XCTAssertThrowsError(try PointerPlan(click, original), "PID has two receivers")
+      try interfere(6)
+      RunLoop.current.run(until: Date(timeIntervalSinceNow: 1.2))
+      let arbiter = try InputArbiter(access)
+      let target = original.target
+      let scopes = ["ax", "som", "readPixels", "publishModel"]
+      let som: Object = ["action":"capture", "mode":"som", "target":target]
+      func marked() throws -> (Observation, ElementState, Object) {
+        let reply = try desktop.observe(som, 1, scopes, 1, "lab")
+        let data = try XCTUnwrap(reply.payload as? Object).object("data")
+        let obs = try XCTUnwrap(desktop.observations[target])
+        let box = try XCTUnwrap(obs.elements.first { $0.control.role == kAXCheckBoxRole })
+        let marks = try XCTUnwrap(data["marks"] as? [Object])
+        let index = try XCTUnwrap(marks.firstIndex { $0["element"] as? String == box.id })
+        let frame = try XCTUnwrap(obs.visual)
+        let region = frame.regions[index]
+        let request: Object = ["action":"click", "interaction":"focus","button":"left", "count":1,
+          "target":target, "frame":frame.id, "space":"pixel","point":[Int(region.midX),Int(region.midY)]]
+        let hit = try PointerPlan(request,obs)
+        XCTAssertEqual(hit.start.element.id,box.id)
+        return (obs,box,request)
+      }
+      let (first,_,old) = try marked()
+      let stale = try PointerPlan(old,first)
+      try interfere(1)
+      XCTAssertThrowsError(try stale.check(unchanged:true))
+      try interfere(2)
+      let (fresh,box,request) = try marked()
+      XCTAssertThrowsError(try PointerPlan(old,fresh))
+      let basis: Object = ["kind":"observation","observation":fresh.id,"rev":fresh.rev,"validUntilTick":10000]
+      let prepared = try desktop.prepareGuarded(["request":request,"basis":basis,"operationId":"op",
+        "argumentDigest":"args","targetDigest":"target","scopes":scopes],"lab",1,1)
+      _ = try execute(prepared,arbiter:arbiter)
+      XCTAssertNil(desktop.observations[target])
+      let after = try capture("Target")
+      let state = try XCTUnwrap(after.elements.first { $0.control.role == kAXCheckBoxRole })
+      XCTAssertEqual(state.value,box.value == "0" ? "1" : "0")
+      return
+    }
     if vision {
       let original = try capture("Target")
       let plan = try prepare(original, field(original), "set_value")

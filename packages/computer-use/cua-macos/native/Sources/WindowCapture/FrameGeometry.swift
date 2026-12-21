@@ -33,6 +33,8 @@ struct FrameBinding {
   let regions: [CGRect]
   let focus: Focus?
   let thumbnail: ObservationThumbnail?
+  // Local only. Do not publish AX references for a vision-only frame.
+  var inspection: PixelInspection? = nil
   struct Focus {
     let id = ref()
     let element: AXUIElement

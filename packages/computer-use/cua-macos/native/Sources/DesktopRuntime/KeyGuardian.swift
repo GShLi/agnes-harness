@@ -38,11 +38,12 @@ final class KeyGuardian {
 
   func press(
     _ id: Owner, hold: Int, marker: ResumeMarker,
+    dragging: Bool = false, pointer: Bool = false,
     alive: @escaping () -> Bool, ready: @escaping () -> Bool = { true }, down: @escaping () -> Void,
     heartbeat: @escaping () -> Void = {}, endHold: () -> Void = {},
     release: @escaping () -> Bool
   ) -> Result {
-    guard (1...1000).contains(hold),
+    guard (1...(pointer ? (dragging ? 2000 : 1500) : 1000)).contains(hold),
       condition.withLock({
         guard owner == nil && !isolated else { return false }
         owner = id

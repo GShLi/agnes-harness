@@ -405,7 +405,7 @@ final class Desktop {
         }
       let visual = FrameBinding(
         window: frame.window, geometry: geometry, regions: frame.regions, focus: focus,
-        thumbnail: frame.thumbnail)
+        thumbnail: frame.thumbnail, inspection: inspection)
       if !history { obs.visual = visual }
       if mode == "som" {
         if let sampleMark {

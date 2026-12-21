@@ -210,13 +210,17 @@ export async function scenario(
   const call = { ...syntheticCall, toolUseId: randomUUID() }
   const { ports, state } = syntheticDesktop(call)
   const basis = basisFor(request, world.observation)
+  const pointer =
+    'interaction' in request &&
+    request.interaction === 'focus' &&
+    ['mouse_move', 'click', 'drag', 'scroll'].includes(action)
   const arrows = request.action === 'key' && request.interaction === 'focus'
   const all = request.action === 'key' && request.key === 'a'
   const way = satisfied
     ? 'background'
     : action === 'show_window'
       ? 'restore'
-      : action === 'focus_app' || arrows || action === 'paste'
+      : action === 'focus_app' || arrows || pointer || action === 'paste'
         ? 'focus'
         : 'background'
   // Only the generic contract has a frame-based paste. Keep exercising that
@@ -226,7 +230,7 @@ export async function scenario(
     ? 'fixture'
     : action === 'paste'
       ? 'NSPasteboard'
-      : arrows
+      : arrows || pointer
         ? 'CGEventToPid'
         : all
           ? 'AXSelectedTextRange'
@@ -245,8 +249,23 @@ export async function scenario(
     ...(request.action === 'paste' && 'element' in request
       ? { elements: [request.element], observation: request.observation }
       : {}),
-    limits:
-      action === 'paste'
+    ...(pointer ? { observation: world.observation } : {}),
+    ...(pointer && 'element' in request ? { elements: [request.element] } : {}),
+    ...(pointer && request.action === 'drag'
+      ? { elements: [request.from, request.to].flatMap((p) => ('element' in p ? [p.element] : [])) }
+      : {}),
+    limits: pointer
+      ? {
+          durationMs: 2000,
+          holdMs: 1500,
+          count: 2,
+          axes: 2,
+          deltaLines: 10,
+          relative: 1,
+          pixel: 1,
+          modifiers: 4,
+        }
+      : action === 'paste'
         ? { textBytes: 4096 }
         : arrows
           ? { ArrowLeft: 1, ArrowRight: 1, shift: 1, holdMs: 1000 }
