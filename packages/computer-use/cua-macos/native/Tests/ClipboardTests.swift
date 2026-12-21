@@ -4,6 +4,94 @@ import XCTest
 @testable import DesktopRuntime
 
 final class ClipboardTests: XCTestCase {
+  func testChangedBinaryFlavorDuringHandshakeIsNotOverwrittenOrRetried() throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    let binary = NSPasteboard.PasteboardType("org.example.binary")
+    board.clearContents()
+    XCTAssertTrue(board.setString("unchanged", forType: .string))
+    let original = Data(repeating: 1, count: 128)
+    let replacement = Data(repeating: 2, count: 128)
+    XCTAssertTrue(board.setData(original, forType: binary))
+    XCTAssertEqual(board.pasteboardItems?.first?.data(forType: binary), original)
+    let count = board.changeCount
+    let child = peer(board)
+    let watch = try ClipboardWatch(child: child)
+    var checks = 0
+    XCTAssertThrowsError(
+      try watch.begin("temporary") {
+        checks += 1
+        if checks == 2 {
+          XCTAssertTrue(board.setData(replacement, forType: binary))
+          XCTAssertEqual(board.data(forType: binary), replacement)
+          XCTAssertEqual(board.changeCount, count)
+        }
+      })
+    XCTAssertEqual(checks, 2)
+    XCTAssertFalse(watch.owned())
+    XCTAssertEqual(watch.finish(), .superseded)
+    child.waitUntilExit()
+    XCTAssertEqual(child.terminationStatus, 0)
+    XCTAssertEqual(board.changeCount, count)
+    XCTAssertEqual(board.string(forType: .string), "unchanged")
+    XCTAssertEqual(board.data(forType: binary), replacement)
+  }
+
+  func testAddedFlavorAfterPublicationPreventsRestore() throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    board.clearContents()
+    XCTAssertTrue(board.setString("prior", forType: .string))
+    let transaction = try Clipboard(board)
+    try transaction.publish("temporary")
+    let count = board.changeCount
+    let binary = NSPasteboard.PasteboardType("org.example.added")
+    let bytes = Data([0, 2, 255])
+    XCTAssertTrue(board.setData(bytes, forType: binary))
+    XCTAssertEqual(board.changeCount, count)
+    XCTAssertEqual(transaction.finish(), .superseded)
+    XCTAssertFalse(transaction.owns)
+    XCTAssertEqual(board.changeCount, count)
+    XCTAssertEqual(board.data(forType: binary), bytes)
+  }
+
+  func testLostOwnershipCannotBeRegainedByRecreatingPublishedBytes() throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    board.clearContents()
+    XCTAssertTrue(board.setString("original", forType: .string))
+    let transaction = try Clipboard(board)
+    try transaction.publish("temporary")
+    let count = board.changeCount
+    XCTAssertTrue(board.setString("changed", forType: .string))
+    XCTAssertFalse(transaction.owns)
+    XCTAssertTrue(board.setString("temporary", forType: .string))
+    XCTAssertFalse(transaction.owns)
+    XCTAssertEqual(transaction.finish(), .superseded)
+    XCTAssertEqual(transaction.finish(), .superseded)
+    XCTAssertEqual(board.changeCount, count)
+    XCTAssertEqual(board.string(forType: .string), "temporary")
+  }
+
+  func testRevocationConsumesAttemptWithoutClearingOrRetrying() throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    board.clearContents()
+    XCTAssertTrue(board.setString("original", forType: .string))
+    let transaction = try Clipboard(board)
+    let count = board.changeCount
+    XCTAssertThrowsError(try transaction.publish("temporary") { throw Refusal.forbidden })
+    XCTAssertThrowsError(try transaction.publish("temporary") { XCTFail("retried") })
+    XCTAssertFalse(transaction.owns)
+    XCTAssertEqual(transaction.finish(), .restored)
+    let disconnected = try Clipboard(board)
+    XCTAssertThrowsError(try disconnected.publish("temporary", valid: { false }, beforeClear: {}))
+    XCTAssertFalse(disconnected.owns)
+    XCTAssertEqual(disconnected.finish(), .restored)
+    XCTAssertEqual(board.changeCount, count)
+    XCTAssertEqual(board.string(forType: .string), "original")
+  }
+
   func testConditionalRestoreAndGeneration() throws {
     let board = NSPasteboard.withUniqueName()
     defer { board.releaseGlobally() }
@@ -234,6 +322,7 @@ final class ClipboardTests: XCTestCase {
             if checks == 2 { throw Refusal.forbidden }
           })
         XCTAssertEqual(checks, 2)
+        XCTAssertThrowsError(try watch?.begin("body") { XCTFail("retried revoked request") })
         XCTAssertEqual(watch?.finish(), .restored)
         XCTAssertEqual(board.changeCount, initial)
       } else {

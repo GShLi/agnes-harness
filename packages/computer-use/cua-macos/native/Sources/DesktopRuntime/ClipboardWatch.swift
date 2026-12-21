@@ -8,6 +8,7 @@ public final class ClipboardWatch {
   private let link: WatchLink
   private let lock = NSLock()
   private var settled: Clipboard.Cleanup?
+  private var started = false
 
   private func expect(_ value: UInt8, timeout: Int32) -> Bool {
     guard let byte = link.read(timeout)?.first else { return false }
@@ -39,6 +40,10 @@ public final class ClipboardWatch {
   }
 
   func begin(_ text: String, validate: () throws -> Void) throws {
+    try lock.withLock {
+      guard !started, settled == nil else { throw Refusal.stale }
+      started = true
+    }
     try TextWrite.validate(text)
     try validate()
     guard link.send(Data(text.utf8) + Data([0])), expect(2, timeout: 1200)
@@ -109,11 +114,21 @@ public final class ClipboardWatch {
     try TextWrite.validate(text)
     let backup = try snapshot()
     transaction = backup
-    try backup.publish(text) {
+    try backup.publish(
+      text,
+      valid: {
+        // The final byte comparison can outlive the waiting executor.
+        .now < deadline && link.read(0) == nil
+      }
+    ) {
       // Revalidate in the executor after materializing even a slow backup.
-      guard .now < deadline, link.send(Data([2])), link.read(1000) == Data([2]), recheck(),
-        .now < deadline
+      guard .now < deadline, link.send(Data([2])), link.read(1000) == Data([2])
       else { throw Refusal.stale }
+      // The socket reply can arrive before AppKit processes the original
+      // owner's in-place edits. Pump the watcher before the final permission
+      // and byte checks. This does not establish ownership or authorize a write.
+      CFRunLoopRunInMode(.defaultMode, 0.005, false)
+      guard recheck(), .now < deadline else { throw Refusal.stale }
     }
     guard link.send(Data([3])) else { return }
     let expiry = ContinuousClock.now + .seconds(2)

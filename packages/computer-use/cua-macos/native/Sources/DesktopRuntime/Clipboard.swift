@@ -8,13 +8,32 @@ final class Clipboard {
     case restored = 4
     case superseded, failed
   }
+
+  // Once written, an NSPasteboardItem may reflect later in-place edits.
+  // Keep the comparison bytes separate from every object given to AppKit.
+  private struct Flavor {
+    let type: NSPasteboard.PasteboardType
+    let bytes: Data
+  }
+  private typealias Snapshot = [[Flavor]]
+
+  private static func materialize(_ flavors: [Flavor]) throws -> NSPasteboardItem {
+    let item = NSPasteboardItem()
+    for flavor in flavors {
+      guard item.setData(flavor.bytes, forType: flavor.type) else { throw Refusal.unavailable }
+    }
+    return item
+  }
+
   private let board: NSPasteboard
-  private let saved: [NSPasteboardItem]
+  private let saved: Snapshot
+  private let restoreItems: [NSPasteboardItem]
   private let initial: Int
   private let token = Data(UUID().uuidString.utf8)
-  private var uncertain = false
+  private var attempted = false
   private var generation: Int?
-  private var published: NSPasteboardItem?
+  private var published: Data?
+  private var settled: Cleanup?
 
   // A denied read may look like an empty board. Never clear on that basis,
   // or trigger an interactive privacy prompt during a focused operation.
@@ -31,7 +50,6 @@ final class Clipboard {
     else { throw Refusal.unavailable }
     var remaining = 1024 * 1024
     saved = try items.map { item in
-      let copy = NSPasteboardItem()
       let formats = item.types
       guard (1...32).contains(formats.count), !formats.contains(Self.owner),
         !formats.contains(where: {
@@ -41,69 +59,98 @@ final class Clipboard {
           }
         })
       else { throw Refusal.unavailable }
-      for format in formats {
-        guard let bytes = item.data(forType: format), bytes.count <= remaining,
-          copy.setData(bytes, forType: format)
+      return try formats.map { format in
+        guard let bytes = item.data(forType: format), bytes.count <= remaining
         else { throw Refusal.unavailable }
         remaining -= bytes.count
+        return Flavor(type: format, bytes: bytes.withUnsafeBytes { Data($0) })
       }
-      return copy
     }
+    restoreItems = try saved.map(Self.materialize)
     guard board.changeCount == initial else { throw Refusal.stale }
   }
 
-  // An owner can fill or replace an existing flavor without declaring
-  // new contents. Compare every flavor as well as the generation.
-  private func unchanged(_ items: [NSPasteboardItem]) -> Bool {
-    guard let current = board.pasteboardItems, current.count == items.count else { return false }
-    return zip(current, items).allSatisfy { now, original in
-      now.types == original.types
-        && now.types.allSatisfy {
-          now.data(forType: $0) == original.data(forType: $0)
-        }
+  // A pasteboard owner can update a flavor without advancing changeCount.
+  private func unchanged(_ snapshot: Snapshot, at count: Int) -> Bool {
+    guard board.changeCount == count, let items = board.pasteboardItems,
+      items.count == snapshot.count
+    else { return false }
+    for (item, flavors) in zip(items, snapshot) {
+      guard item.types == flavors.map(\.type),
+        flavors.allSatisfy({ item.data(forType: $0.type) == $0.bytes })
+      else { return false }
     }
+    return board.changeCount == count
   }
 
   func publish(_ text: String, beforeClear: () throws -> Void = {}) throws {
+    try publish(text, valid: { true }, beforeClear: beforeClear)
+  }
+
+  func publish(_ text: String, valid: () -> Bool, beforeClear: () throws -> Void) throws {
+    guard !attempted, settled == nil else { throw Refusal.stale }
+    attempted = true
     try TextWrite.validate(text)
-    let item = NSPasteboardItem()
-    guard item.setData(token, forType: Self.owner), item.setString(text, forType: .string),
-      generation == nil, board.changeCount == initial, unchanged(saved),
-      board.changeCount == initial
-    else { throw Refusal.stale }
+    let bytes = Data(text.utf8)
+    let item = try Self.materialize([
+      Flavor(type: Self.owner, bytes: token), Flavor(type: .string, bytes: bytes),
+    ])
+    guard unchanged(saved, at: initial) else { throw Refusal.stale }
     try beforeClear()
-    guard board.changeCount == initial else { throw Refusal.stale }
+    // The owner may have edited any format during the executor handshake.
+    // No public API makes this final comparison and the clear atomic.
+    guard unchanged(saved, at: initial) else {
+      settled = .superseded
+      throw Refusal.stale
+    }
+    guard valid(), board.changeCount == initial else { throw Refusal.stale }
     let count = board.prepareForNewContents(with: .currentHostOnly)
     guard count == initial &+ 1 else {
-      uncertain = true
+      settled = .failed
       throw Refusal.unconfirmed
     }
     generation = count
     guard board.changeCount == count, board.writeObjects([item])
     else { throw Refusal.unconfirmed }
-    published = item
+    published = bytes
     guard owns else { throw Refusal.unconfirmed }
   }
 
   var owns: Bool {
-    guard let published else { return false }
-    return board.changeCount == generation && board.data(forType: Self.owner) == token
-      && unchanged([published])
-      && board.changeCount == generation
+    guard settled == nil, let generation, let published else { return false }
+    // Loss is terminal even if the same bytes reappear before cleanup.
+    guard board.changeCount == generation, let items = board.pasteboardItems,
+      items.count == 1, let item = items.first, item.data(forType: Self.owner) == token,
+      let text = item.data(forType: .string)
+    else {
+      settled = board.changeCount == generation ? .failed : .superseded
+      return false
+    }
+    guard item.types == [Self.owner, .string], text == published, board.changeCount == generation
+    else {
+      settled = .superseded
+      return false
+    }
+    return true
   }
 
   func finish() -> Cleanup {
-    guard let generation else { return uncertain ? .failed : .restored }
-    defer { self.generation = nil }
+    if let settled { return settled }
+    let result = restoreIfOwned()
+    settled = result
+    return result
+  }
+
+  private func restoreIfOwned() -> Cleanup {
+    guard let generation else { return .restored }
     guard board.changeCount == generation else { return .superseded }
     // A failed publication may leave our newly cleared board empty.
     guard published != nil ? owns : board.pasteboardItems?.isEmpty == true,
       board.changeCount == generation
-    else { return board.changeCount == generation ? .failed : .superseded }
+    else { return settled ?? (board.changeCount == generation ? .failed : .superseded) }
     let count = board.prepareForNewContents(with: .currentHostOnly)
     guard count == generation &+ 1, board.changeCount == count,
-      saved.isEmpty || board.writeObjects(saved), board.changeCount == count, unchanged(saved),
-      board.changeCount == count
+      restoreItems.isEmpty || board.writeObjects(restoreItems), unchanged(saved, at: count)
     else { return .failed }
     return .restored
   }
