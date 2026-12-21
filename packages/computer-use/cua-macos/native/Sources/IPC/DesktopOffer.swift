@@ -8,11 +8,11 @@
     struct App: Encodable, Equatable {
       let name, bundle, identity: String
       let strong: Bool
-      let running: Bool?
+      let running: Bool
       var alternateName: String? = nil
     }
     private struct Payload: Encodable {
-      let `protocol` = 2
+      let `protocol` = 3
       let challenge: String
       let apps: [App]
     }
@@ -21,19 +21,10 @@
     let deadline: ContinuousClock.Instant
 
     init(apps: [App], deadline: ContinuousClock.Instant = .now + .seconds(90)) throws {
-      try demand(
-        apps.count <= 255
-          && apps.allSatisfy {
-            $0.running == true || ($0.running == false && $0.strong)
-          })
+      try demand(apps.count <= 255 && apps.allSatisfy { $0.running || $0.strong })
       self.deadline = deadline
       let challenge = sha(Data(UUID().uuidString.utf8))
-      self.apps =
-        apps + [
-          App(
-            name: "用文本编辑新建临时空白文档", bundle: "com.apple.TextEdit", identity: challenge,
-            strong: false, running: nil)
-        ]
+      self.apps = apps
       data = try JSONEncoder().encode(Payload(challenge: challenge, apps: self.apps))
     }
 
@@ -42,7 +33,7 @@
       try demand(
         !needle.isEmpty && query.utf16.count <= 128 && !needle.contains("/")
           && !needle.contains(":") && !needle.contains("\\"))
-      let choices = apps.indices.filter { apps[$0].running != nil }
+      let choices = apps.indices
       func labels(_ i: Int) -> [String] {
         [apps[i].name, apps[i].bundle, apps[i].alternateName].compactMap { $0?.lowercased() }
       }
@@ -62,15 +53,15 @@
       let fields: Set<String> = ["index", "mode", "publicKey", "signature", "socket"]
       let subject = "\(sha(data))|\(index)|\(mode)"
       let input: String
-      if apps[index].running == false {
+      if !apps[index].running {
         try response.fields(fields.union(["launch", "query"]))
         let query = try response.string("query")
-        try demand(try JSONDecoder().decode(Launch.self, from: bytes).launch)
+        try demand(try !JSONDecoder().decode(Launch.self, from: bytes).launch)
         try matches(query, index: index)
-        input = "agh-desktop-launch-v2|\(subject)|\(query)"
+        input = "agh-desktop-select-v3|\(subject)|\(query)"
       } else {
         try response.fields(fields)
-        input = "agh-desktop-v2|\(subject)"
+        input = "agh-desktop-v3|\(subject)"
       }
       guard let key = Data(base64Encoded: try response.string("publicKey")),
         let signature = Data(base64Encoded: try response.string("signature")),
@@ -82,6 +73,37 @@
       try confirm(DesktopPeer(path: path, signature: signature))
       try demand(.now < deadline)
       return index
+    }
+
+    // A launch signature binds the exact verified selection (including challenge,
+    // catalog, query and mode) to one operation, under the same Desktop key.
+    struct LaunchIntent {
+      let selection, query: String
+      let key: Curve25519.Signing.PublicKey
+      let path: String
+
+      init(verified bytes: Data) throws {
+        let response = try Wire.object(bytes)
+        query = try response.string("query")
+        selection = try response.string("signature")
+        path = try response.string("socket")
+        guard let raw = Data(base64Encoded: try response.string("publicKey")) else {
+          throw Refusal.forbidden
+        }
+        key = try Curve25519.Signing.PublicKey(rawRepresentation: raw)
+      }
+
+      func verify(_ bytes: Data, operation: String, confirm: (DesktopPeer) throws -> Void) throws {
+        let response = try Wire.object(bytes)
+        try response.fields(["launch", "operation", "signature"])
+        try demand(try JSONDecoder().decode(Launch.self, from: bytes).launch)
+        try demand(try response.string("operation") == operation)
+        let subject = Data("agh-desktop-launch-v3|\(selection)|\(operation)".utf8)
+        guard let signature = Data(base64Encoded: try response.string("signature")),
+          key.isValidSignature(signature, for: subject)
+        else { throw Refusal.forbidden }
+        try confirm(DesktopPeer(path: path, signature: signature))
+      }
     }
 
     private struct Launch: Decodable { let launch: Bool }

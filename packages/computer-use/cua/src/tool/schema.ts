@@ -173,11 +173,18 @@ export function macActions(view: View = 'text') {
   ] as const
   return Type.Union([
     closed({ action: Type.Literal('list_apps') }),
-    closed({ action: Type.Literal('find_apps'), query: Type.String({ minLength: 1, maxLength: 128 }) }),
+    closed({
+      action: Type.Literal('find_apps'),
+      query: Type.String({
+        minLength: 1,
+        maxLength: 128,
+        pattern: '^(?=.*\\S)[^/:\\\\\\x00-\\x1f\\x7f-\\x9f]+$',
+      }),
+    }),
     closed({
       action: Type.Literal('get_app'),
       app: ref,
-      ensureRunning: Type.Literal(false),
+      ensureRunning: Type.Boolean(),
       interaction: Type.Literal('background'),
     }),
     closed({ action: Type.Literal('list_windows'), instance: ref }),

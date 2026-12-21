@@ -48,6 +48,7 @@ export function desktopApproval(
   const { endpoint, mode, token } = route
   let client: Duplex | undefined
   let live = false
+  let launchPipe: Duplex | undefined
   const close = () => {
     live = false
     client?.destroy()
@@ -56,6 +57,33 @@ export function desktopApproval(
     mode,
     close,
     current: () => live && !!client && !client.destroyed,
+    async launch(operation: string, signal: AbortSignal) {
+      const channel = client
+      const pipe = launchPipe
+      launchPipe = undefined
+      if (!live || !channel || !pipe || pipe.destroyed) throw Error('PAIRING_INCOMPLETE')
+      const timed = AbortSignal.any([signal, AbortSignal.timeout(90000)])
+      timed.throwIfAborted()
+      try {
+        channel.write(JSON.stringify({ reason: 'launch', operation }) + '\n')
+        const reply = JSON.parse(await line(channel, timed))
+        if (reply.error === 'ACCESS_CANCELLED') return false
+        if (
+          !live ||
+          reply.endpoint?.kind !== endpoint.kind ||
+          reply.endpoint.address !== endpoint.address ||
+          reply.launch !== true ||
+          reply.operation !== operation ||
+          !reply.signature
+        )
+          throw Error('PAIRING_INCOMPLETE')
+        pipe.end(JSON.stringify({ launch: true, operation, signature: reply.signature }) + '\n')
+        return true
+      } catch (error) {
+        channel.destroy()
+        throw error
+      }
+    },
     async confirm(reason: 'pixels' | 'login' | 'verification' | 'user_action', signal: AbortSignal) {
       const channel = client
       if (!live || !channel || channel.destroyed) throw Error('PAIRING_INCOMPLETE')
@@ -73,7 +101,7 @@ export function desktopApproval(
     async approve(pipe: Duplex, signal: AbortSignal) {
       if (client) throw Error('PAIRING_INCOMPLETE')
       const offer = await line(pipe, signal)
-      if (JSON.parse(offer).protocol !== 2) throw Error('DESKTOP_UPDATE_REQUIRED')
+      if (JSON.parse(offer).protocol !== 3) throw Error('DESKTOP_UPDATE_REQUIRED')
       const channel = route.connect()
       client = channel
       channel.on('error', () => channel.destroy())
@@ -90,6 +118,7 @@ export function desktopApproval(
       const reply = JSON.parse(await line(channel, signal))
       if (reply.error === 'ACCESS_CANCELLED' || reply.error === 'APP_NOT_RUNNING') throw Error(reply.error)
       if (
+        (reply.launch !== undefined && (reply.launch !== false || reply.query !== query)) ||
         reply.mode !== mode ||
         reply.endpoint?.kind !== endpoint.kind ||
         reply.endpoint?.address !== endpoint.address ||
@@ -97,7 +126,9 @@ export function desktopApproval(
       )
         throw Error('PAIRING_INCOMPLETE')
       const { endpoint: _endpoint, ...signed } = reply
-      pipe.end(JSON.stringify({ ...signed, ...route.nativeAddress() }) + '\n')
+      if (reply.launch === false) launchPipe = pipe
+      pipe.write(JSON.stringify({ ...signed, ...route.nativeAddress() }) + '\n')
+      if (!launchPipe) pipe.end()
       return async () => {
         channel.write('{"accepted":true}\n')
         if (JSON.parse(await line(channel, signal)).live !== true) throw Error('PAIRING_INCOMPLETE')

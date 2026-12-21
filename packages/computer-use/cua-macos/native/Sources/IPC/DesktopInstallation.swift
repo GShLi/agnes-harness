@@ -128,7 +128,14 @@
       return LaunchReceipt(pid: process.pid, started: process.launched, identity: signature.id)
     }
 
-    func open(deadline: ContinuousClock.Instant, checkSession: () throws -> Void) throws
+    func checkStopped() throws {
+      guard NSRunningApplication.runningApplications(withBundleIdentifier: app.bundle).isEmpty
+      else { throw Refusal.stale }
+    }
+
+    func open(
+      deadline: ContinuousClock.Instant, onDispatch: () -> Void, checkSession: () throws -> Void
+    ) throws
       -> ProcessRef
     {
       guard Self.catalog(Domain.allCases)[app.bundle] == [url],
@@ -141,30 +148,35 @@
       config.createsNewApplicationInstance = false
       config.allowsRunningApplicationSubstitution = false
       config.promptsUserIfNeeded = false
+      // Wait on the work lane. The AppKit and control lanes stay responsive.
+      let completed = DispatchSemaphore(value: 0)
       var opened: NSRunningApplication?
-      var finished = false
       try checkSession()
+      try checkStopped()
       let running = workspace.runningApplications
       let previous = Set(running.map(\.processIdentifier))
       guard !running.contains(where: { $0.bundleIdentifier == app.bundle }),
-        NSRunningApplication.runningApplications(withBundleIdentifier: app.bundle).isEmpty,
         let front = workspace.frontmostApplication, .now < deadline
       else { throw Refusal.stale }
       let end = min(deadline, .now + .seconds(10))
+      try checkSession()
       let dispatched = UInt64(Date().timeIntervalSince1970 * 1_000_000)
+      onDispatch()
       workspace.openApplication(at: url, configuration: config) { application, error in
-        DispatchQueue.main.async {
-          if error == nil { opened = application }
-          finished = true
-        }
+        if error == nil { opened = application }
+        completed.signal()
       }
-      // Never retry after dispatch, even if Launch Services times out.
-      while .now < end && (!finished || opened?.isFinishedLaunching == false) {
+      // Never submit again. Nothing after this boundary can prove non-delivery.
+      while completed.wait(timeout: .now() + .milliseconds(50)) == .timedOut {
         try checkSession()
-        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
+        guard .now < end else { throw Refusal.unconfirmed }
       }
-      guard finished, let opened, opened.isFinishedLaunching, !opened.isTerminated,
-        let process = ProcessRef(opened)
+      guard let opened else { throw Refusal.unconfirmed }
+      while !opened.isFinishedLaunching && !opened.isTerminated && .now < end {
+        try checkSession()
+        Thread.sleep(forTimeInterval: 0.05)
+      }
+      guard opened.isFinishedLaunching, !opened.isTerminated, let process = ProcessRef(opened)
       else { throw Refusal.unconfirmed }
       let current = NSRunningApplication.runningApplications(withBundleIdentifier: app.bundle)
       guard current.count == 1, let live = ProcessRef(current[0]) else { throw Refusal.unconfirmed }

@@ -129,6 +129,9 @@ describe('computer_use tool', () => {
       { request: list, action: 'set_value' },
       { ...list, query: 'unrelated' },
       { request: examples.launch_app },
+      { request: { ...examples.get_app, ensureRunning: true, url: 'file:///tmp/app' } },
+      { request: { ...examples.get_app, ensureRunning: true, interaction: 'focus' } },
+      { request: { action: 'find_apps', query: '   ' } },
       { request: examples.key },
       { request: examples.click },
       { request: { ...examples.scroll, deltaLinesX: 1 } },
@@ -140,7 +143,7 @@ describe('computer_use tool', () => {
     }
     expect(Value.Check(schema, { request: { ...list, app: null } })).toBe(false)
     expect(Value.Check(schema, { request: { action: 'get_app' } })).toBe(false)
-    expect(Value.Check(schema, { request: { ...examples.get_app, ensureRunning: true } })).toBe(false)
+    expect(Value.Check(schema, { request: { ...examples.get_app, ensureRunning: true } })).toBe(true)
     expect(Value.Check(schema, { request: { action: 'capture', target, mode: 'ax' } })).toBe(true)
   })
 

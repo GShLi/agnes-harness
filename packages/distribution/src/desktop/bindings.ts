@@ -24,6 +24,7 @@ type Authority = {
   current(call: Call): boolean
   revision(identity: string): number
   content(call: Call, ref: string): string
+  installation?(app: string): boolean
   critical?(request: Request): boolean
   pixels?(call: Call): boolean
   publishImage?(call: Call, bytes: Uint8Array, mime: 'image/png'): Promise<void>
@@ -89,7 +90,12 @@ export function createDesktopBindings(options: Authority) {
         },
       }
     }
-    if (!focus && !isRead(r) && r.action !== 'handoff')
+    const launch = r.action === 'get_app' && r.ensureRunning
+    if (launch) {
+      check(identity === r.app && options.installation?.(identity))
+      basis = { kind: 'installation', identity, catalogRevision: 1 }
+    }
+    if (!focus && !launch && !isRead(r) && r.action !== 'handoff')
       check(
         basis?.kind === 'observation' &&
           basis.rev.bindingId === ref &&
@@ -155,8 +161,10 @@ export function createDesktopBindings(options: Authority) {
       const { facts: f, revision } = lookup(call)
       check(
         f.identity &&
-          (basis.kind === 'observation' || basis.kind === 'window') &&
-          basis.rev.grantRevision === revision &&
+          (basis.kind === 'installation'
+            ? r.action === 'get_app' && r.ensureRunning && r.app === f.identity
+            : (basis.kind === 'observation' || basis.kind === 'window') &&
+              basis.rev.grantRevision === revision) &&
           equal(f.basis, basis),
       )
       if (!options.ordinary(call, r, f.identity)) return { kind: 'unknown' }
@@ -334,6 +342,7 @@ export function createDesktopBindings(options: Authority) {
   }
   return {
     invalidateWindows,
+    facts,
     ports,
     current,
     async issue(call: Call, proof: ActionPermitProof, signal: AbortSignal) {

@@ -23,11 +23,11 @@
         "publicKey": key.publicKey.rawRepresentation.base64EncodedString(),
       ]
       let subject = "\(sha(offer.data))|\(index)|step"
-      var input = "agh-desktop-v2|\(subject)"
+      var input = "agh-desktop-v3|\(subject)"
       if let query {
-        input = "agh-desktop-launch-v2|\(subject)|\(query)"
+        input = "agh-desktop-select-v3|\(subject)|\(query)"
         response["query"] = query
-        response["launch"] = true
+        response["launch"] = false
       }
       response["signature"] = try key.signature(for: Data(input.utf8)).base64EncodedString()
       response.merge(extra) { _, new in new }
@@ -66,11 +66,9 @@
       let offer = try DesktopOffer(apps: [installed, running])
       let rows = try XCTUnwrap(try Wire.object(offer.data)["apps"] as? [Object])
       XCTAssertEqual(rows.compactMap { $0["running"] as? Bool }, [false, true])
-      XCTAssertEqual(rows.last?["bundle"] as? String, "com.apple.TextEdit")
-      for index in [1, 2] {
-        XCTAssertEqual(try offer.authorize(reply(offer, index: index)) { _ in }, index)
-      }
-      XCTAssertEqual(try Wire.object(offer.data).number("protocol"), 2)
+      XCTAssertEqual(rows.count, 2)
+      XCTAssertEqual(try offer.authorize(reply(offer, index: 1)) { _ in }, 1)
+      XCTAssertEqual(try Wire.object(offer.data).number("protocol"), 3)
       for data in [
         try reply(offer, index: 1, extra: ["socket": "/tmp/agh-control-ABCD12/../owner.sock"]),
         try reply(offer, index: 1, extra: ["socket": "/tmp/agh-control-ABCD12/owner.sock\n"]),
@@ -80,7 +78,7 @@
         try reply(offer), try reply(offer, extra: ["launch": true, "query": "Example"]),
         try reply(offer, index: 1, query: "Example Plus"),
         try reply(offer, index: 2, query: "TextEdit"),
-        try reply(offer, query: "Example", extra: ["launch": false]),
+        try reply(offer, query: "Example", extra: ["launch": true]),
         try reply(offer, query: "Example", extra: ["launch": 1]),
         try reply(offer, query: "Example", extra: ["query": "org.example"]),
         try reply(offer, query: "Example", extra: ["path": "/tmp/Example.app"]),
@@ -88,6 +86,107 @@
         XCTAssertThrowsError(
           try offer.authorize(data) { _ in XCTFail("Invalid request reached trust") })
       }
+    }
+
+    private func launch(_ intent: DesktopOffer.LaunchIntent, operation: String) throws -> Data {
+      let subject = Data("agh-desktop-launch-v3|\(intent.selection)|\(operation)".utf8)
+      return try JSONSerialization.data(withJSONObject: [
+        "launch": true, "operation": operation,
+        "signature": try key.signature(for: subject).base64EncodedString(),
+      ])
+    }
+
+    func testLaunchBindsVerifiedSelectionAndOperationAndRequiresSecondConfirmation() throws {
+      let selection = try reply(DesktopOffer(apps: [installed]), query: "Example")
+      let intent = try DesktopOffer.LaunchIntent(verified: selection)
+      let operation = ref()
+      let bytes = try launch(intent, operation: operation)
+      let fresh = try DesktopOffer.LaunchIntent(
+        verified: reply(DesktopOffer(apps: [installed]), query: "Example"))
+      func reject(_ peer: DesktopPeer) { XCTFail("Invalid launch reached Desktop") }
+      XCTAssertThrowsError(try fresh.verify(bytes, operation: operation, confirm: reject))
+      XCTAssertThrowsError(try intent.verify(bytes, operation: ref(), confirm: reject))
+      XCTAssertThrowsError(try intent.verify(selection, operation: operation, confirm: reject))
+      XCTAssertThrowsError(
+        try intent.verify(bytes, operation: operation) { _ in throw Refusal.forbidden })
+      var invalid = try Wire.object(bytes)
+      invalid["launch"] = 1
+      XCTAssertThrowsError(
+        try intent.verify(
+          JSONSerialization.data(withJSONObject: invalid), operation: operation, confirm: reject))
+      let pipe = Pipe()
+      XCTAssertThrowsError(try DesktopApproval.decision(pipe.fileHandleForReading, timeout: 1))
+    }
+
+    // Read only public metadata for a signed system bundle. No launch or AX calls.
+    func testDiscoveryAndSelectionNeverConsumeLaunchAndPlanCannotBeReplayed() throws {
+      let record = try XCTUnwrap(
+        DesktopInstallation.discover(limit: 255, active: [], domains: [.system]).first {
+          NSRunningApplication.runningApplications(withBundleIdentifier: $0.app.bundle).isEmpty
+        })
+      let offer = try DesktopOffer(apps: [record.app])
+      let query = record.app.bundle
+      let selection = try reply(offer, query: query)
+      XCTAssertEqual(try offer.authorize(selection) { _ in }, 0)
+      let intent = try DesktopOffer.LaunchIntent(verified: selection)
+      let pipe = Pipe()
+      let pending = DesktopLaunch(record, intent: intent, pipe: pipe.fileHandleForReading)
+      let row = try pending.discover(["action": "find_apps", "query": query])
+      let apps = try XCTUnwrap(row["apps"] as? [Object])
+      XCTAssertEqual(apps.count, 1)
+      XCTAssertEqual(apps.first?["running"] as? Bool, false)
+      XCTAssertEqual(apps.first?["app"] as? String, pending.app)
+      XCTAssertThrowsError(try pending.discover(["action": "find_apps", "query": "other"]))
+      var request: Object = [
+        "action": "get_app", "ensureRunning": true, "interaction": "background", "app": pending.app,
+      ]
+      XCTAssertThrowsError(try pending.discover(request))
+      let operation = ref()
+      let basis: Object = ["kind": "installation", "identity": pending.app, "catalogRevision": 1]
+      let prepare: Object = [
+        "request": request, "basis": basis, "operationId": operation, "argumentDigest": ref(),
+        "targetDigest": ref(),
+      ]
+      func plan() throws -> Object {
+        try pending.prepare(prepare, lease: "lease", epoch: 0, build: "test") {
+          XCTAssertEqual($0.path, intent.path)
+        }
+      }
+      XCTAssertThrowsError(try plan())
+      request["ensureRunning"] = false
+      XCTAssertThrowsError(try pending.discover(request)) {
+        XCTAssertTrue($0 is DesktopLaunch.NotRunning)
+      }
+      try pipe.fileHandleForWriting.write(
+        contentsOf: launch(intent, operation: operation) + Data([10]))
+      let ready = try plan()
+      XCTAssertEqual(ready["effects"] as? [String], ["get_app"])
+      XCTAssertThrowsError(try plan())
+      // A genuine token with an expired transport deadline cannot dispatch.
+      let secret = SymmetricKey(size: .bits256)
+      let id = try ready.string("planId")
+      let version = try ready.string("planRevision")
+      let binding = [
+        "agh-execute-v1", "connection", "lease", id, version, operation, "effect", "action",
+        "subject", "0", sha(Data()),
+      ].joined(separator: "\u{0}")
+      let token = HMAC<SHA256>.authenticationCode(for: Data(binding.utf8), using: secret)
+      let execute: Object = [
+        "actionId": "action", "operationId": operation, "effectId": "effect",
+        "subjectRevision": "subject", "cancelEpoch": 0, "token": Data(token).base64EncodedString(),
+        "planId": id, "basis": basis, "planRevision": version,
+      ]
+      let fence = SessionFence()
+      func expired() throws -> (Object, ProcessRef?) {
+        try pending.execute(
+          execute, lease: "lease", connection: "connection", action: "action",
+          key: secret, fence: fence, deadline: .now - .seconds(1))
+      }
+      let (receipt, target) = try expired()
+      XCTAssertNil(target)
+      XCTAssertEqual(receipt["dispatch"] as? String, "not_sent")
+      XCTAssertEqual(receipt["effect"] as? String, "not_attempted")
+      XCTAssertThrowsError(try expired()) { XCTAssertEqual($0 as? Refusal, .stale) }
     }
 
     func testRejectsSameUserUntrustedSocket() throws {
