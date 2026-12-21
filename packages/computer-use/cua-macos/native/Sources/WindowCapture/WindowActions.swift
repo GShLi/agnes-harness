@@ -3,7 +3,7 @@ import AppKit
 extension WindowIdentity {
   func checkState(minimized: Bool) throws {
     if !minimized { return try check() }
-    try window.validate(minimized: true)
+    try window.validate(minimized: true, knownStandard: knownStandard)
     guard window.ax.bounds == rect, window.ax.read(kAXTitleAttribute) as? String == title else {
       throw Refusal.stale
     }
@@ -15,6 +15,28 @@ enum WindowOperation: String {
   case raise = "AXRaise"
   case activate = "NSRunningApplication"
   case satisfied = "already_satisfied"
+
+  // AppKit can stop servicing AX reads during the Dock animation. Only poll
+  // the original element after a successful send, then fully rebind below.
+  static func awaitRestoration(
+    check: () throws -> Void, minimized: () throws -> Bool?,
+    pause: () -> Void = { Thread.sleep(forTimeInterval: 0.05) }
+  ) throws {
+    let deadline = ContinuousClock.now + .seconds(1)
+    for attempt in 0..<8 {
+      try check()
+      guard .now < deadline else { break }
+      let state: Bool?
+      do { state = try minimized() } catch Refusal.unavailable { state = nil }
+      if state == false {
+        try check()
+        guard .now < deadline else { break }
+        return
+      }
+      if attempt < 7 { pause() }
+    }
+    throw Refusal.unconfirmed
+  }
 
   static func resolve(
     _ action: String, minimized: Bool, active: Bool, focused: Bool, onCurrentSpace: Bool
@@ -89,7 +111,8 @@ extension Desktop {
       minimizedTargets.remove(target)
     }
     switch operation {
-    case .restore: try identity.window.restore(beforeSend: validate)
+    case .restore:
+      try identity.window.ax.write(kAXMinimizedAttribute, kCFBooleanFalse, beforeSend: validate)
     case .raise:
       try validate()
       guard AXUIElementPerformAction(identity.window.ax, kAXRaiseAction as CFString) == .success
@@ -100,15 +123,25 @@ extension Desktop {
     case .satisfied: throw Refusal.stale
     }
     do {
+      if operation == .restore {
+        try WindowOperation.awaitRestoration {
+          try access.checkDispatch(lease, epoch: epoch, action: actionID, activity: activity)
+        } minimized: {
+          try identity.window.ax.checkedRead(kAXMinimizedAttribute) as? Bool
+        }
+      }
       let rebound = try WindowIdentity(identity.window)
       try rebound.check()
       guard rebound.title == identity.title,
         try WindowLayer.visibility(WindowLayer.current(), pid: process.pid, bounds: rebound.rect)
-          != .unknown,
-        try process.validate().isActive,
-        AXUIElementCreateApplication(process.pid).same(kAXFocusedWindowAttribute, rebound.window.ax)
-          || operation == .restore
+          != .unknown
       else { throw Refusal.unconfirmed }
+      // Restoring a minimized window can leave its app in the background.
+      if operation != .restore {
+        guard try process.validate().isActive,
+          AXUIElementCreateApplication(process.pid).same(kAXFocusedWindowAttribute, rebound.window.ax)
+        else { throw Refusal.unconfirmed }
+      }
       try access.checkDispatch(lease, epoch: epoch, action: actionID, activity: activity)
       let replacement = ref()
       windows[replacement] = rebound

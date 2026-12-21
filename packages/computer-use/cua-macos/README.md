@@ -87,6 +87,10 @@ mise exec -- node tools/toolchain/run.mjs --filter @agnes/cua-macos test:actions
 | `handoff` | Host 接管并进入等待用户状态，不向 Helper 发送写指令 |
 | `launch_app`、`mouse_move`、`drag`、`paste` | 通用协议覆盖，macOS 模型接口不提供，样例拒绝执行 |
 
+Desktop 窗口验收时，先列出窗口，再执行 `focus_app`。聚焦或恢复成功后，旧窗口引用立即失效。再次调用 `list_windows`，用新 `target` 请求 `handoff(user_action)`。等接管卡出现后手动最小化窗口，点继续，再列出窗口。只对状态为 `minimized` 的目标调用一次 `show_window`，最后重新列出窗口核对。恢复成功时，应用可以留在后台。
+
+部分 AppKit 窗口在最小化期间会显示为 `AXDialog`。仅当同一连接已验证该标准窗口，进程、窗口对象、标题、边界均未变，且明确为非模态、无附属表单时，才允许按最小化窗口处理。首次发现即为对话框时，请手动恢复后再列出窗口。恢复动画期间仅重读状态，不重复发送恢复指令。
+
 仅检查通用协议时无需 GUI 或调试包。
 
 ```sh

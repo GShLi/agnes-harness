@@ -80,7 +80,7 @@ extension Desktop {
       let w = WindowRef(owner: process, ax: ax)
       guard ax.belongs(to: process.pid), ax.read(kAXRoleAttribute) as? String == kAXWindowRole,
         let isMinimized = w.ax.read(kAXMinimizedAttribute) as? Bool,
-        !isMinimized || authorizedDesktop, let identity = try? WindowIdentity(w)
+        !isMinimized || authorizedDesktop, let identity = try? WindowIdentity(w, previous: isMinimized ? windows : [:])
       else { continue }
       do {
         try identity.checkState(minimized: isMinimized)

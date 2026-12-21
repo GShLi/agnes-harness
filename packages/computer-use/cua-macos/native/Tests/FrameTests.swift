@@ -78,6 +78,22 @@ extension FrameTests {
 }
 
 extension FrameTests {
+  func testRestoreWaitsForDockAnimationButStopsOnLostControl() throws {
+    var states: [Bool?] = [nil, true, false]
+    try WindowOperation.awaitRestoration(check: {}, minimized: {
+      guard let value = states.removeFirst() else { throw Refusal.unavailable }
+      return value
+    }, pause: {})
+    XCTAssertThrowsError(
+      try WindowOperation.awaitRestoration(check: {}, minimized: { true }, pause: {}))
+    XCTAssertThrowsError(
+      try WindowOperation.awaitRestoration(
+        check: { throw Refusal.stale }, minimized: { XCTFail(); return false }, pause: {}))
+    XCTAssertThrowsError(
+      try WindowOperation.awaitRestoration(
+        check: {}, minimized: { throw AXPermissionDenied() }, pause: { XCTFail() }))
+  }
+
   func testWindowActionDoesNotImplicitlyRestoreOrActivateAnotherWindow() throws {
     func operation(
       _ action: String, minimized: Bool = false, active: Bool = false,

@@ -119,11 +119,26 @@ struct ProcessRef {
 struct WindowRef {
   let owner: ProcessRef
   let ax: AXUIElement
-  func validate(minimized: Bool = false, budget: AXReadBudget = AXReadBudget()) throws {
+  // AppKit can temporarily report a miniaturized document as AXDialog.
+  // Only a previously validated, non-modal document may use this exception.
+  static func acceptsSubrole(
+    _ role: String?, minimized: Bool, knownStandard: Bool, modal: Bool?
+  ) -> Bool {
+    role == kAXStandardWindowSubrole
+      || (minimized && knownStandard && role == kAXDialogSubrole && modal == false)
+  }
+
+  func validate(
+    minimized: Bool = false, knownStandard: Bool = false, budget: AXReadBudget = AXReadBudget()
+  ) throws {
     do {
       try budget.spend(0)
       guard try owner.windows(budget: budget).contains(where: { CFEqual($0.ax, ax) }),
-        try ax.checkedRead(kAXSubroleAttribute, budget: budget) as? String == kAXStandardWindowSubrole,
+        let role = try ax.checkedRead(kAXSubroleAttribute, budget: budget) as? String,
+        Self.acceptsSubrole(
+          role, minimized: minimized, knownStandard: knownStandard,
+          modal: role == kAXDialogSubrole && minimized && knownStandard
+            ? try ax.checkedRead(kAXModalAttribute, budget: budget) as? Bool : nil),
         try ax.checkedRead(kAXMinimizedAttribute, budget: budget) as? Bool == minimized
       else { throw Refusal.stale }
       // Partial reads cannot rule out a modal sheet.
@@ -137,11 +152,6 @@ struct WindowRef {
     } catch is AXReadBudget.Exhausted {
       throw Refusal.unavailable
     }
-  }
-  func restore(beforeSend: () throws -> Void) throws {
-    try validate(minimized: true)
-    try ax.write(kAXMinimizedAttribute, kCFBooleanFalse, beforeSend: beforeSend)
-    do { try validate() } catch { throw Refusal.unconfirmed }
   }
   func snapshot(depth: Int, limit: Int) throws -> [Control] {
     try snapshotResult(depth: depth, limit: limit).controls

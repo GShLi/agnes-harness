@@ -1,8 +1,24 @@
+import AppKit
 import XCTest
 
 @testable import DesktopRuntime
 
 final class WindowDiscoveryTests: XCTestCase {
+  func testMinimizedDialogRequiresKnownStandardWindowAndNonModalEvidence() {
+    func allowed(_ role: String, minimized: Bool = true, known: Bool = true, modal: Bool? = false)
+      -> Bool
+    {
+      WindowRef.acceptsSubrole(role, minimized: minimized, knownStandard: known, modal: modal)
+    }
+    XCTAssertTrue(allowed(kAXStandardWindowSubrole, known: false))
+    XCTAssertTrue(allowed(kAXDialogSubrole))
+    XCTAssertFalse(allowed(kAXDialogSubrole, minimized: false))
+    XCTAssertFalse(allowed(kAXDialogSubrole, known: false))
+    XCTAssertFalse(allowed(kAXDialogSubrole, modal: true))
+    XCTAssertFalse(allowed(kAXDialogSubrole, modal: nil))
+    XCTAssertFalse(allowed(kAXSystemDialogSubrole))
+  }
+
   func testLateWindowsReplaceOldTargetsWithoutSelectingOne() throws {
     var now = ContinuousClock.now
     let ready = now + .milliseconds(150)
