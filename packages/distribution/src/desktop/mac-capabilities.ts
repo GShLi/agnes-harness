@@ -105,7 +105,25 @@ function catalog(vision: boolean): Capability[] {
       if (action === 'perform_action') limits.arguments = 0
       if (action === 'select_text') limits.wholeTextOnly = 1
       if (action === 'find_apps') limits.queryUTF16 = 128
-      if (action === 'key') limits.metaNOnly = 1
+      if (action === 'key') {
+        limits.metaNOnly = 1
+        rows.push(
+          blocked(
+            { ...common, action, mechanism: 'AXSelectedTextRange', limits: { metaAOnly: 1 } },
+            'TARGET_REQUIRED',
+          ),
+          blocked(
+            {
+              ...common,
+              action,
+              mechanism: 'CGEventToPid',
+              way: 'focus',
+              limits: { ArrowLeft: 1, ArrowRight: 1, shift: 1, holdMs: 1000 },
+            },
+            'TARGET_REQUIRED',
+          ),
+        )
+      }
       if (action === 'click') Object.assign(limits, { leftOnly: 1, count: 1 })
       if (action === 'scroll') Object.assign(limits, { axes: 1, point: 999, deltaLines: 10 })
       if (action === 'type' || action === 'set_value') limits.textBytes = 4096

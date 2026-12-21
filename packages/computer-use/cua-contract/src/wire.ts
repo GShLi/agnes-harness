@@ -280,7 +280,7 @@ function validAction(x: Obj): boolean {
     case 'paste':
       return test({ ...input, ...focus(x), textRef: ref, format: one('text') })
     case 'key':
-      return test({ ...input, ...focus(x), key: ref, modifiers })
+      return test({ ...input, ...focus(x), key: ref, modifiers }, { holdMs: int(1, 1000) })
     case 'wait': {
       const wait = { after: ref, timeoutMs: int(1, 5000) }
       return (

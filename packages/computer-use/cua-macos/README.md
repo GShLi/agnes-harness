@@ -94,7 +94,7 @@ mise exec -- node tools/toolchain/run.mjs --filter @agnes/cua-macos test:actions
 | --- | --- |
 | `capabilities`、`list_apps`、`find_apps`、`get_app`、`list_windows` | 签名 Helper 的能力查询、查找、绑定已运行的样例和枚举窗口 |
 | `capture`、`wait`、`list_actions`、`get_action_schema` | AX、截图、控件标注、树变化、超时、取消、动作与参数查询 |
-| `invoke`、`perform_action`、`click`、`set_value`、`select_text`、`type`、`key`、`scroll` | 在真实 AppKit 控件上执行，核对原生回执。快捷键限用菜单解析的新建命令，滚动通过 AX 滚动条验证 |
+| `invoke`、`perform_action`、`click`、`set_value`、`select_text`、`type`、`key`、`scroll` | 在真实 AppKit 控件上执行，核对原生回执。样例的新建快捷键通过菜单解析，滚动通过 AX 滚动条验证 |
 | `show_window`、`focus_app` | 样例通道应拒绝。Swift 单测另测恢复、激活、提升和歧义分支。实际切换窗口需 Desktop 授权通道 |
 | `handoff` | Host 接管并进入等待用户状态，不向 Helper 发送写指令 |
 | `launch_app`、`mouse_move`、`drag`、`paste` | 通用协议覆盖，macOS 模型接口不提供，样例拒绝执行 |
@@ -223,6 +223,27 @@ export AGH_HOME="$HOME/.agh-mac-cua"
 - 摘要的 `revision` 标识当前投影视图。目标项的 `revision` 由 Helper 维护，换代会作废旧计划。协议摘要覆盖新增字段，升级或回退时须成套替换 Host、插件和 Helper，重新选择目标并审批。启动仍使用 Desktop v3 的分步确认。
 
 共享样例位于 `test/mac-contract.json`。每行提供调用路径、请求及可选上限。`host` 仅由 Host 处理，`deny` 在模型和直接入口均关闭。当前 24 种通用动作中 Mac 可请求 20 种，尚未开放 `launch_app`、`mouse_move`、`drag` 和 `paste`。
+
+## 键盘与插入
+
+同一个 `computer_use` 调用只接受完整动作。按当前观察的 `elements`、`mechanism`、`way` 和 `limits` 选用对应条目。旧版本缺少定向键的上限时不能执行长按。
+
+| 请求 | 允许的目标与效果 | 核验 |
+| --- | --- | --- |
+| `key n` + `["meta"]`，background | 已核实的新建菜单，AXPress | 布局可唯一解析，焦点、菜单和新文档身份均匹配 |
+| `key a` + `["meta"]`，background | 已聚焦且光标折叠的非空多行框，AXSelectedTextRange | 全选同一字段，原文和文档未变 |
+| `key ArrowLeft` 或 `ArrowRight`，focus | Desktop 已获准、已在最前且无遮挡的多行编辑区，CGEventToPid | 方向可用，按放回执匹配，单个字素的移动或选区变化符合预期 |
+| `type`，background | 通过本轮正文引用向同一光标插入，AXSelectedText | 原窗口、字段和文档不变，逐 UTF-16 单元核对正文与插入点 |
+
+方向键的 `modifiers` 仅接受 `[]` 或 `["shift"]`，Shift 仅作为本对事件的标志。可选 `holdMs` 为 1–1000 毫秒，无自动重复。仅在已有定向投递与回执观察权限时尝试，不申请输入监控。只检查目标进程内本次事件的来源与随机标记，不读取用户按键内容。输入源必须是稳定的键盘布局，输入法模式、布局变化、受保护字段、提交键、剪贴板快捷键和系统输入均拒绝。不会隐式激活窗口或切换输入源。
+
+Helper 在登录会话锁上先记下未释放状态。控制通道失联、急停、活动变化或心跳超时触发独立释放。若 Helper 被强杀，无法保证发送释放事件。遗留标记会阻止同一登录会话重新配对，普通审批无法清除。请停止操作、人工核对，必要时重新登录。按放已确认但读回不符时按 `UNKNOWN_OUTCOME` 查证，禁止补发。
+
+无设备投递的试验可运行 `mise exec -- node tools/toolchain/run.mjs exec swift test --package-path packages/computer-use/cua-macos/native --filter KeyboardTests`。已有授权的隔离测试桌面可运行以下双窗试验。仅在此试验内激活临时 AppKit 窗口，保持鼠标位于窗外并让键盘空闲。
+
+```sh
+AGH_CUA_EDIT_LAB=1 AGH_CUA_KEY_LAB=1 mise exec -- node tools/toolchain/run.mjs exec swift test --package-path packages/computer-use/cua-macos/native --filter EditLabTests
+```
 
 ## 受控提交回归（仅调试样例）
 

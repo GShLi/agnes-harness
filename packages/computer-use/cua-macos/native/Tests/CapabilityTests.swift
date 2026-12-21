@@ -16,7 +16,8 @@ final class CapabilityTests: XCTestCase {
       for route in ["discover", "prepare", "observe"] {
         if method == route {
           XCTAssertNoThrow(try MacRequest.validate(request, method: route), action)
-          let row = MacCapability.row(action, "fixture", variant: request["mode"] as? String)
+          let mechanism = try action == "key" ? Shortcut(request).mechanism : "fixture"
+          let row = MacCapability.row(action, mechanism, variant: request["mode"] as? String)
           XCTAssertEqual(
             row["limits"] as? [String: Int], vector.count > 2 ? vector[2] as? [String: Int] : [:])
         } else {

@@ -16,6 +16,8 @@ struct DevicePlan {
   let fence: SessionFence
   let creation: NewDocument?
   let scroll: ScrollTarget?
+  let keyboard: KeyboardPlan?
+  var way: String { mechanism == "CGEventToPid" ? "focus" : "background" }
 
   var submission: Submission? {
     guard let draft = observation.submission, draft.element.id == request["element"] as? String,
@@ -39,6 +41,7 @@ struct DevicePlan {
     } else if action == "type" && el.insertionPoint != el.control.insertionPoint {
       throw Refusal.stale
     }
+    try keyboard?.check(el, observation)
     return el
   }
 }
@@ -69,13 +72,14 @@ extension Desktop {
     try basis.fields(["kind", "observation", "rev", "validUntilTick"])
     let target = try r.string("target")
     let action = try r.string("action")
-    guard let mechanism = Self.writes[action], let obs = observations[target],
+    guard let defaultMechanism = Self.writes[action], let obs = observations[target],
       obs.revision["grantRevision"] == grant, obs.revision["controlEpoch"] == epoch,
       basis["kind"] as? String == "observation", basis["observation"] as? String == obs.id,
       (basis["rev"] as? NSDictionary)?.isEqual(to: obs.rev) == true, desktopAvailable()
     else { throw Refusal.stale }
     let activity = access.activity
     let el = try obs.element(r)
+    var keyboard: KeyboardPlan?
     var creation: NewDocument?
     var scroll: ScrollTarget?
     let common: Set<String> = ["action", "target", "observation", "element"]
@@ -91,8 +95,14 @@ extension Desktop {
         r["button"] as? String == "left" && r["interaction"] as? String == "background"
           && r.number("count") == 1)
     case "key":
-      try NewDocument.validateShortcut(r)
-      creation = try NewDocument(el, shortcut: true)
+      let shortcut = try Shortcut(r)
+      if shortcut == .newDocument {
+        creation = try NewDocument(el, shortcut: true)
+      } else {
+        try demand(el.selectable && !obs.restrictedWrite)
+        if case .move = shortcut { try demand(authorizedDesktop && access.pressMarker != nil) }
+      }
+      keyboard = try KeyboardPlan(shortcut, el, obs)
     case "scroll":
       scroll = try ScrollTarget(ScrollRequest(r), element: el)
     case "set_value":
@@ -102,6 +112,7 @@ extension Desktop {
       try r.fields(common.union(["textRef", "interaction"]))
       _ = try r.string("textRef")
       try demand(r["interaction"] as? String == "background")
+      keyboard = try KeyboardPlan(nil, el, obs)
       try demand(el.insertionPoint != nil && el.control.insertionPoint == el.insertionPoint)
     case "select_text":
       try r.fields(common.union(["textRef", "selection"]))
@@ -133,11 +144,12 @@ extension Desktop {
     let id = ref()
     let version = ref()
     let duration = model ? 15000 : 10000
+    let mechanism = keyboard?.shortcut?.mechanism ?? defaultMechanism
     let prepared = DevicePlan(
       lease: lease, epoch: epoch, operation: try p.string("operationId"), version: version,
       mechanism: mechanism, action: action, observation: obs, request: r, basis: basis,
       deadline: min(.now + .milliseconds(duration), obs.expires), activity: activity,
-      fence: access, creation: creation, scroll: scroll)
+      fence: access, creation: creation, scroll: scroll, keyboard: keyboard)
     if obs.restrictedWrite && (action == "set_value" || action == "type") {
       _ = try prepared.validateTarget()
     }
@@ -145,7 +157,7 @@ extension Desktop {
     return [
       "planId": id, "planRevision": version, "capabilityRevision": capabilityEpoch.revision, "basis": basis,
       "helperBuild": build,
-      "way": "background", "mechanism": mechanism, "effects": prepared.submission == nil ? [action] : [action, "outward"],
+      "way": prepared.way, "mechanism": mechanism, "effects": prepared.submission == nil ? [action] : [action, "outward"],
       "targetDigest": try p.string("targetDigest"),
       "argumentDigest": try p.string("argumentDigest"), "expiresInMs": duration,
     ]
@@ -183,7 +195,7 @@ extension Desktop {
     func stopped(_ code: String, _ next: String) -> Object {
       [
         "actionId": actionID, "effectId": effect, "operationId": plan.operation,
-        "way": "background", "mechanism": plan.mechanism, "code": code,
+        "way": plan.way, "mechanism": plan.mechanism, "code": code,
         "dispatch": "not_sent", "effect": "not_attempted", "business": "not_applicable",
         "cleanup": "clear", "next": next,
       ]
@@ -194,6 +206,7 @@ extension Desktop {
     // Desktop edits have no local approval click. Preserve evidence of any
     // intervening user activity even if the caret and text were restored.
     let editing = ["set_value", "type", "select_text"].contains(plan.action)
+      || (plan.action == "key" && plan.creation == nil)
     let submissionActivity = try plan.submission.map { _ in
       try SubmissionActivity(access, prepared: plan.activity, step: sampleStep)
     }
@@ -204,7 +217,7 @@ extension Desktop {
     do {
       #if DEBUG || AGH_RELEASE
         let anchor = try plan.validateTarget()
-        if Self.requiresConfirmation(
+        if !(authorizedDesktop && editing) && Self.requiresConfirmation(
           action: plan.action, role: anchor.control.role,
           ownedSample: ownedSample, authorizedDesktop: authorizedDesktop,
           verifiedCreation: plan.creation != nil)
@@ -252,6 +265,7 @@ extension Desktop {
       try access.checkDispatch(
         lease, epoch: plan.epoch, action: actionID, activity: dispatchActivity)
     }
+    var keyResult = KeyGuardian.Result.refused
     let send: () -> Bool = {
       do {
         if let submissionActivity {
@@ -279,6 +293,17 @@ extension Desktop {
           return newValue != el.value
         }
         guard let expected = el.value else { return false }
+        if let keyboard = plan.keyboard, let shortcut = keyboard.shortcut {
+          if shortcut == .selectAll {
+            try el.control.select(expected: expected, text: expected, mode: .text, beforeSend: beforeSend)
+            let read = try el.control.readEditor(
+              expected: expected, selection: NSRange(location: 0, length: expected.utf16.count))
+            return read.document == el.text?.document && plan.fence.activity == dispatchActivity
+          }
+          keyResult = try keyboard.send(el, plan: plan, action: actionID, activity: dispatchActivity,
+                                        beforeSend: beforeSend)
+          return keyResult == .completed
+        }
         if plan.action == "select_text" {
           let mode: Selection
           switch plan.request["selection"] as? String {
@@ -295,6 +320,8 @@ extension Desktop {
             guard let location = el.insertionPoint else { return false }
             try el.control.insert(
               expected: expected, at: location, text: content, beforeSend: beforeSend)
+            try self.access.checkDispatch(
+              lease, epoch: plan.epoch, action: actionID, activity: dispatchActivity)
           } else {
             try el.control.replace(expected: expected, newValue: content, beforeSend: beforeSend)
           }
@@ -310,13 +337,25 @@ extension Desktop {
     }
     let confirmed = try access.dispatch(
       lease, epoch: plan.epoch, action: actionID, activity: activity, body: send)
+    if plan.mechanism == "CGEventToPid" {
+      if keyResult == .refused { return stopped("STALE_TARGET", "reobserve") }
+      if keyResult == .isolated {
+        access.takeover()
+        return [
+          "actionId": actionID, "effectId": effect, "operationId": plan.operation,
+          "way": plan.way, "mechanism": plan.mechanism, "code": "CLEANUP_FAILED",
+          "dispatch": "may_have_sent", "effect": "unknown", "business": "not_applicable",
+          "cleanup": "unknown", "next": "handoff",
+        ]
+      }
+    }
     if confirmed && needsCreatedEditor && (plan.action == "set_value" || plan.action == "type") {
       createdEditor = nil
       needsCreatedEditor = false
       observations.removeAll()
     }
     return [
-      "actionId": actionID, "effectId": effect, "operationId": plan.operation, "way": "background",
+      "actionId": actionID, "effectId": effect, "operationId": plan.operation, "way": plan.way,
       "mechanism": plan.mechanism, "code": confirmed ? "OK" : "UNKNOWN_OUTCOME",
       "dispatch": confirmed ? "sent" : "may_have_sent",
       "effect": confirmed ? "confirmed" : "unknown",

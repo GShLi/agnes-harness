@@ -125,7 +125,7 @@ export function createDesktopBindings(options: Authority) {
       maxWay:
         r.action === 'show_window'
           ? 'restore'
-          : focus || r.action === 'capabilities'
+          : focus || r.action === 'capabilities' || (r.action === 'key' && r.interaction === 'focus')
             ? 'focus'
             : 'background',
       allowClipboard: false,
