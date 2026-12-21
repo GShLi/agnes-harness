@@ -77,6 +77,8 @@ export function macInput() {
       if (
         r.action === 'capabilities' &&
         draft &&
+        r.target === draft.target &&
+        performance.now() < draft.expires &&
         draft.seq === input?.seq &&
         draft.instruction === input.text &&
         (!input.draft || (input.draft.seq === draft.sourceSeq && input.draft.text === draft.value))

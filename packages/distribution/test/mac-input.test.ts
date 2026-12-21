@@ -47,6 +47,13 @@ it('issues a single-use input for one current turn, window, observation and blan
   }
   const old = captureInput()
   expect(() => drafts.prepare('use', old, { ...prompt, seq: 6 })).toThrow('NO_DRAFT')
+  for (const target of ['other', 'unknown', undefined]) {
+    const old = captureInput()
+    drafts.prepare('away', { action: 'capabilities', target }, prompt)
+    drafts.prepare('back', { action: 'capabilities', target: 'w' }, prompt)
+    expect(drafts.available('w', 'o', 'set_value', ['e'])).toEqual([])
+    expect(() => drafts.prepare('use', old, prompt)).toThrow('NO_DRAFT')
+  }
   const write = captureInput()
   drafts.prepare('inspect', { action: 'capabilities', target: 'w' }, prompt)
   expect(drafts.available('w', 'o', 'set_value', ['other', 'e'])).toEqual(['e'])
@@ -58,6 +65,8 @@ it('issues a single-use input for one current turn, window, observation and blan
   const expired = captureInput()
   const clock = vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 16000)
   try {
+    drafts.prepare('inspect', { action: 'capabilities', target: 'w' }, prompt)
+    expect(drafts.available('w', 'o', 'set_value', ['e'])).toEqual([])
     expect(() => drafts.prepare('use', expired, prompt)).toThrow('NO_DRAFT')
   } finally {
     clock.mockRestore()
@@ -333,7 +342,7 @@ it('intersects live editor IDs with draft, approval, pixel consent and the unres
     requiresReview: (a: string) => a === 'click',
     drafts,
   }
-  const inspect = (writesAllowed = true, busy = false) =>
+  const inspect = (writesAllowed = true, busy = false, vision = true) =>
     macCapabilities(
       {
         platform: 'darwin',
@@ -350,13 +359,23 @@ it('intersects live editor IDs with draft, approval, pixel consent and the unres
             ...base,
             action: 'type',
             status: 'unavailable',
+            canRequest: false,
             canExecute: false,
             reason: busy ? 'USER_BUSY' : 'NO_MATCHING_CONTROL',
+          },
+          {
+            ...base,
+            action: 'capture',
+            variant: 'som',
+            status: 'unavailable',
+            canRequest: false,
+            canExecute: false,
+            reason: 'BLOCKED',
           },
         ],
       },
       device,
-      { ...context, writesAllowed },
+      { ...context, writesAllowed, vision },
     )
   const before = inspect()
   expect(before.items.slice(0, 4)).toMatchObject([
@@ -381,6 +400,26 @@ it('intersects live editor IDs with draft, approval, pixel consent and the unres
     canExecute: false,
     reason: 'USER_BUSY',
   })
+  for (const permission of ['screen', 'accessibility'] as const) {
+    device[permission] = false
+    const denied = (reason: string) => ({
+      status: 'unavailable',
+      canRequest: false,
+      canExecute: false,
+      reason,
+    })
+    expect(inspect(true, false, false).items.slice(0, 5)).toMatchObject([
+      { canRequest: true, canExecute: false, reason: 'PERMISSION_REQUIRED' },
+      denied('BLOCKED'),
+      { canRequest: true, canExecute: false, reason: 'PERMISSION_REQUIRED' },
+      denied('NO_MATCHING_CONTROL'),
+      denied('BLOCKED'),
+    ])
+    expect(inspect(true, true).items[2]).toMatchObject(denied('USER_BUSY'))
+    expect(inspect(true, true).items[3]).toMatchObject(denied('USER_BUSY'))
+    expect(inspect(false).items[0]).toMatchObject(denied('VERIFY_REQUIRED'))
+    device[permission] = true
+  }
   device.locked = true
   expect(
     inspect()

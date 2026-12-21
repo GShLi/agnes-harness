@@ -26,8 +26,8 @@ enum MacRequest {
       try fields(["action", "query"])
       let q = try r.string("query")
       try demand(
-        q.utf16.count <= 128 && q.contains { !$0.isWhitespace }
-          && !q.contains { "/:\\".contains($0) })
+        q.utf16.count <= 128 && q.unicodeScalars.contains { !$0.properties.isWhitespace }
+          && !q.unicodeScalars.contains { "/:\\\u{2028}\u{2029}".unicodeScalars.contains($0) })
     case ("discover", "get_app"), ("prepare", "get_app"):
       try fields(["action", "app", "ensureRunning", "interaction"])
       guard let value = r["ensureRunning"] as? NSNumber, CFGetTypeID(value) == CFBooleanGetTypeID(),
