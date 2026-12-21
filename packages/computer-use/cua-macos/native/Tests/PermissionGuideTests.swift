@@ -1,5 +1,6 @@
 #if DEBUG
   import XCTest
+  import SwiftUI
   @testable import DesktopRuntime
 
   final class PermissionGuideTests: XCTestCase {
@@ -9,34 +10,59 @@
         let state = try PermissionState(
           verify: { URL(fileURLWithPath: "/fixture.app") }, desktop: { true }, read: { probe })
         XCTAssertEqual(state.selected, .accessibility)
-        state.request(.listen) { _ in XCTFail("Wrong step") }
+        state.request(.screen) { _ in XCTFail("Wrong step") }
         state.request(.accessibility) { XCTAssertEqual($0, .accessibility) }
-        XCTAssertFalse(state.probe.accessibility)
-        XCTAssertEqual(state.requested, [.accessibility])
+        XCTAssertFalse(state.completed)
         state.request(.accessibility) { _ in XCTFail("Repeated prompt") }
-        probe = Permissions(accessibility: true, screen: false, listen: false)
+        probe = Permissions(accessibility: true, screen: false)
         state.refresh()
-        XCTAssertEqual(state.selected, .listen)
-        probe = Permissions(accessibility: true, screen: false, listen: true)
-        state.request(.listen) { _ in XCTFail("Already granted") }
-        state.refresh()
-        XCTAssertEqual(state.selected, .listen)
-        XCTAssertFalse(state.probe.screen)
         XCTAssertTrue(state.completed)
-        let reopened = try PermissionState(
-          verify: { URL(fileURLWithPath: "/fixture.app") }, desktop: { true }, read: { probe })
-        XCTAssertTrue(reopened.ready)
-        XCTAssertFalse(reopened.completed)
-        XCTAssertEqual(reopened.selected, .accessibility)
+        XCTAssertFalse(state.probe.screen)
         state.select(.screen)
         XCTAssertFalse(state.completed)
         state.request(.screen) { XCTAssertEqual($0, .screen) }
-        XCTAssertEqual(state.requested, [.accessibility, .screen])
-        probe = .denied
         state.refresh()
-        XCTAssertFalse(state.probe.listen)
-        XCTAssertFalse(state.probe.accessibility)
+        XCTAssertFalse(state.completed)
+        probe = Permissions(accessibility: false, screen: true)
+        state.refresh()
+        XCTAssertTrue(state.completed)
+        let reopened = try PermissionState(
+          verify: { URL(fileURLWithPath: "/fixture.app") }, desktop: { true }, read: { probe })
+        reopened.select(.screen)
+        reopened.request(.screen) { _ in XCTFail("Already granted") }
+        XCTAssertTrue(reopened.completed)
+        probe = .denied
+        reopened.refresh()
+        XCTAssertFalse(reopened.completed)
       }
+    }
+
+    @MainActor func testCardFitsBeforePresentationAndGrowsForHelp() throws {
+      let state = try PermissionState(
+        verify: { URL(fileURLWithPath: "/fixture.app") }, desktop: { true }, read: { .denied })
+      let host = NSHostingView(rootView: PermissionGuideView(state: state, width: 580))
+      host.sizingOptions = [.intrinsicContentSize]
+      let small = host.intrinsicContentSize
+      XCTAssertEqual(small.width, 580)
+      XCTAssertGreaterThan(small.height, 70)
+      state.showHelp = true
+      let expanded = NSHostingView(rootView: PermissionGuideView(state: state, width: 580))
+      XCTAssertGreaterThan(expanded.intrinsicContentSize.height, small.height)
+    }
+
+    @MainActor func testGuidePrefersBelowThenSideAndStaysOnScreen() {
+      let screen = CGRect(x: -1440, y: -160, width: 1440, height: 960)
+      let size = CGSize(width: 580, height: 106)
+      var settings = CGRect(x: -1360, y: 30, width: 700, height: 680)
+      let below = PermissionGuideController.position(size: size, on: screen, beside: settings)
+      XCTAssertTrue(screen.contains(below))
+      XCTAssertLessThan(below.maxY, settings.minY)
+      settings.origin.y = -150
+      let side = PermissionGuideController.position(size: size, on: screen, beside: settings)
+      XCTAssertGreaterThan(side.minX, settings.maxX)
+      XCTAssertTrue(screen.contains(side))
+      XCTAssertTrue(
+        screen.contains(PermissionGuideController.position(size: size, on: screen, beside: nil)))
     }
 
     func testGuideRejectsReplacementDesktopLossAndLateGestures() async throws {

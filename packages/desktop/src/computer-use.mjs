@@ -9,7 +9,6 @@ const source = 'bundled-plugins/computer-use'
 const packageId = '@agnes/computer-use'
 const panes = {
   accessibility: 'Accessibility',
-  inputMonitoring: 'ListenEvent',
   screenRecording: 'ScreenCapture',
 }
 

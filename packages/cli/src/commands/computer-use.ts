@@ -7,7 +7,6 @@ const localCommands = [
   'uninstall',
   'permissions',
   'permissions accessibility',
-  'permissions inputMonitoring',
   'permissions screenRecording',
   'start',
   'demo',

@@ -91,7 +91,7 @@ it.each([
             installed: true,
             ready: false,
             available: false,
-            permissions: { accessibility: true, inputMonitoring: true },
+            permissions: { accessibility: true, screenRecording: true },
           }),
         })
       if (mode === 'permissions' && args[1] === 'permissions') throw Object.assign(new Error(), { code: 1 })
@@ -102,7 +102,7 @@ it.each([
             installed: true,
             available: true,
             ready: false,
-            permissions: { accessibility: mode === 'child-blocked', inputMonitoring: true },
+            permissions: { accessibility: mode === 'child-blocked', screenRecording: true },
           }),
         })
       return { stdout: '{"installed":true,"available":true,"ready":true}' }
@@ -122,7 +122,7 @@ it.each([
     expect(await controller.status()).toMatchObject({
       ready: false,
       available: mode !== 'locked',
-      permissions: { accessibility: true, inputMonitoring: true },
+      permissions: { accessibility: true, screenRecording: true },
     })
   } else if (mode.startsWith('disable')) {
     const state = await controller.handle('disable')
@@ -131,10 +131,11 @@ it.each([
     expect(await controller.status()).toMatchObject({ enabled: false, update: true })
     await expect(controller.handle('permissions', 'accessibility')).rejects.toThrow()
   } else if (mode === 'permissions') {
+    await expect(controller.handle('permissions', 'inputMonitoring')).rejects.toThrow()
     await expect(controller.handle('permissions', 'unknown')).rejects.toThrow()
     expect(await controller.handle('permissions', 'accessibility')).toMatchObject({
       ready: false,
-      permissions: { accessibility: false, inputMonitoring: true },
+      permissions: { accessibility: false, screenRecording: true },
     })
     expect(commands).toContain('computer-use permissions accessibility')
   } else {

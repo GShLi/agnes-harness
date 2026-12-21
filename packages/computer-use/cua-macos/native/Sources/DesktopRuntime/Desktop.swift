@@ -92,9 +92,7 @@ final class Desktop {
     add("wait", "AXTree", "tree")
     add("list_actions", "AXActions")
     add("get_action_schema", "AXActions")
-    if permissions.listen {
-      for (action, mechanism) in Desktop.writes { add(action, mechanism) }
-    }
+    for (action, mechanism) in Desktop.writes { add(action, mechanism) }
     return items
   }
 

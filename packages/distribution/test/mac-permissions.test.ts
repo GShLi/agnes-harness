@@ -6,8 +6,7 @@ const state = vi.hoisted(() => ({ app: false, child: false }))
 vi.mock('node:child_process', async (importOriginal) => ({
   ...(await importOriginal<typeof import('node:child_process')>()),
   execFileSync(file: string, args: string[]) {
-    const reply = (granted: boolean) =>
-      JSON.stringify({ accessibility: granted, listen: granted, screen: false })
+    const reply = (granted: boolean) => JSON.stringify({ accessibility: granted, screen: false })
     if (file === '/usr/bin/open') {
       const path = args[args.indexOf('--stdout') + 1]
       if (!path || !args.includes('--stdout')) throw new Error('missing permission reply path')
@@ -34,8 +33,9 @@ it.each([
     executableSha256: 'test',
     contractSha256: 'test',
   })
+  expect(status.permissions).not.toHaveProperty('inputMonitoring')
   expect(status).toMatchObject({
     ready: app && child,
-    permissions: { accessibility: app, inputMonitoring: app, screenRecording: false },
+    permissions: { accessibility: app, screenRecording: false },
   })
 })

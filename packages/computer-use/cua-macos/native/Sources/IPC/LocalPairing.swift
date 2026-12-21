@@ -10,7 +10,7 @@
       app.setActivationPolicy(.accessory)
       app.finishLaunching()
       guard Bundle.main.bundleIdentifier == "ai.agnes.computer-use.debug",
-        getppid() > 1, desktopAvailable(), AXIsProcessTrusted(), CGPreflightListenEventAccess()
+        getppid() > 1, desktopAvailable(), AXIsProcessTrusted()
       else { throw Refusal.forbidden }
       let initial = FileHandle(fileDescriptor: 4)
       let bootstrap = try DiagnosticSession.readBootstrap(initial)
@@ -38,14 +38,14 @@
 
           请核对启动方和配对码。允许后，所选应用的窗口标题和控件标签将提供给客户端。每次写入需单独确认。禁止在含敏感内容的应用中测试。不会共享屏幕图像。
 
-          按 Esc 或点击菜单栏的“停止控制”可结束连接。
+          点击菜单栏的“停止控制”可结束连接。
           """
         if model {
           alert.messageText = "允许 AGH 在当前对话中访问一个应用？"
           alert.informativeText = """
             启动进程 \(client.path) (PID \(parent))
             请仅在刚刚发起 AGH 桌面请求时允许。所选进程的窗口标题、控件标签和状态会发给当前模型，可能由外部服务处理。不会共享截图。请关闭含敏感信息的窗口。
-            每次写入都需在 AGH 和本机分别确认。按 Esc 或点击菜单栏的“停止控制”结束。空闲两分钟后断开。
+            每次写入都需在 AGH 和本机分别确认。点击菜单栏的“停止控制”结束。空闲两分钟后断开。
             """
         }
         alert.addButton(withTitle: "取消")

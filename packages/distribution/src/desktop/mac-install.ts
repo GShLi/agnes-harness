@@ -37,7 +37,12 @@ function decode(value: string) {
 // expanded sizes and CRCs. Read only the debug layout produced by native.mjs.
 // Map insertion order is also the creation order for exclusive staging.
 function unpack({ manifest, archive }: VerifiedDistribution) {
-  const files = [executable, 'Contents/Info.plist', 'Contents/_CodeSignature/CodeResources']
+  const files = [
+    executable,
+    'Contents/Info.plist',
+    'Contents/Resources/Control.icns',
+    'Contents/_CodeSignature/CodeResources',
+  ]
   const dirs = ['', 'Contents', 'Contents/MacOS', 'Contents/Resources', 'Contents/_CodeSignature']
   const tree: Tree = new Map(dirs.map((dir) => [dir, null]))
   const end = archive.length - 22

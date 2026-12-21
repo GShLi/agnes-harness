@@ -112,10 +112,6 @@ extension Desktop {
     } else {
       try demand(p["content"] == nil)
     }
-    // AGH's per-action approval is itself a user interaction. For model sessions
-    // start the final input fence before showing the mandatory native review.
-    // The exact target and field are validated on both sides of that dialog.
-    let activity = model && !ownedSample ? access.activity : plan.activity
     #if DEBUG
       if !ownedSample && !authorizedDesktop {
         try demand(LocalPairing.approve(plan, content: content))
@@ -123,14 +119,17 @@ extension Desktop {
     #else
       throw Refusal.unavailable
     #endif
+    // The confirmation click is user activity. Sample the counter after approval,
+    // before revalidating the selected control and dispatching the action.
+    let activity = ownedSample ? plan.activity : access.activity
     let el = try plan.observation.element(plan.request)
     if plan.action == "type" && el.insertionPoint != el.control.insertionPoint {
       throw Refusal.stale
     }
-    try demand(desktopAvailable() && CGPreflightListenEventAccess() && plan.deadline > .now)
+    try demand(desktopAvailable() && AXIsProcessTrusted() && plan.deadline > .now)
     let beforeSend = { [access] in
       try demand(
-        desktopAvailable() && AXIsProcessTrusted() && CGPreflightListenEventAccess()
+        desktopAvailable() && AXIsProcessTrusted()
           && plan.deadline > .now)
       try access.checkDispatch(lease, epoch: plan.epoch, action: actionID, activity: activity)
     }

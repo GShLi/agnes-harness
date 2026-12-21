@@ -3,21 +3,12 @@
   import SwiftUI
 
   enum PermissionKind: CaseIterable {
-    case accessibility, listen, screen
+    case accessibility, screen
 
     var name: String {
       switch self {
       case .accessibility: return "辅助功能"
-      case .listen: return "输入监控"
       case .screen: return "屏幕录制"
-      }
-    }
-
-    var purpose: String {
-      switch self {
-      case .accessibility: return "读取界面控件并操作你在对话中授权的应用。"
-      case .listen: return "配对时检测键鼠活动，以便你接管控制。按 Esc 可停止控制。"
-      case .screen: return "仅窗口截图需要。当前本机配对不共享屏幕，也不采集音频。"
       }
     }
 
@@ -25,7 +16,6 @@
       let pane: String
       switch self {
       case .accessibility: pane = "Accessibility"
-      case .listen: pane = "ListenEvent"
       case .screen: pane = "ScreenCapture"
       }
       return URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_" + pane)!
@@ -34,7 +24,6 @@
     func granted(_ probe: Permissions) -> Bool {
       switch self {
       case .accessibility: return probe.accessibility
-      case .listen: return probe.listen
       case .screen: return probe.screen
       }
     }
@@ -45,7 +34,6 @@
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
         _ = AXIsProcessTrustedWithOptions(options as CFDictionary)
       case .screen: _ = CGRequestScreenCaptureAccess()
-      case .listen: _ = CGRequestListenEventAccess()
       }
     }
   }
@@ -57,13 +45,14 @@
     @Published private(set) var selected: PermissionKind
     @Published private(set) var requested = Set<PermissionKind>()
     @Published private(set) var damaged = false
-    @Published private(set) var completed = false
-    var ready: Bool { probe.accessibility && probe.listen }
+    @Published var showHelp = false
+    var completed: Bool { !damaged && selected.granted(probe) }
     private var active = true
     private let verify: () throws -> URL
     private let desktop: () -> Bool
     private let read: () -> Permissions
     var dismiss: () -> Void = {}
+    var resize: () -> Void = {}
 
     init(
       verify: @escaping () throws -> URL, desktop: @escaping () -> Bool,
@@ -76,7 +65,7 @@
       guard desktop() else { throw Refusal.unavailable }
       let initial = read()
       probe = initial
-      selected = initial.accessibility && !initial.listen ? .listen : .accessibility
+      selected = .accessibility
     }
 
     func stop() { active = false }
@@ -98,23 +87,12 @@
 
     func select(_ kind: PermissionKind) {
       guard current() != nil else { return }
-      completed = false
       selected = kind
     }
 
     func refresh() {
       guard current() != nil else { return }
-      let latest = read()
-      if !selected.granted(probe), selected.granted(latest) {
-        if !latest.accessibility {
-          selected = .accessibility
-        } else if !latest.listen {
-          selected = .listen
-        }
-      }
-      let wasReady = ready
-      probe = latest
-      if !ready { completed = false } else if !wasReady && selected != .screen { completed = true }
+      probe = read()
     }
 
     func request(_ kind: PermissionKind, perform: (PermissionKind) -> Void) {
@@ -129,6 +107,7 @@
     func openSettings(_ kind: PermissionKind) {
       guard kind == selected, current() != nil else { return }
       if !NSWorkspace.shared.open(kind.settings), current() != nil {
+        showHelp = true
         NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/System Settings.app"))
       }
     }

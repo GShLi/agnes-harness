@@ -16,7 +16,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { PluginView } from './admin-view.js'
 
 export const desktopPackage = '@agnes/computer-use'
-type Permission = 'accessibility' | 'inputMonitoring' | 'screenRecording'
+type Permission = 'accessibility' | 'screenRecording'
 type State = {
   enabled: boolean
   update: boolean
@@ -79,6 +79,27 @@ function useControl(view: PluginView | undefined) {
       window.removeEventListener(changed, check)
     }
   }, [run])
+  // The permission command holds a lease until the native guide exits.
+  // Keep showing current OS grants without enabling another concurrent guide.
+  useEffect(() => {
+    if (busy !== 'permissions') return
+    let active = true
+    let timer: ReturnType<typeof setTimeout>
+    async function poll() {
+      try {
+        const next = await bridge()?.settings('status')
+        if (active && next) set(next)
+      } catch {
+        // The original request reports errors and takes a final snapshot.
+      }
+      if (active) timer = setTimeout(poll, 1500)
+    }
+    timer = setTimeout(poll, 1000)
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
+  }, [busy])
   const disabled =
     !view?.canEffect('packages.activate') || !view.state.inventoryAuthoritative || !view.can('packages.trust')
   const name = t('电脑控制', 'Computer Use')
@@ -98,14 +119,16 @@ function useControl(view: PluginView | undefined) {
               ? t('需要安装或更新本机组件', 'Install or update the helper')
               : state.ready
                 ? t('已就绪', 'Ready')
-                : !state.available
-                  ? t(
-                      '请解锁 Mac，关闭其他权限窗口后重试',
-                      'Unlock the Mac and close other permission windows',
-                    )
-                  : state.permissions.accessibility && state.permissions.inputMonitoring
-                    ? t('请重启 Desktop 后检查权限', 'Restart Desktop to check access')
-                    : t('需要配置权限', 'Permissions required')
+                : busy === 'permissions'
+                  ? t('正在等待系统授权', 'Waiting for system access')
+                  : !state.available
+                    ? t(
+                        '请解锁 Mac，关闭其他权限窗口后重试',
+                        'Unlock the Mac and close other permission windows',
+                      )
+                    : state.permissions.accessibility
+                      ? t('请重启 Desktop 后检查权限', 'Restart Desktop to check access')
+                      : t('需要配置权限', 'Permissions required')
   const pages = usePushStack()
   const toggle = (
     <StateSwitch
@@ -162,11 +185,6 @@ export function ComputerPage({ view }: { view: PluginView | undefined }) {
       t('读取界面控件，执行点击和文字输入。', 'Read controls, click and enter text.'),
     ],
     [
-      'inputMonitoring',
-      t('输入监控', 'Input Monitoring'),
-      t('检测用户接管，按 Esc 可停止控制。', 'Detect manual input and stop on Esc.'),
-    ],
-    [
       'screenRecording',
       t('屏幕录制（可选）', 'Screen Recording (optional)'),
       t('用于窗口截图，读取控件无需此权限。', 'Needed for screenshots only, not for reading controls.'),
@@ -212,8 +230,8 @@ export function ComputerPage({ view }: { view: PluginView | undefined }) {
               ? status
               : busy === 'permissions'
                 ? t(
-                    '请在系统设置中授权，然后关闭引导窗口。',
-                    'Grant access in System Settings and close the guide.',
+                    '请在系统设置中打开对应开关，生效后引导将自动关闭。',
+                    'Grant access in System Settings. The guide closes automatically.',
                   )
                 : t('正在应用更改…', 'Applying changes…')}
           </SettingsState>

@@ -13,7 +13,21 @@ final class SessionFence {
   private var leases = [String: State]()
   private var live = true
   private var ping = ContinuousClock.now
-  private var generation = 0
+  // Only compare aggregate event counters across the final dispatch window.
+  // No event stream, keyboard contents, event tap or Input Monitoring grant.
+  private let readActivity: () -> Int
+  init(activity: @escaping () -> Int = SessionFence.activityCount) {
+    readActivity = activity
+  }
+  private static func activityCount() -> Int {
+    let types: [CGEventType] = [
+      .leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseDragged,
+      .scrollWheel, .keyDown, .flagsChanged,
+    ]
+    return types.reduce(0) {
+      $0 + Int(CGEventSource.counterForEventType(.combinedSessionState, eventType: $1))
+    }
+  }
   private var knownActions = Set<String>()
   func open(_ id: String, _ epoch: Int) throws {
     try lock.withLock {
@@ -41,7 +55,7 @@ final class SessionFence {
   func checkDispatch(_ id: String, epoch: Int, action: String, activity: Int) throws {
     try lock.withLock {
       guard live, ping + .seconds(15) > .now, let s = leases[id], !s.closed,
-        s.epoch == epoch, s.action == action, generation == activity
+        s.epoch == epoch, s.action == action, readActivity() == activity
       else { throw Refusal.stale }
     }
   }
@@ -58,13 +72,12 @@ final class SessionFence {
     }
   }
   func invalidate() { lock.withLock { live = false } }
-  func userInput() { lock.withLock { generation += 1 } }
-  var activity: Int { lock.withLock { generation } }
+  var activity: Int { readActivity() }
   func dispatch<T>(_ lease: String, epoch: Int, action: String, activity: Int, body: () throws -> T)
     throws -> T
   {
     try lock.withLock {
-      guard live, ping + .seconds(15) > .now, generation == activity, var s = leases[lease],
+      guard live, ping + .seconds(15) > .now, readActivity() == activity, var s = leases[lease],
         !s.closed,
         s.epoch == epoch, !leases.values.contains(where: { $0.action != nil }),
         knownActions.count < 65536,
@@ -79,7 +92,6 @@ final class SessionFence {
 }
 
 // A stable login-session lock shared by all local builds and AGH_HOME values.
-// The guide needs exclusivity before Input Monitoring has been granted.
 final class LoginLock {
   private let fd: Int32
   init() throws {
@@ -106,7 +118,6 @@ final class LoginLock {
 
 final class InputArbiter {
   private let loginLock: LoginLock
-  private var monitor: Any?
   private let workspace = NSWorkspace.shared.notificationCenter
   private var observers = [NSObjectProtocol]()
   init(_ fence: SessionFence) throws {
@@ -118,20 +129,9 @@ final class InputArbiter {
       observers.append(
         workspace.addObserver(forName: name, object: nil, queue: nil) { _ in fence.invalidate() })
     }
-    if CGPreflightListenEventAccess() {
-      monitor = NSEvent.addGlobalMonitorForEvents(matching: [
-        .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel, .keyDown, .flagsChanged,
-        .leftMouseDragged,
-      ]) { event in
-        fence.userInput()
-        if event.type == .keyDown && event.keyCode == 53 { fence.invalidate() }
-      }
-    }
-    if monitor == nil { throw Refusal.unavailable }
   }
   deinit {
     for observer in observers { workspace.removeObserver(observer) }
-    if let monitor { NSEvent.removeMonitor(monitor) }
   }
 }
 

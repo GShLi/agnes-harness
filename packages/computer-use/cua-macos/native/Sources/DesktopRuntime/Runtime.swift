@@ -4,12 +4,10 @@ import Foundation
 public struct Permissions: Codable {
   let accessibility: Bool
   let screen: Bool
-  let listen: Bool
-  public static let denied = Permissions(accessibility: false, screen: false, listen: false)
+  public static let denied = Permissions(accessibility: false, screen: false)
   public static func probe() -> Permissions {
     Permissions(
-      accessibility: AXIsProcessTrusted(), screen: CGPreflightScreenCaptureAccess(),
-      listen: CGPreflightListenEventAccess())
+      accessibility: AXIsProcessTrusted(), screen: CGPreflightScreenCaptureAccess())
   }
 
   public var allowed: [String] {

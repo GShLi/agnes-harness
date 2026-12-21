@@ -40,11 +40,9 @@ function acquire(home: string, exclusive: boolean) {
 
 function permissions(bytes: Buffer) {
   requireSafe(bytes.length <= 1024)
-  const { accessibility, listen, screen } = JSON.parse(bytes.toString())
-  requireSafe(
-    typeof accessibility === 'boolean' && typeof listen === 'boolean' && typeof screen === 'boolean',
-  )
-  return { accessibility, listen, screen }
+  const { accessibility, screen } = JSON.parse(bytes.toString())
+  requireSafe(typeof accessibility === 'boolean' && typeof screen === 'boolean')
+  return { accessibility, screen }
 }
 
 // A direct child can inherit the terminal's TCC identity. Ask Launch Services
@@ -79,7 +77,7 @@ export async function probe(install: VerifiedMac) {
     maxBuffer: 1024,
     stdio: ['ignore', 'pipe', 'ignore'] as ['ignore', 'pipe', 'ignore'],
   }
-  const { accessibility, listen, screen } = await appPermissions(install.app)
+  const { accessibility, screen } = await appPermissions(install.app)
   const child = permissions(execFileSync(bin, ['--probe'], options))
   let available = false
   try {
@@ -91,8 +89,8 @@ export async function probe(install: VerifiedMac) {
     app: install.app,
     helperBuild: install.helperBuild,
     available,
-    permissions: { accessibility, inputMonitoring: listen, screenRecording: screen },
-    ready: available && accessibility && listen && child.accessibility && child.listen,
+    permissions: { accessibility, screenRecording: screen },
+    ready: available && accessibility && child.accessibility,
   }
 }
 
