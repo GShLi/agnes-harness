@@ -30,7 +30,7 @@ function body(input: Input) {
     value?.trim() &&
     Buffer.byteLength(value) <= 4096 &&
     !secret.test(value) &&
-    !/[\p{C}\p{Zl}\p{Zp}]/u.test(value.replaceAll('\n', ''))
+    !/[\p{C}\p{Zl}\p{Zp}]/u.test(value.replace(/[\n\u200d]/gu, ''))
   )
     return value
 }

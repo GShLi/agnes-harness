@@ -70,7 +70,12 @@ export interface ActionReviewPort {
   commitCheck(call: ActionReviewCall, ready: ActionReady): boolean
   issuePermit(call: ActionReviewCall, proof: ActionPermitProof, signal: AbortSignal): Promise<string>
   invocation(permit: string): {
-    invoke(toolUseId: string, input: JsonValue, signal: AbortSignal): Promise<JsonValue>
+    invoke(
+      toolUseId: string,
+      input: JsonValue,
+      signal: AbortSignal,
+      imageInput?: ToolContext['session']['imageInput'],
+    ): Promise<JsonValue>
   }
 }
 
@@ -321,7 +326,20 @@ export async function prepareAction(s: SessionImpl, call: PlannedCall, signal: A
             const combined = AbortSignal.any([requested, ctx.signal])
             combined.throwIfAborted()
             commitCheck()
-            return invocation.invoke(id, structuredClone(input), combined)
+            return invocation.invoke(
+              id,
+              structuredClone(input),
+              combined,
+              identity.imageInput && ctx.session.imageInput
+                ? async (image) => {
+                    combined.throwIfAborted()
+                    if (!s.computerUseAllowed() || !ctx.session.imageInput) stale()
+                    const result = await ctx.session.imageInput(image)
+                    combined.throwIfAborted()
+                    return result
+                  }
+                : undefined,
+            )
           },
         }),
       })

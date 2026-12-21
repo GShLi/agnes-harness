@@ -157,6 +157,25 @@ export function computerAccess(home, storage, settings, ask, visible) {
       publicKey,
       signature,
       ...(launch ? { launch, query } : {}),
+      async confirm(reason) {
+        check(
+          ['login', 'verification', 'user_action', 'pixels'].includes(reason) &&
+            visible(session) &&
+            generation === revision,
+        )
+        const prompt = new AbortController()
+        try {
+          const answer = await ask(
+            { session, mode, reason, choices: [{ name, bundle, index, strong: false }] },
+            AbortSignal.any([signal, prompt.signal]),
+          )
+          signal.throwIfAborted()
+          check(visible(session) && generation === revision)
+          return answer?.term === 'once' && answer.index === index
+        } finally {
+          prompt.abort()
+        }
+      },
       commit() {
         card.abort()
         check(generation === revision && !signal.aborted && visible(session))
@@ -183,7 +202,9 @@ export function computerAccess(home, storage, settings, ask, visible) {
       client.setTimeout(95000, () => client.destroy())
       let data = '',
         requested = false,
-        ack
+        ack,
+        confirm,
+        confirming = false
       client.setEncoding('utf8')
       client.on('data', async (chunk) => {
         try {
@@ -193,7 +214,16 @@ export function computerAccess(home, storage, settings, ask, visible) {
           const req = JSON.parse(data)
           data = ''
           if (requested) {
-            check(ack && req.accepted === true)
+            if (!ack) {
+              check(confirm && !confirming && typeof req.reason === 'string')
+              confirming = true
+              const allowed = await confirm(req.reason)
+              confirming = false
+              lifetime.signal.throwIfAborted()
+              client.write(JSON.stringify({ allowed }) + '\n')
+              return
+            }
+            check(req.accepted === true)
             ack()
             ack = undefined
             client.setTimeout(0)
@@ -205,6 +235,7 @@ export function computerAccess(home, storage, settings, ask, visible) {
           lifetime.signal.throwIfAborted()
           const result = await authorize(req, lifetime.signal)
           ack = result.commit
+          confirm = result.confirm
           client.write(JSON.stringify(result) + '\n')
         } catch {
           client.destroy()

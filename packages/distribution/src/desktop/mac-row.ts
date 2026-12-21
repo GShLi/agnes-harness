@@ -4,26 +4,42 @@ import { createRuntime, digest } from '@agnes/cua'
 import { parseMacRequest } from '@agnes/cua/tool'
 import type { Call, Result } from '@agnes/cua-contract'
 import { createProvider, macDevelopmentDial } from '@agnes/cua-macos'
-import type { ProfileManagedInit } from '@agnes/extension-api'
+import type { ProfileManagedInit, ToolContext, ToolResult } from '@agnes/extension-api'
 import type { RowOrigin } from '@agnes/plugin-runtime/host'
 import { createDesktopAdmission } from './admission.js'
 import { createDesktopBindings } from './bindings.js'
 import { macApproval } from './mac-approval.js'
 import { acquireMacDevice } from './mac-device.js'
+import { createMacHandoffs } from './mac-handoff.js'
 import { macInput } from './mac-input.js'
 import { type MacPayload, macArchitecture } from './mac-install.js'
 
 type Authority = { integrity: string; current(): boolean }
 type Lifecycle = NonNullable<ProfileManagedInit['nativeActionLifecycle']>
+const controls = [
+  'invoke',
+  'perform_action',
+  'key',
+  'click',
+  'scroll',
+  'set_value',
+  'type',
+  'select_text',
+  'show_window',
+  'focus_app',
+] as const
 const allowedActions = [
+  'capabilities',
+  'list_actions',
+  'get_action_schema',
+  'wait',
+  'handoff',
+  ...controls,
   'list_apps',
   'find_apps',
   'get_app',
   'list_windows',
   'capture',
-  'invoke',
-  'set_value',
-  'select_text',
 ] as const
 
 function check(condition: unknown): asserts condition {
@@ -151,7 +167,8 @@ function createRow(
         if (!active) {
           if (r.action !== 'list_apps' && r.action !== 'find_apps')
             return { kind: 'deny', code: 'PAIRING_REQUIRED' }
-          const sample = r.action === 'find_apps' && r.query === 'AGH Computer Use'
+          const sample =
+            payload.channel !== 'release' && r.action === 'find_apps' && r.query === 'AGH Computer Use'
           const serial = ++connection
           const start = connect(
             {
@@ -187,6 +204,12 @@ function createRow(
         check(active && current() && !retiring)
         check(active.owns(id))
         touch()
+        if (r.action === 'handoff' && !active.desktop) return { kind: 'deny', code: 'DEVICE_UNAVAILABLE' }
+        if (r.action === 'capture' && r.mode !== 'ax') {
+          if (!id.imageInput || !active.desktop) return { kind: 'deny', code: 'DEVICE_UNAVAILABLE' }
+          if (!(await active.allowImage(id.toolUseId, signal)))
+            return { kind: 'deny', code: 'ACCESS_CANCELLED' }
+        }
         try {
           active.drafts.prepare(id.toolUseId, r, source)
         } catch (error) {
@@ -212,21 +235,48 @@ function createRow(
     },
     invocation(token) {
       check(active && current() && !retiring)
-      const { drafts, review } = active
+      const session = active
+      const { drafts, review } = session
       const invocation = review.invocation(token)
       return {
-        async invoke(toolUseId, input, signal) {
+        async invoke(toolUseId, input, signal, imageInput) {
+          check(!busy && session === active && current() && !retiring)
+          const request = parseMacRequest(input)
+          busy = true
           try {
+            if (request.action === 'capture' && request.mode !== 'ax')
+              session.bindImage(toolUseId, imageInput)
             const value = await invocation.invoke(toolUseId, input, signal)
             const result = value as Result
             if (result.ok && result.action === 'capture') {
+              if (result.data.mode !== 'ax') {
+                const image = session.takeImage(toolUseId)
+                return JSON.parse(JSON.stringify({ ...result, image }))
+              }
               const draft = drafts.offer(toolUseId, result.data)
               if (draft)
                 return JSON.parse(JSON.stringify({ ...result, data: { ...result.data, input: draft } }))
             }
+            if (result.ok && result.action === 'handoff') {
+              touch()
+              const completed = await session.handoff(result.data.handoffId, signal)
+              if (!completed) await drain()
+              return JSON.parse(
+                JSON.stringify({
+                  ...result,
+                  ok: completed,
+                  data: {
+                    state: completed ? 'completed' : 'cancelled',
+                    next: completed ? 'list_windows' : 'stop',
+                  },
+                }),
+              )
+            }
             return value
           } finally {
-            if (parseMacRequest(input).action === 'set_value') drafts.clear()
+            busy = false
+            session.clearImage()
+            if (request.action === 'set_value' || request.action === 'type') drafts.clear()
           }
         },
       }
@@ -255,6 +305,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
   const desktop = scope.sample
     ? undefined
     : macApproval(scope.home, id, scope.query, identity.integrity, scope.stop)
+  if (scope.payload.channel === 'release' && !desktop) throw Error('DESKTOP_UNAVAILABLE')
   const { verified, release } = await acquireMacDevice(scope.payload, signal)
   const owner: Call = {
     actor: id.actor,
@@ -275,20 +326,49 @@ async function connect(scope: Scope, signal: AbortSignal) {
   const current = () => live && scope.current() && (!desktop || desktop.current())
   const allowed = (value: string) => current() && app === value
   const drafts = macInput()
+  let handoffs: ReturnType<typeof createMacHandoffs> | undefined
+  function store() {
+    check(desktop && current())
+    handoffs ??= createMacHandoffs(scope.home, (_, identity) => (allowed(identity) ? 1 : 0))
+    return handoffs
+  }
+  let imageOwner: string | undefined
+  let imageInput: ToolContext['session']['imageInput']
+  let image: Extract<ToolResult['content'][number], { type: 'image' }> | undefined
+  function clearImage() {
+    imageOwner = undefined
+    imageInput = undefined
+    image = undefined
+  }
+  const pixels = (call: Call) => current() && !!desktop && imageOwner === call.toolUseId
   const bindings = createDesktopBindings({
+    pixels,
+    async publishImage(call, bytes, mimeType) {
+      check(pixels(call) && imageInput)
+      const publish = imageInput
+      imageInput = undefined
+      const result = await publish({ bytes, mimeType, name: 'computer-use.png' })
+      const part = result.content.find((x) => x.type === 'image')
+      check(!result.isError && part && pixels(call))
+      image = part
+    },
     owner,
     ...(desktop
-      ? { critical: (r: { action: string }) => r.action === 'invoke' }
+      ? {
+          critical: (r: { action: string }) =>
+            ['invoke', 'perform_action', 'click', 'key', 'show_window', 'focus_app'].includes(r.action),
+        }
       : { requireHumanReview: true as const }),
     helperBuild: verified.helperBuild,
     allowedActions,
     current,
     revision: (value) => (allowed(value) ? 1 : 0),
     content: (call, ref) => drafts.content(call.toolUseId, ref),
-    ordinary: (_, r, value) => allowed(value) && ['invoke', 'set_value', 'select_text'].includes(r.action),
+    ordinary: (_, r, value) => allowed(value) && controls.some((action) => action === r.action),
     ports: {
       async readGrant(call, identity) {
         if (call.session !== owner.session || !allowed(identity)) return { access: 'denied', revision: 0 }
+        const readModes = pixels(call) ? ['ax', 'vision', 'som', 'readPixels', 'publishModel'] : ['ax']
         return {
           access: 'granted',
           identity,
@@ -296,15 +376,15 @@ async function connect(scope: Scope, signal: AbortSignal) {
           term: { lifetime: 'session', session: owner.session },
           scope:
             owner.permissionMode === 'app'
-              ? { mode: 'app', operations: 'all', readModes: ['ax'], destinations: ['model'] }
-              : { mode: 'step', operations: 'ordinary', readModes: ['ax'], destinations: ['model'] },
+              ? { mode: 'app', operations: 'all', readModes, destinations: ['model'] }
+              : { mode: 'step', operations: 'ordinary', readModes, destinations: ['model'] },
         }
       },
-      advance: unavailable,
-      loadHandoff: unavailable,
+      advance: (...args) => store().advance(...args),
+      loadHandoff: (...args) => store().loadHandoff(...args),
       revoke: unavailable,
       changeGrant: unavailable,
-      park: unavailable,
+      park: (...args) => store().park(...args),
       evidence: { append: unavailable, list: unavailable, fetch: unavailable, invalidate: unavailable },
     },
   })
@@ -396,12 +476,56 @@ async function connect(scope: Scope, signal: AbortSignal) {
       requestAccess: async () => false,
       summary: (_, r) =>
         desktop
-          ? 'Mac · 切换已选应用的复选框，仅此次操作。'
+          ? 'Mac · ' +
+            (r.subject.effects.includes('show_window')
+              ? '恢复选中窗口，可能切换前台'
+              : r.subject.effects.includes('focus_app')
+                ? '将选中窗口切换到前台'
+                : r.subject.effects.includes('key')
+                  ? '在选中窗口新建文档'
+                  : '操作选中窗口的控件，可能新建文档或切换选项') +
+            '，仅此次操作。'
           : 'Mac · ' + r.subject.effects.join(' ') + ' · 仅允许本次操作。请在本机确认目标与内容。',
     })
     return {
       review,
       drafts,
+      clearImage,
+      async allowImage(toolUseId: string, signal: AbortSignal) {
+        clearImage()
+        if (!desktop || !(await desktop.confirm('pixels', signal)) || !current()) return false
+        imageOwner = toolUseId
+        return true
+      },
+      bindImage(toolUseId: string, publish: ToolContext['session']['imageInput']) {
+        check(toolUseId === imageOwner && publish)
+        imageInput = publish
+      },
+      takeImage(toolUseId: string) {
+        check(current() && toolUseId === imageOwner && image)
+        return image
+      },
+      async handoff(key: string, signal: AbortSignal) {
+        check(desktop)
+        const db = store()
+        const record = await db.loadHandoff(owner, key)
+        bindings.invalidateWindows()
+        drafts.clear()
+        let approved = false
+        try {
+          approved = await desktop.confirm(record.reason, signal)
+        } finally {
+          if (!approved && current())
+            await db.advance(owner, key, record.revision, owner.cancelEpoch, 'cancelled')
+        }
+        if (!approved) return false
+        const resolve = db.resolver(owner, async (claim, abort, valid) => {
+          check(current() && !abort.aborted && (await valid()))
+          await db.advance(owner, key, claim.revision, owner.cancelEpoch, 'completed')
+        })
+        const result = await resolve(key, record.revision, 'continue', signal)
+        return current() && result.state === 'completed'
+      },
       desktop: !!desktop,
       query: scope.query,
       owns: (next: ActionReviewCall) =>
@@ -412,6 +536,8 @@ async function connect(scope: Scope, signal: AbortSignal) {
         next.definitionFingerprint === id.definitionFingerprint,
       async close() {
         live = false
+        clearImage()
+        handoffs?.close()
         drafts.clear()
         try {
           await service.close()

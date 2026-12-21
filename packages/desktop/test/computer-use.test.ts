@@ -231,8 +231,18 @@ it('binds saved approvals to verified identities, mode and actor, and rejects la
   term = 'session'
   expect(await reopened.authorize(launch, signal)).toMatchObject({ launch: true, query: 'Example' })
   term = 'cancel'
+  const channel = await reopened.authorize(request('new'), signal)
+  channel.commit()
+  expect(await channel.confirm('pixels')).toBe(false)
+  term = 'once'
+  expect(await channel.confirm('pixels')).toBe(true)
+  expect(await channel.confirm('login')).toBe(true)
+  await expect(channel.confirm('send')).rejects.toThrow()
+  term = 'cancel'
+  expect(await channel.confirm('verification')).toBe(false)
   const [grant] = reopened.snapshot().grants
   reopened.revoke(grant.id)
+  await expect(channel.confirm('user_action')).rejects.toThrow()
   expect(await reopened.authorize(request('new'), signal)).toHaveProperty('error')
   term = 'persistent'
   const late = await reopened.authorize(request(), signal)

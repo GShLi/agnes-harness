@@ -276,7 +276,7 @@ enum TextWrite {
     try demand(
       !text.isEmpty && text.utf8.count <= 4096
         && !text.unicodeScalars.contains {
-          $0 != "\n" && CharacterSet.controlCharacters.contains($0)
+          $0 != "\n" && $0 != "\u{200D}" && CharacterSet.controlCharacters.contains($0)
         })
   }
 

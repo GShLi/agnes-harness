@@ -96,7 +96,7 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
         revision: () => revision,
         content: (_, ref) => {
           if (ref !== 'approved-text') throw new Error('unknown draft')
-          return '已确认的测试文字'
+          return '月光照在窗前\n\n风过一池星影 👩🏽‍🔬'
         },
         ordinary: (_, request) => request.action === 'set_value' || request.action === 'invoke',
         ports: { ...syntheticDesktop().ports, evidence: history, readGrant: grants.readGrant },
@@ -211,6 +211,7 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
         const target = windows.find((w: { label: string }) => w.label === 'Sample A').target
         const capture = { action: 'capture', target, mode: 'ax' }
         const tree = await run(capture)
+        expect(tree).toMatchObject({ integrity: 'complete', truncated: false })
         const element = tree.elements.find((e: { role: string }) => e.role === 'AXTextArea').element
         const result = await run({
           action: 'set_value',
@@ -238,7 +239,7 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
         expect((await history.list(call, written)).map((p) => p.state)).toEqual(['revoked', 'revoked'])
       } finally {
         bindings.close()
-        expect(await lifecycle.close('exit')).toEqual({ state: 'settled' })
+        expect.soft(await lifecycle.close('exit')).toEqual({ state: 'settled' })
       }
     } finally {
       db.close()

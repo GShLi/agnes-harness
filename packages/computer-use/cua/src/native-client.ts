@@ -398,7 +398,7 @@ function session(
           op,
           signal,
           op.lease.id,
-          r.action === 'wait' ? r.timeoutMs : 5000,
+          r.action === 'wait' ? r.timeoutMs + 1000 : 5000,
           undefined,
           (value) => {
             requireWire(state.epoch === op.cancelEpoch)

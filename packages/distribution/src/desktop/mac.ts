@@ -3,6 +3,7 @@ import { userInfo } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { promisify } from 'node:util'
+import { AGH_DIR } from '@agnes/protocol'
 import { consoleSession, demo } from './mac-console.js'
 import { probe, scopedPayload, withLease } from './mac-device.js'
 import { requireSafe } from './mac-files.js'
@@ -67,7 +68,7 @@ async function perform(command: Command, payload: MacPayload, io: IO, json: bool
   requireSafe(uid !== 0 && uid === process.getuid?.())
   const env = io.env ?? process.env
   const installer = macInstaller(payload, home, {
-    home: env.AGH_HOME?.trim() ? env.AGH_HOME : join(env.HOME?.trim() ? env.HOME : home, '.agh'),
+    home: env.AGH_HOME?.trim() ? env.AGH_HOME : join(env.HOME?.trim() ? env.HOME : home, AGH_DIR),
     profile: env.AGNES_PROFILE || 'local-dev',
   })
   const print = (line: string) => {

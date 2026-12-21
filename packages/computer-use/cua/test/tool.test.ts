@@ -92,6 +92,18 @@ describe('computer_use tool', () => {
       examples.capture,
       examples.set_value,
       examples.invoke,
+      examples.capabilities,
+      examples.list_actions,
+      examples.get_action_schema,
+      examples.perform_action,
+      examples.type,
+      examples.wait,
+      examples.scroll,
+      examples.handoff,
+      examples.focus_app,
+      { action: 'show_window', target },
+      { ...examples.click, count: 1 },
+      { ...examples.key, key: 'n', modifiers: ['meta'] },
       { action: 'select_text', ...element, textRef: 'location', selection: 'text' },
     ]
     for (const request of actions) {
@@ -112,6 +124,10 @@ describe('computer_use tool', () => {
       { request: list, action: 'set_value' },
       { ...list, query: 'unrelated' },
       { request: examples.launch_app },
+      { request: examples.key },
+      { request: examples.click },
+      { request: { ...examples.scroll, deltaLinesX: 1 } },
+      { request: { ...examples.type, interaction: 'system_input' } },
     ]) {
       expect(Value.Check(schema, args)).toBe(false)
       expect(Value.Check(executable, args)).toBe(false)

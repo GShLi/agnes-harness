@@ -5,7 +5,7 @@ import { macActions, requestSchema, type View } from './schema.js'
 
 export { macModelSchema, macToolSchema } from './schema.js'
 
-const mac = macActions()
+const mac = macActions('vision')
 const text = requestSchema('text')
 const vision = requestSchema('vision')
 
@@ -86,7 +86,7 @@ function macBody(raw: unknown): unknown {
 }
 
 export function parseMacRequest(raw: unknown): Request {
-  const request = parseRequest(macBody(raw), 'text')
+  const request = parseRequest(macBody(raw), 'vision')
   if (!Check(mac, request)) invalid()
   return request
 }

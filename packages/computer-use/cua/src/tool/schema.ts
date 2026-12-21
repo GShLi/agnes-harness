@@ -151,7 +151,26 @@ export function requestSchema(view: View): TSchema {
 
 // Providers require an object at the root. Keep the discriminated union one
 // level below it so unrelated action fields never share a property list.
-export function macActions() {
+export function macActions(view: View = 'text') {
+  const background = { interaction: Type.Literal('background') }
+  const delta = Type.Union([integer(-10, -1), integer(1, 10)])
+  const scroll = {
+    action: Type.Literal('scroll'),
+    ...target,
+    observation: ref,
+    ...background,
+    space: Type.Literal('relative'),
+    point: point(999),
+  }
+  const shared = catalog(view === 'vision')
+  const supported = [
+    'capabilities',
+    'capture',
+    'list_actions',
+    'get_action_schema',
+    'perform_action',
+    'handoff',
+  ] as const
   return Type.Union([
     closed({ action: Type.Literal('list_apps') }),
     closed({ action: Type.Literal('find_apps'), query: Type.String({ minLength: 1, maxLength: 128 }) }),
@@ -162,7 +181,34 @@ export function macActions() {
       interaction: Type.Literal('background'),
     }),
     closed({ action: Type.Literal('list_windows'), instance: ref }),
-    closed({ action: Type.Literal('capture'), ...target, mode: Type.Literal('ax'), ...tree }),
+    ...supported.flatMap((action) =>
+      shared[action].map((fields) => closed({ action: Type.Literal(action), ...fields })),
+    ),
+    closed({ action: Type.Literal('show_window'), ...target }),
+    closed({ action: Type.Literal('focus_app'), ...target }),
+    closed({
+      action: Type.Literal('wait'),
+      ...target,
+      ...wait,
+      condition: Type.Optional(Type.Literal('tree')),
+    }),
+    closed({
+      action: Type.Literal('click'),
+      ...element,
+      ...background,
+      button: Type.Literal('left'),
+      count: Type.Literal(1),
+    }),
+    closed({
+      action: Type.Literal('key'),
+      ...element,
+      ...background,
+      key: Type.Literal('n'),
+      modifiers: Type.Array(Type.Literal('meta'), { minItems: 1, maxItems: 1 }),
+    }),
+    closed({ ...scroll, deltaLinesX: delta, deltaLinesY: Type.Literal(0) }),
+    closed({ ...scroll, deltaLinesX: Type.Literal(0), deltaLinesY: delta }),
+    closed({ action: Type.Literal('type'), ...element, ...background, textRef: ref }),
     closed({ action: Type.Literal('set_value'), ...element, textRef: ref }),
     closed({ action: Type.Literal('invoke'), ...element }),
     closed({
@@ -174,12 +220,12 @@ export function macActions() {
   ])
 }
 
-export function macModelSchema(): TSchema {
-  return closed({ request: macActions() })
+export function macModelSchema(view: View = 'text'): TSchema {
+  return closed({ request: macActions(view) })
 }
 
 // Existing conversations may still use the original flat arguments. Keep
 // those exact variants executable, but advertise only the new representation.
 export function macToolSchema(): TSchema {
-  return Type.Union([macModelSchema(), ...macActions().anyOf], { type: 'object' })
+  return Type.Union([macModelSchema('vision'), ...macActions('vision').anyOf], { type: 'object' })
 }

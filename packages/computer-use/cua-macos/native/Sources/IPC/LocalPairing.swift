@@ -92,7 +92,7 @@
 
     static func approve(_ plan: DevicePlan, content: String?) -> Bool {
       guard let element = try? plan.observation.element(plan.request),
-        (content?.utf8.count ?? 0) <= 512
+        (content?.utf8.count ?? 0) <= 4096
       else { return false }
       return DispatchQueue.main.sync {
         guard desktopAvailable(), plan.deadline > .now else { return false }

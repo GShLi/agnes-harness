@@ -150,7 +150,9 @@ extension Desktop {
     } else {
       try demand(p["content"] == nil)
     }
-    var activity = plan.activity
+    // Review clicks are outside the dispatch interval. Revalidate the exact
+    // target after approval and sample activity before the final AX queries.
+    var activity = ownedSample ? plan.activity : access.activity
     #if DEBUG || AGH_RELEASE
       let anchor = try plan.validateTarget()
       if Self.requiresConfirmation(
@@ -164,8 +166,7 @@ extension Desktop {
             "即将按下 \($0.role)「\($0.label)」，在此应用中新建空白文稿或备忘录。应用可能自动保存并同步。"
           } ?? content
         try demand(LocalPairing.approve(plan, content: review))
-        // Count only the confirmation click. Extra input invalidates the plan.
-        activity += 1
+        activity = access.activity
       }
     #else
       throw Refusal.unavailable

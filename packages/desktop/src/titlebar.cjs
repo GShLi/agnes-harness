@@ -232,7 +232,7 @@ if (process.isMainFrame && location.origin === trustedOrigin && process.argv.inc
     }
     const always = button('persistent', t('始终允许', 'Always allow'))
     const cancel = button('cancel', t('取消', 'Cancel'))
-    const allow = button('session', t('允许', 'Allow'))
+    const allow = button(card.reason ? 'once' : 'session', t('允许', 'Allow'))
     function update() {
       const app = card.choices[picker.selectedIndex - 1]
       const launch = app?.running === false
@@ -259,6 +259,26 @@ if (process.isMainFrame && location.origin === trustedOrigin && process.argv.inc
     picker.selectedIndex = picker.hidden ? 1 : 0
     picker.onchange = update
     update()
+    if (card.reason) {
+      always.remove()
+      const pixels = card.reason === 'pixels'
+      title.textContent = pixels
+        ? t('允许分享一次窗口截图吗？', 'Share one window capture?')
+        : t('请在应用中完成操作', 'Finish the step in the app')
+      bundle.textContent = card.choices[0].name + ' · ' + card.choices[0].bundle
+      panel.querySelector('p').textContent = pixels
+        ? t(
+            '将遮罩后的窗口图像发送给当前模型。图像会作为对话附件保存。',
+            'Send a masked window image to your model and save it as a chat attachment.',
+          )
+        : t(
+            '电脑控制已暂停。请自行完成登录、验证或所需操作，然后继续。请勿在对话中输入密码或验证码。',
+            'Control paused. Complete sign-in, verification or the requested action yourself. Keep secrets out of chat.',
+          )
+      note.textContent = t('取消将停止本次请求。', 'Cancel stops this request.')
+      note.nextElementSibling.remove()
+      allow.textContent = pixels ? t('仅允许一次', 'Allow once') : t('继续', 'Continue')
+    }
     panel.oncancel = (event) => {
       event.preventDefault()
       answer('cancel', event)

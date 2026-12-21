@@ -81,6 +81,7 @@ final class NativeWriteTests: XCTestCase {
     XCTAssertTrue(TextWrite.matches(poem, poem))
     XCTAssertFalse(TextWrite.matches("é", "e\u{301}"))
     XCTAssertFalse(TextWrite.matches(poem, "月光"))
+    try TextWrite.validate("👩🏽‍🔬\n世界")
     try TextWrite.validate(String(repeating: "🥑", count: 1024))
     for text in ["", "a\rb", "a\tb", "a\0b", String(repeating: "🥑", count: 1025)] {
       XCTAssertThrowsError(try TextWrite.validate(text))

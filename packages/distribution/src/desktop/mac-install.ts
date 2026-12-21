@@ -1,5 +1,6 @@
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { AGH_DIR } from '@agnes/protocol'
 import { directory, executable, idle, name, present, requireSafe, stage } from './mac-files.js'
 import { type MacPayload, paired, sha, verifyApp } from './mac-pair.js'
 import {
@@ -37,7 +38,7 @@ type Removal = {
 export function macInstaller(
   payload: MacPayload,
   home: string,
-  scope: MacOwner = { home: join(home, '.agh'), profile: 'local-dev' },
+  scope: MacOwner = { home: join(home, AGH_DIR), profile: 'local-dev' },
 ) {
   const embedded = { ...payload }
   const channel = embedded.channel ?? 'debug'

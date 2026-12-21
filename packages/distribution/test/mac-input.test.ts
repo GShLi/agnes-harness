@@ -66,6 +66,10 @@ it('never offers AX text, secrets, ambiguous or occupied fields as input', () =>
     drafts.prepare('read', capture, { seq: 1, text })
     expect(drafts.offer('read', tree)).toBeUndefined()
   }
+  for (const changed of [{ truncated: true }, { integrity: 'partial' as const }]) {
+    drafts.prepare('read', capture, prompt)
+    expect(drafts.offer('read', { ...tree, ...changed })).toBeUndefined()
+  }
   for (const elements of [
     [field, { ...field, element: 'other' }],
     [{ ...field, textRef: 'location' }],
@@ -80,7 +84,7 @@ it('never offers AX text, secrets, ambiguous or occupied fields as input', () =>
 })
 it('preserves visible multiline drafts across the next call without accepting a substitution', () => {
   const drafts = macInput()
-  const text = '月照江心\n\n风吹灯影'
+  const text = '👩🏽‍🔬 月照江心\n\n风吹灯影'
   for (const source of [
     { seq: 4, text: '输入「' + text + '」' },
     { seq: 4, text: '写一首诗', draft: { seq: 9, text } },

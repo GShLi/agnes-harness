@@ -2,7 +2,7 @@ import Foundation
 
 struct WindowPlan {
   let lease, version, operation, action, target: String
-  let epoch, activity: Int
+  let epoch: Int
   let mechanism: WindowOperation
   let basis: Object
   let deadline: ContinuousClock.Instant
@@ -26,7 +26,6 @@ extension Desktop {
       ] as Object,
     ]
     try demand((basis as NSDictionary).isEqual(to: expected))
-    let activity = access.activity
     let mechanism = try windowOperation(action, target: target)
     try demand(mechanism != .satisfied)
     windowPlans = windowPlans.filter { $0.value.deadline > .now }
@@ -35,7 +34,7 @@ extension Desktop {
     let version = ref()
     windowPlans[id] = WindowPlan(
       lease: lease, version: version, operation: try p.string("operationId"),
-      action: action, target: target, epoch: epoch, activity: activity, mechanism: mechanism,
+      action: action, target: target, epoch: epoch, mechanism: mechanism,
       basis: basis, deadline: .now + .seconds(15))
     return [
       "planId": id, "planRevision": version, "capabilityRevision": 1, "basis": basis,
@@ -65,13 +64,14 @@ extension Desktop {
     else { throw Refusal.stale }
     try verifyToken(
       p, connection, lease, id, plan.version, plan.operation, effect, action, plan.epoch, nil)
+    let activity = access.activity
     let confirmed = try access.dispatch(
-      lease, epoch: plan.epoch, action: action, activity: plan.activity
+      lease, epoch: plan.epoch, action: action, activity: activity
     ) {
       do {
         _ = try performWindowAction(
           plan.action, target: plan.target, operation: plan.mechanism,
-          lease: lease, epoch: plan.epoch, actionID: action, activity: plan.activity
+          lease: lease, epoch: plan.epoch, actionID: action, activity: activity
         ) {
           try demand(plan.deadline > .now)
         }

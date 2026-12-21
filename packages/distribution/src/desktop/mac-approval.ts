@@ -64,6 +64,20 @@ export function macApproval(
     mode: mode as 'app' | 'step',
     close,
     current: () => live && !!client && !client.destroyed,
+    async confirm(reason: 'pixels' | 'login' | 'verification' | 'user_action', signal: AbortSignal) {
+      const channel = client
+      if (!live || !channel || channel.destroyed) throw Error('PAIRING_INCOMPLETE')
+      const timed = AbortSignal.any([signal, AbortSignal.timeout(90000)])
+      timed.throwIfAborted()
+      try {
+        channel.write(JSON.stringify({ reason }) + '\n')
+        const answer = JSON.parse(await line(channel, timed))
+        return live && !channel.destroyed && answer.allowed === true
+      } catch (error) {
+        channel.destroy()
+        throw error
+      }
+    },
     async approve(pipe: Duplex, signal: AbortSignal) {
       const offer = await line(pipe, signal)
       const channel = createConnection({ path: socket })
