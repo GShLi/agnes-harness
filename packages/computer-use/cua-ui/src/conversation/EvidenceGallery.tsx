@@ -20,9 +20,10 @@ export function EvidenceGallery({
   const detail = available.filter((p) =>
     mode === 'compare' ? compare && p.phase !== 'observation' : p.phase === mode,
   )
-  if (!shots.length) return <p>{t('desktop.not_authorized')}</p>
+  if (!shots.length) return <p>{t('desktop.empty')}</p>
   return (
     <>
+      <p>{t('desktop.private')}</p>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12 }}>
         {shots.map((p) => (
           <figure key={p.phase} style={{ margin: 0, minWidth: 0, flex: '1 1 140px' }}>
@@ -64,9 +65,11 @@ export function EvidenceGallery({
           >
             {t('desktop.close')}
           </Button>
-          <Button aria-pressed={markers} onClick={() => toggle(!markers)}>
-            {t('desktop.markers')}
-          </Button>
+          {viewer.supportsMarkers && (
+            <Button aria-pressed={markers} onClick={() => toggle(!markers)}>
+              {t('desktop.markers')}
+            </Button>
+          )}
           <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
             {detail.map((p) => (
               <figure key={p.phase} style={{ margin: 0, minWidth: 0, flex: '1 1 280px' }}>

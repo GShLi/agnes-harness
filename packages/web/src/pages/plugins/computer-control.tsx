@@ -50,7 +50,8 @@ function useControl(view: PluginView | undefined) {
   const [state, set] = useState<State>()
   const [busy, pending] = useState<Operation>()
   const [requested, request] = useState<string>()
-  const [failed, fail] = useState(false)
+  const [failed, fail] = useState<Operation>()
+  const [revoked, reportRevoked] = useState(false)
   const working = useRef(false)
   const zh = useDocumentLanguage() === 'zh-CN'
   const t = (cn: string, en: string) => (zh ? cn : en)
@@ -62,17 +63,23 @@ function useControl(view: PluginView | undefined) {
     working.current = true
     request(action === 'permissions' ? value : undefined)
     pending(action)
-    fail(false)
+    fail(undefined)
+    reportRevoked(false)
     try {
       const next = await port.settings(action, value)
       set(next)
+      if (action === 'revoke') {
+        if (next.history?.some((row) => row.id === value) || next.grants.some((row) => row.id === value))
+          fail(action)
+        else reportRevoked(true)
+      }
       if (action !== 'status') {
         window.dispatchEvent(new Event(changed))
         if (action === 'enable' || action === 'disable') await refresh.current?.refresh()
       }
       return next
     } catch {
-      fail(true)
+      fail(action)
     } finally {
       request(undefined)
       pending(undefined)
@@ -115,7 +122,9 @@ function useControl(view: PluginView | undefined) {
   const name = t('电脑控制', 'Computer Use')
   const guiding = requested ?? state?.guiding
   const status = failed
-    ? t('操作未完成，请检查组件版本并重试', 'Setup failed. Check component versions and try again.')
+    ? failed === 'revoke'
+      ? t('撤销结果未确认，请重新检查当前许可。', 'Revocation unconfirmed. Check current permissions again.')
+      : t('操作未完成，请检查组件版本并重试', 'Setup failed. Check component versions and try again.')
     : !state
       ? t('正在检查…', 'Checking…')
       : state.update
@@ -166,6 +175,7 @@ function useControl(view: PluginView | undefined) {
     t,
     state,
     failed,
+    revoked,
     guiding,
   }
 }
@@ -231,7 +241,7 @@ export function ComputerRow({ view }: { view: PluginView }) {
 }
 
 export function ComputerPage({ view }: { view: PluginView | undefined }) {
-  const { name, status, toggle, t, run, busy, disabled, state, failed, guiding } = useControl(view)
+  const { name, status, toggle, t, run, busy, disabled, state, failed, revoked, guiding } = useControl(view)
   const permissions: [Permission, string, string][] = [
     [
       'accessibility',
@@ -288,6 +298,12 @@ export function ComputerPage({ view }: { view: PluginView | undefined }) {
             {failed ? status : t('正在应用更改…', 'Applying changes…')}
           </SettingsState>
         )}
+        <p>
+          {t(
+            '要中断此 Desktop 的所有当前连接，请在菜单栏选择“电脑控制 → 断开此 Desktop 的全部电脑控制连接”。在途结果仍需核对。停用插件还会撤销图证许可。',
+            'Use Computer Use in the menu bar to disconnect all current sessions in this Desktop. Check pending actions in the target app. Disabling the plugin also revokes private history.',
+          )}
+        </p>
         <h3 className="plugins-page-builtin-label">{t('系统权限', 'System permissions')}</h3>
         {!state?.enabled && (
           <SettingsState>
@@ -396,6 +412,13 @@ export function ComputerPage({ view }: { view: PluginView | undefined }) {
             </SettingsSelect>
           </SettingsItem>
         </SettingsGroup>
+        <p>
+          {t(
+            '切换模式会断开连接，清除应用许可和图证许可。撤销任一许可也会断开当前连接。重新授权不会恢复旧图证，已分享的会话附件不受影响。',
+            'Changing mode disconnects control and clears app and history grants. Revoking a grant also disconnects control. New consent cannot restore revoked history. Shared attachments remain.',
+          )}
+        </p>
+        {revoked && <p role="status">{t('该许可已撤销。', 'Permission revoked.')}</p>}
         {!!state?.history?.length && (
           <SettingsGroup>
             {state.history.map((item) => (
@@ -404,7 +427,14 @@ export function ComputerPage({ view }: { view: PluginView | undefined }) {
                 label={t('会话脱敏图证', 'Masked chat screenshots')}
                 description={t('到期时间 ', 'Expires ') + new Date(item.until).toLocaleString()}
               >
-                <Button disabled={disabled} onClick={() => void run('revoke', item.id)}>
+                <Button
+                  disabled={disabled || !!failed}
+                  aria-label={
+                    t('撤销图证权限，到期时间 ', 'Revoke history expiring ') +
+                    new Date(item.until).toLocaleString()
+                  }
+                  onClick={() => void run('revoke', item.id)}
+                >
                   {t('撤销图证权限', 'Revoke history')}
                 </Button>
               </SettingsItem>
@@ -420,8 +450,14 @@ export function ComputerPage({ view }: { view: PluginView | undefined }) {
                 label={grant.name}
                 description={t('始终允许', 'Always allowed') + ' · ' + grant.bundle}
               >
-                <Button disabled={disabled} onClick={() => void run('revoke', grant.id)}>
-                  {t('再次询问', 'Ask again')}
+                <Button
+                  disabled={disabled || !!failed}
+                  aria-label={
+                    t('撤销应用权限 ', 'Revoke app access for ') + grant.name + ' · ' + grant.bundle
+                  }
+                  onClick={() => void run('revoke', grant.id)}
+                >
+                  {t('撤销应用权限', 'Revoke app access')}
                 </Button>
               </SettingsItem>
             ))

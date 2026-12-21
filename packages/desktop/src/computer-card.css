@@ -1,8 +1,11 @@
 @layer app {
   .agh-access-card {
-    width: min(440px, 80vw);
+    box-sizing: border-box;
+    width: min(480px, 94vw);
+    max-height: 92dvh;
+    overflow: auto;
     margin: auto;
-    padding: 24px;
+    padding: clamp(12px, 4vw, 24px);
     color: var(--agnes-text-primary, CanvasText);
     background: var(--agnes-bg-app, Canvas);
     border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
@@ -20,14 +23,26 @@
     margin: 10px 0 2px;
   }
   .agh-access-card small {
-    color: var(--agnes-text-secondary, GrayText);
+    display: block;
+    color: var(--agnes-text-secondary, CanvasText);
     font-size: 13px;
   }
   .agh-access-card select {
     width: 100%;
-    margin-top: 12px;
+    margin: 10px 0 6px;
+  }
+  .agh-access-card label {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    margin-top: 16px;
+  }
+  .agh-access-card :focus-visible {
+    outline: 2px solid var(--agnes-text-primary, CanvasText);
+    outline-offset: 3px;
   }
   .agh-access-card footer {
+    flex-wrap: wrap;
     display: flex;
     align-items: center;
     gap: 8px;

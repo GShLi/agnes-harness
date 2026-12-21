@@ -203,6 +203,7 @@ it.each([
     })
   } else if (mode.startsWith('disable')) {
     const state = await controller.handle('disable')
+    expect(details[0]).toContain('撤销私有图证许可')
     expect(state.enabled).toBe(mode === 'disable-cancel')
   } else if (mode === 'wrong-build') {
     expect(await controller.status()).toMatchObject({ enabled: false, update: true })
@@ -476,6 +477,12 @@ it.skipIf(process.platform !== 'darwin')(
     expect(revoke).not.toBe(receipt)
     expect(JSON.stringify(access.snapshot())).not.toContain(receipt)
     expect(access.snapshot().grants).toEqual([])
+    const inflight = connect()
+    const pendingChoice = JSON.parse(await send(inflight, request('inflight')))
+    access.disconnect()
+    await expect.poll(() => history.destroyed && inflight.destroyed).toBe(true)
+    expect(await verify(pendingChoice)).toBe('')
+    expect(access.snapshot().history[0].id).toBe(revoke)
     access.revoke(revoke)
     expect(access.snapshot()).not.toHaveProperty('history')
     const stopped = connect()
