@@ -100,6 +100,13 @@ export function createReviewer(ports: HostPorts, conn: Connection, now: () => nu
       'BLOCKED',
     )
     parseRequest(request, f.view)
+    if (request.action === 'capture' && request.mode !== 'ax')
+      check(
+        f.view === 'vision' &&
+          [request.mode, 'readPixels', 'publishModel'].every((mode) => f.readModes.includes(mode)) &&
+          f.destinations.includes('model'),
+        'BLOCKED',
+      )
     if (request.action === 'paste') check(f.allowClipboard, 'BLOCKED')
     if ('interaction' in request && request.interaction === 'system_input')
       check(f.allowSystemInput, 'BLOCKED')

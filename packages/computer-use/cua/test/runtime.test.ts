@@ -207,6 +207,21 @@ it.each([
   })
   await runtime.close()
 })
+it.each(['vision', 'som'] as const)(
+  'requires %s capture, pixel and publication scopes before negotiation',
+  async (mode) => {
+    const { runtime, state } = setup()
+    const required = [mode, 'readPixels', 'publishModel']
+    for (const missing of required) {
+      state.facts = { ...state.facts, view: 'vision', readModes: required.filter((x) => x !== missing) }
+      state.grant = { access: 'missing', revision: 2 }
+      const capture = { action: 'capture', mode, target: 'window' } as const
+      expect(await runtime.prepare(call, capture, signal)).toMatchObject({ kind: 'deny', code: 'BLOCKED' })
+    }
+    await runtime.close()
+  },
+)
+
 it('blocks publication after revocation during an observation', async () => {
   const { state, runtime, helper } = setup()
   const r = await runtime.prepare(call, { action: 'capture', mode: 'ax', target: 'window' }, signal)
