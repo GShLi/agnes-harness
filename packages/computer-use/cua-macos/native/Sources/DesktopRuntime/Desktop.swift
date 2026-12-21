@@ -138,7 +138,10 @@ final class Desktop {
     let action = try r.string("action")
     let target = try r.string("target")
     try access.check(lease, epoch)
-    if action == "capture" { observations[target] = nil }
+    // A private history frame records the reviewed observation. It must not replace
+    // or retire it between prepare and execute. Ordinary recaptures retire it even on failure.
+    let history = scopes.contains("historyScreenshots")
+    if action == "capture" && !history { observations[target] = nil }
     guard let identity = windows[target], !minimizedTargets.contains(target) else {
       throw Refusal.stale
     }
@@ -179,7 +182,6 @@ final class Desktop {
     try demand(["ax", "vision", "som"].contains(mode) && scopes.contains(mode))
     let depth = r["depth"] == nil ? 8 : try r.number("depth")
     let limit = r["limit"] == nil ? 200 : try r.number("limit")
-    let history = scopes.contains("historyScreenshots")
     if history {
       try demand(
         ownedSample && mode == "vision" && scopes == ["vision", "historyScreenshots"]

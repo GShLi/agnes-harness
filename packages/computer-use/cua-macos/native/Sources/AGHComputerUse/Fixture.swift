@@ -8,7 +8,9 @@
     init(_ name: String, _ offset: CGFloat) {
       super.init(
         contentRect: NSRect(x: 90 + offset, y: 100 + offset, width: 360, height: 160),
-        styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+        // Standard zoom controls can publish detached AX groups while the OS
+        // builds its tiling menu. This fixture only needs the two document controls.
+        styleMask: [.titled], backing: .buffered, defer: false)
       animationBehavior = .none
       title = name
       isReleasedWhenClosed = false

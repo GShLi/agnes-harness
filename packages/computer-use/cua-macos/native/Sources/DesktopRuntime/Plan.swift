@@ -240,7 +240,7 @@ extension Desktop {
     }
     let confirmed = try access.dispatch(
       lease, epoch: plan.epoch, action: actionID, activity: activity, body: send)
-    if confirmed && (plan.action == "set_value" || plan.action == "type") {
+    if confirmed && needsCreatedEditor && (plan.action == "set_value" || plan.action == "type") {
       createdEditor = nil
       needsCreatedEditor = false
       observations.removeAll()
