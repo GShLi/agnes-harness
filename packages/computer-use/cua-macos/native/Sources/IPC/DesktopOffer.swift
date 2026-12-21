@@ -11,6 +11,7 @@
       let running: Bool?
     }
     private struct Payload: Encodable {
+      let `protocol` = 2
       let challenge: String
       let apps: [App]
     }
@@ -51,13 +52,13 @@
       guard matches == [index] else { throw Refusal.ambiguous }
     }
 
-    func authorize(_ bytes: Data, trust: (Data) throws -> Void) throws -> Int {
+    func authorize(_ bytes: Data, confirm: (DesktopPeer) throws -> Void) throws -> Int {
       try demand(.now < deadline && bytes.count <= 2048)
       let response = try Wire.object(bytes)
       let index = try response.number("index")
       let mode = try response.string("mode")
       try demand(apps.indices.contains(index) && ["app", "step"].contains(mode))
-      let fields: Set<String> = ["index", "mode", "publicKey", "signature"]
+      let fields: Set<String> = ["index", "mode", "publicKey", "signature", "socket"]
       let subject = "\(sha(data))|\(index)|\(mode)"
       let input: String
       if apps[index].running == false {
@@ -65,17 +66,19 @@
         let query = try response.string("query")
         try demand(try JSONDecoder().decode(Launch.self, from: bytes).launch)
         try matches(query, index: index)
-        input = "agh-desktop-launch-v1|\(subject)|\(query)"
+        input = "agh-desktop-launch-v2|\(subject)|\(query)"
       } else {
         try response.fields(fields)
-        input = "agh-desktop-v1|\(subject)"
+        input = "agh-desktop-v2|\(subject)"
       }
       guard let key = Data(base64Encoded: try response.string("publicKey")),
         let signature = Data(base64Encoded: try response.string("signature")),
         try Curve25519.Signing.PublicKey(rawRepresentation: key).isValidSignature(
           signature, for: Data(input.utf8))
       else { throw Refusal.forbidden }
-      try trust(key)
+      let path = try response.string("socket")
+      try demand(DesktopPeer.valid(path))
+      try confirm(DesktopPeer(path: path, signature: signature))
       try demand(.now < deadline)
       return index
     }

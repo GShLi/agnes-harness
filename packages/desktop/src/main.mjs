@@ -4,6 +4,7 @@ import { isAbsolute, parse } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { app, BrowserWindow, dialog, ipcMain, Menu, safeStorage, shell, systemPreferences } from 'electron'
 import { computerAccess } from './computer-access.mjs'
+import { computerTransport } from './computer-transport.mjs'
 import { computerUseController } from './computer-use.mjs'
 import { prepareWorkbench, rememberPort, startWorkbench, workbenchPaths, workbenchPort } from './runtime.mjs'
 
@@ -344,7 +345,7 @@ function installMenu() {
   ipcMain.on(CAPTION_CHANNEL, receiveCaptionAction)
 }
 
-async function installComputerAccess(paths, origin) {
+async function installComputerAccess(paths, origin, transport) {
   const css = readFileSync(new URL('./computer-card.css', import.meta.url), 'utf8')
   function local(event) {
     const contents = mainWindow?.webContents
@@ -407,7 +408,7 @@ async function installComputerAccess(paths, origin) {
   )
   const controller = computerUseController(paths, dialog, app.getLocale().startsWith('zh'), access)
   await controller.defaults().catch(() => console.warn('Could not stage Computer Use. Retry from Plugins.'))
-  const close = access.listen(controller.enabled)
+  const close = access.listen(controller.enabled, transport)
   app.on('browser-window-created', (_event, window) => {
     window.once('closed', () => {
       if (!mainWindow || mainWindow === window) controller.cancelGuide()
@@ -464,9 +465,10 @@ async function launch() {
     portFile: paths.portFile,
     port,
   }
-  if (macOS && (paths.macDevelopment || paths.macRelease)) {
+  const transport = computerTransport(process.platform) // guards-allow-platform: select a supported native control transport.
+  if (transport && (paths.macDevelopment || paths.macRelease)) {
     windowConfig.control = true
-    await installComputerAccess(paths, origin)
+    await installComputerAccess(paths, origin, transport)
   }
   if (!shuttingDown) focusWorkbench()
 }

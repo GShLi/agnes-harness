@@ -18,13 +18,13 @@
       extra: Object = [:]
     ) throws -> Data {
       var response: Object = [
-        "index": index, "mode": "step",
+        "index": index, "mode": "step", "socket": "/tmp/agh-control-ABCD12/owner.sock",
         "publicKey": key.publicKey.rawRepresentation.base64EncodedString(),
       ]
       let subject = "\(sha(offer.data))|\(index)|step"
-      var input = "agh-desktop-v1|\(subject)"
+      var input = "agh-desktop-v2|\(subject)"
       if let query {
-        input = "agh-desktop-launch-v1|\(subject)|\(query)"
+        input = "agh-desktop-launch-v2|\(subject)|\(query)"
         response["query"] = query
         response["launch"] = true
       }
@@ -69,7 +69,13 @@
       for index in [1, 2] {
         XCTAssertEqual(try offer.authorize(reply(offer, index: index)) { _ in }, index)
       }
+      XCTAssertEqual(try Wire.object(offer.data).number("protocol"), 2)
       for data in [
+        try reply(offer, index: 1, extra: ["socket": "/tmp/agh-control-ABCD12/../owner.sock"]),
+        try reply(offer, index: 1, extra: ["socket": "/tmp/agh-control-ABCD12/owner.sock\n"]),
+        try reply(
+          offer, index: 1, extra: ["signature": Data(repeating: 0, count: 64).base64EncodedString()]
+        ),
         try reply(offer), try reply(offer, extra: ["launch": true, "query": "Example"]),
         try reply(offer, index: 1, query: "Example Plus"),
         try reply(offer, index: 2, query: "TextEdit"),
@@ -82,6 +88,26 @@
           try offer.authorize(data) { _ in XCTFail("Invalid request reached trust") })
       }
     }
+
+    func testRejectsSameUserUntrustedSocket() throws {
+      var pair: [Int32] = [-1, -1]
+      try XCTSkipUnless(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
+      defer {
+        close(pair[0])
+        close(pair[1])
+      }
+      XCTAssertThrowsError(try DesktopPeer.validate(pair[0]))
+    }
+
+    #if DEBUG
+      // Only authenticate the peer. Never send an approval or read its decisions.
+      func testRunningDevelopmentDesktopPeer() throws {
+        guard let socket = ProcessInfo.processInfo.environment["AGH_CUA_DESKTOP_TEST_SOCKET"] else {
+          throw XCTSkip("Requires a running development Desktop")
+        }
+        try DesktopPeer(path: socket, signature: Data()).withVerifiedConnection { _ in }
+      }
+    #endif
 
     // Only read signed OS bundles. No workspace, running processes, or user applications.
     func testSystemDiscoveryExcludesActiveAndOnlyOffersStrongInstallations() throws {
@@ -127,7 +153,9 @@
       let offer = try DesktopOffer(apps: [installed, running])
       let valid = try reply(offer, query: " Example ")
       XCTAssertEqual(
-        try offer.authorize(valid) { XCTAssertEqual($0, self.key.publicKey.rawRepresentation) }, 0)
+        try offer.authorize(valid) {
+          XCTAssertEqual($0.path, "/tmp/agh-control-ABCD12/owner.sock")
+        }, 0)
       XCTAssertThrowsError(try offer.authorize(valid) { _ in throw Refusal.forbidden })
       for query in [
         "", "   ", "other", "Exam", "/Applications/Example.app", String(repeating: "x", count: 129),

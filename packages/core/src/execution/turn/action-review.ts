@@ -92,12 +92,19 @@ const reviewHints = new Map([
     'RESOURCE_UNAVAILABLE',
     'The plugin runtime did not start. Restart the desktop app and start a new conversation.',
   ],
-  ['SESSION_BUSY', 'Another pairing is in progress. Stop the previous connection before switching sessions.'],
+  [
+    'SESSION_BUSY',
+    'Another connection is in progress. Stop the previous connection before switching sessions.',
+  ],
   ['DEVICE_UNAVAILABLE', 'Check device availability and required permissions in the local status menu.'],
-  ['PAIRING_INCOMPLETE', 'Local pairing did not complete. Check the local picker before trying again.'],
+  [
+    'PAIRING_INCOMPLETE',
+    'Local connection failed. Check Computer Use in Plugins. The app may have opened. Do not retry automatically.',
+  ],
+  ['DESKTOP_UPDATE_REQUIRED', 'Update Desktop and its Computer Use helper together before retrying.'],
   ['APP_NOT_RUNNING', 'No matching selectable app. Ask the user to open the target application.'],
   ['ACCESS_CANCELLED', 'The user cancelled app access. Stop and do not retry.'],
-  ['PAIRING_REQUIRED', 'Pair with an application before requesting this action.'],
+  ['PAIRING_REQUIRED', 'Start with find_apps or list_apps to request application access.'],
   [
     'NO_DRAFT',
     'Use a fresh observation of one empty field and quoted input or a visible agh-draft from this user turn.',

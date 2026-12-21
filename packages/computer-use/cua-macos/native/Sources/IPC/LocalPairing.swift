@@ -27,7 +27,7 @@
       guard model || !candidates.isEmpty else { throw Refusal.unavailable }
       let selection: ProcessRef
       if desktop && model {
-        selection = try DesktopApproval.select(candidates, client: client) {
+        selection = try DesktopApproval.select(candidates) {
           try demand(getppid() == parent && desktopAvailable() && Permissions.probe().ready)
         }
       } else {

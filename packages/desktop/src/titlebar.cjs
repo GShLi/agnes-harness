@@ -214,11 +214,6 @@ if (process.isMainFrame && location.origin === trustedOrigin && process.argv.inc
         ),
     )
     const note = add(panel, 'small', '')
-    add(
-      add(panel, 'div', ''),
-      'small',
-      t('首次连接请核对 Desktop 标识 ', 'On first connection, verify Desktop ID ') + card.fingerprint,
-    )
     const footer = add(panel, 'footer', '')
     function answer(term, event) {
       if (!event.isTrusted || current?.id !== card.id) return
@@ -276,7 +271,6 @@ if (process.isMainFrame && location.origin === trustedOrigin && process.argv.inc
             'Control paused. Complete sign-in, verification or the requested action yourself. Keep secrets out of chat.',
           )
       note.textContent = t('取消将停止本次请求。', 'Cancel stops this request.')
-      note.nextElementSibling.remove()
       allow.textContent = pixels ? t('仅允许一次', 'Allow once') : t('继续', 'Continue')
     }
     panel.oncancel = (event) => {
@@ -297,7 +291,7 @@ if (process.isMainFrame && location.origin === trustedOrigin && process.argv.inc
       id: card.id,
       verify() {
         always.disabled = allow.disabled = cancel.disabled = picker.disabled = true
-        note.textContent = t('正在核对本机连接…', 'Verifying local connection…')
+        note.textContent = t('正在连接应用…', 'Connecting to the app…')
       },
       remove() {
         clearInterval(timer)

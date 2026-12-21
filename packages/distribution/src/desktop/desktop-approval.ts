@@ -1,0 +1,110 @@
+import type { Duplex } from 'node:stream'
+import type { ActionReviewCall } from '@agnes/core'
+
+function line(stream: Duplex, signal: AbortSignal): Promise<string> {
+  signal.throwIfAborted()
+  return new Promise((resolve, reject) => {
+    let buffer = Buffer.alloc(0)
+    function finish(error?: unknown) {
+      stream.off('data', receive)
+      stream.off('close', lost)
+      stream.off('end', lost)
+      stream.off('error', lost)
+      signal.removeEventListener('abort', lost)
+      if (error) reject(error)
+      else resolve(buffer.subarray(0, -1).toString('utf8'))
+    }
+    function lost() {
+      finish(Error('PAIRING_INCOMPLETE'))
+    }
+    function receive(chunk: Buffer) {
+      buffer = Buffer.concat([buffer, chunk])
+      if (buffer.length > 256 * 1024) lost()
+      else if (buffer.at(-1) === 10) finish()
+    }
+    stream.on('data', receive)
+    stream.once('close', lost)
+    stream.once('end', lost)
+    stream.once('error', lost)
+    signal.addEventListener('abort', lost, { once: true })
+  })
+}
+
+// Transports must verify the locator, its permissions and its endpoint kind
+// before constructing this bridge. The model never receives the local route.
+export function desktopApproval(
+  id: Pick<ActionReviewCall, 'org' | 'actor' | 'session'>,
+  query: string,
+  integrity: string,
+  stop: () => void,
+  route: {
+    endpoint: { kind: string; address: string }
+    mode: 'app' | 'step'
+    token: string
+    connect(): Duplex
+    nativeAddress(): Record<string, string>
+  },
+) {
+  const { endpoint, mode, token } = route
+  let client: Duplex | undefined
+  let live = false
+  const close = () => {
+    live = false
+    client?.destroy()
+  }
+  return {
+    mode,
+    close,
+    current: () => live && !!client && !client.destroyed,
+    async confirm(reason: 'pixels' | 'login' | 'verification' | 'user_action', signal: AbortSignal) {
+      const channel = client
+      if (!live || !channel || channel.destroyed) throw Error('PAIRING_INCOMPLETE')
+      const timed = AbortSignal.any([signal, AbortSignal.timeout(90000)])
+      timed.throwIfAborted()
+      try {
+        channel.write(JSON.stringify({ reason }) + '\n')
+        const answer = JSON.parse(await line(channel, timed))
+        return live && !channel.destroyed && answer.allowed === true
+      } catch (error) {
+        channel.destroy()
+        throw error
+      }
+    },
+    async approve(pipe: Duplex, signal: AbortSignal) {
+      if (client) throw Error('PAIRING_INCOMPLETE')
+      const offer = await line(pipe, signal)
+      if (JSON.parse(offer).protocol !== 2) throw Error('DESKTOP_UPDATE_REQUIRED')
+      const channel = route.connect()
+      client = channel
+      channel.on('error', () => channel.destroy())
+      // A transport may half-close without emitting close. EOF must end the lease.
+      channel.once('end', () => channel.destroy())
+      channel.once('close', () => {
+        const wasLive = live
+        live = false
+        if (wasLive) stop()
+      })
+      signal.addEventListener('abort', close, { once: true })
+      const actor = JSON.stringify([id.org, id.actor, integrity])
+      channel.write(JSON.stringify({ token, actor, session: id.session, query, offer }) + '\n')
+      const reply = JSON.parse(await line(channel, signal))
+      if (reply.error === 'ACCESS_CANCELLED' || reply.error === 'APP_NOT_RUNNING') throw Error(reply.error)
+      if (
+        reply.mode !== mode ||
+        reply.endpoint?.kind !== endpoint.kind ||
+        reply.endpoint?.address !== endpoint.address ||
+        !reply.signature
+      )
+        throw Error('PAIRING_INCOMPLETE')
+      const { endpoint: _endpoint, ...signed } = reply
+      pipe.end(JSON.stringify({ ...signed, ...route.nativeAddress() }) + '\n')
+      return async () => {
+        channel.write('{"accepted":true}\n')
+        if (JSON.parse(await line(channel, signal)).live !== true) throw Error('PAIRING_INCOMPLETE')
+        signal.removeEventListener('abort', close)
+        signal.throwIfAborted()
+        live = true
+      }
+    },
+  }
+}

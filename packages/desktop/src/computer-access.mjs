@@ -1,14 +1,5 @@
-import {
-  createHash,
-  createPrivateKey,
-  createPublicKey,
-  generateKeyPairSync,
-  randomBytes,
-  randomUUID,
-  sign,
-} from 'node:crypto'
-import { chmodSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { createServer } from 'node:net'
+import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto'
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 function check(ok) {
@@ -29,29 +20,33 @@ function save(file, data) {
 // The daemon and the web page never get the key that signs a helper challenge.
 export function computerAccess(home, storage, settings, ask, visible) {
   const file = join(home, 'desktop-access.bin')
+  // A running Desktop can endorse a selection only while its socket is live.
+  const { privateKey, publicKey: verificationKey } = generateKeyPairSync('ed25519')
+  const publicKey = verificationKey.export({ format: 'der', type: 'spki' }).subarray(-32).toString('base64')
   let state
   let generation = 0
   const sessions = new Set()
   const connections = new Set()
   function read() {
     if (state) return state
-    check(storage.isEncryptionAvailable())
     if (existsSync(file)) {
+      check(storage.isEncryptionAvailable())
       const parsed = JSON.parse(storage.decryptString(readFileSync(file)))
       check(
-        parsed.version === 1 &&
+        ((parsed.version === 1 && typeof parsed.key === 'string') || parsed.version === 2) &&
           ['app', 'step'].includes(parsed.mode) &&
-          Array.isArray(parsed.grants) &&
-          typeof parsed.key === 'string',
+          Array.isArray(parsed.grants),
       )
-      state = parsed
+      const current = { version: 2, mode: parsed.mode, grants: parsed.grants }
+      if (parsed.version === 1) write(current)
+      else state = current
     } else {
-      const key = generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' })
-      write({ version: 1, mode: 'app', key, grants: [] })
+      state = { version: 2, mode: 'app', grants: [] }
     }
     return state
   }
   function write(next) {
+    check(storage.isEncryptionAvailable())
     save(file, storage.encryptString(JSON.stringify(next)))
     state = next
   }
@@ -71,7 +66,8 @@ export function computerAccess(home, storage, settings, ask, visible) {
         typeof offer === 'string' &&
         visible(session),
     )
-    const { challenge, apps } = JSON.parse(offer)
+    const { challenge, apps, protocol } = JSON.parse(offer)
+    if (protocol !== 2) return { error: 'DESKTOP_UPDATE_REQUIRED' }
     check(/^[a-f0-9]{64}$/.test(challenge) && Array.isArray(apps) && apps.length > 0 && apps.length <= 256)
     const revision = generation
     const { mode } = read()
@@ -108,18 +104,12 @@ export function computerAccess(home, storage, settings, ask, visible) {
       only.running !== false &&
       needle &&
       (sessions.has(session + '|' + only.id) || (only.strong && read().grants.some((g) => g.id === only.id)))
-    const privateKey = createPrivateKey(read().key)
-    const publicKey = createPublicKey(privateKey)
-      .export({ format: 'der', type: 'spki' })
-      .subarray(-32)
-      .toString('base64')
     const card = new AbortController()
     const choice = remembered
       ? { index: only.index, term: 'session' }
       : await ask(
           {
             session,
-            fingerprint: hash(Buffer.from(publicKey, 'base64')).slice(0, 12),
             mode,
             choices: choices.map(({ name, bundle, strong, running, index }) => ({
               name,
@@ -142,7 +132,7 @@ export function computerAccess(home, storage, settings, ask, visible) {
       null,
       Buffer.from(
         [
-          launch ? 'agh-desktop-launch-v1' : 'agh-desktop-v1',
+          launch ? 'agh-desktop-launch-v2' : 'agh-desktop-v2',
           hash(offer),
           index,
           mode,
@@ -186,12 +176,15 @@ export function computerAccess(home, storage, settings, ask, visible) {
     }
   }
   let publish = () => {}
-  function listen(enabled) {
-    const directory = mkdtempSync('/tmp/agh-control-')
-    const socket = join(directory, 'owner.sock')
+  function listen(enabled, transport) {
+    check(transport?.bind)
+    let endpoint
     const token = randomBytes(32).toString('hex')
     const locator = join(home, 'desktop-access.json')
-    const server = createServer((client) => {
+    // Only the matching, still-visible request can be redeemed. A forwarded
+    // public key by itself is never authority for an application decision.
+    const decisions = new Map()
+    function connected(client) {
       connections.add(client)
       const lifetime = new AbortController()
       client.on('error', () => client.destroy())
@@ -201,10 +194,8 @@ export function computerAccess(home, storage, settings, ask, visible) {
       })
       client.setTimeout(95000, () => client.destroy())
       let data = '',
-        requested = false,
-        ack,
-        confirm,
-        confirming = false
+        phase = 'initial',
+        confirm
       client.setEncoding('utf8')
       client.on('data', async (chunk) => {
         try {
@@ -213,54 +204,87 @@ export function computerAccess(home, storage, settings, ask, visible) {
           if (!data.endsWith('\n')) return
           const req = JSON.parse(data)
           data = ''
-          if (requested) {
-            if (!ack) {
-              check(confirm && !confirming && typeof req.reason === 'string')
-              confirming = true
+          if (phase !== 'initial') {
+            if (phase === 'live') {
+              check(confirm && typeof req.reason === 'string')
+              phase = 'confirming'
               const allowed = await confirm(req.reason)
-              confirming = false
+              phase = 'live'
               lifetime.signal.throwIfAborted()
               client.write(JSON.stringify({ allowed }) + '\n')
               return
             }
-            check(req.accepted === true)
-            ack()
-            ack = undefined
+            check(phase === 'authorized' && req.accepted === true)
+            phase = 'live'
             client.setTimeout(0)
             client.write('{"live":true}\n')
             return
           }
-          requested = true
+          phase = 'pending'
+          if (typeof req.verify === 'string') {
+            const accept = decisions.get(req.verify)
+            decisions.delete(req.verify)
+            check(accept)
+            accept()
+            client.end('1')
+            return
+          }
           check(req.token === token && typeof enabled === 'function' && (await enabled()))
           lifetime.signal.throwIfAborted()
           const result = await authorize(req, lifetime.signal)
-          ack = result.commit
+          if (result.error) {
+            client.end(JSON.stringify(result) + '\n')
+            return
+          }
+          lifetime.signal.throwIfAborted()
+          const key = hash(Buffer.from(result.signature, 'base64'))
+          const deadline = performance.now() + 5000
+          check(!decisions.has(key))
+          const accept = () => {
+            check(!client.destroyed && performance.now() < deadline)
+            result.commit()
+            phase = 'authorized'
+            client.setTimeout(15000)
+          }
+          client.setTimeout(5000)
+          decisions.set(key, accept)
+          lifetime.signal.addEventListener(
+            'abort',
+            () => {
+              if (decisions.get(key) === accept) decisions.delete(key)
+            },
+            { once: true },
+          )
           confirm = result.confirm
-          client.write(JSON.stringify(result) + '\n')
+          client.write(JSON.stringify({ ...result, endpoint }) + '\n')
         } catch {
           client.destroy()
         }
       })
-    })
-    const cleanup = () => {
-      stop()
-      server.close()
-      rmSync(locator, { force: true })
-      rmSync(directory, { recursive: true, force: true })
     }
-    server.once('error', cleanup)
-    server.listen(socket, () => {
-      chmodSync(socket, 0o600)
-      publish = () =>
-        save(locator, JSON.stringify({ socket, token, mode: existsSync(file) ? read().mode : 'app' }))
-      try {
+    const cleanup = () => {
+      publish = () => {}
+      stop()
+      decisions.clear()
+      rmSync(locator, { force: true })
+    }
+    const close = transport.bind(
+      connected,
+      (bound) => {
+        endpoint = bound
+        publish = () =>
+          save(
+            locator,
+            JSON.stringify({ protocol: 2, endpoint, token, mode: existsSync(file) ? read().mode : 'app' }),
+          )
         publish()
-      } catch {
-        stop()
-        save(locator, JSON.stringify({ mode: 'unavailable' }))
-      }
-    })
-    return cleanup
+      },
+      cleanup,
+    )
+    return () => {
+      close()
+      cleanup()
+    }
   }
   return {
     settings,

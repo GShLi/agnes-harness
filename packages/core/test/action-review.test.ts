@@ -187,7 +187,7 @@ it.each(['drift', 'revoked', 'deny', 'unpaired', 'reject', 'mandatory', 'expired
       ['mandatory', 'deny', 'unpaired', 'expired'].includes(scenario) ? [] : [ready.summary],
     )
     expect(r.result).toMatchObject({ isError: true })
-    if (scenario === 'unpaired') expect(JSON.stringify(r.result)).toContain('pairing did not complete')
+    if (scenario === 'unpaired') expect(JSON.stringify(r.result)).toContain('Local connection failed')
     if (scenario === 'deny') expect(JSON.stringify(r.result)).not.toContain('private-failure-detail')
     expect(r.intent).toBeUndefined()
     expect(r.proofs).toEqual([])

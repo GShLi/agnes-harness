@@ -192,7 +192,10 @@ function createRow(
             active = await start
           } catch (error) {
             signal.throwIfAborted()
-            if (error instanceof Error && ['APP_NOT_RUNNING', 'ACCESS_CANCELLED'].includes(error.message))
+            if (
+              error instanceof Error &&
+              ['DESKTOP_UPDATE_REQUIRED', 'APP_NOT_RUNNING', 'ACCESS_CANCELLED'].includes(error.message)
+            )
               return { kind: 'deny', code: error.message }
             if (error instanceof Error && error.message === 'DESKTOP_UNAVAILABLE')
               return { kind: 'deny', code: 'DEVICE_UNAVAILABLE' }

@@ -5,12 +5,6 @@
   // Only the native process enumerates applications. The response selects one
   // entry of this exact offer, never an arbitrary PID, path or window.
   enum DesktopApproval {
-    #if AGH_RELEASE
-      private static let service = "ai.agnes.computer-use.desktop.v1"
-    #else
-      private static let service = "ai.agnes.computer-use.debug.desktop.v1"
-    #endif
-
     static func signedIdentity(_ disk: SecStaticCode, path: String, bundle: String) -> String? {
       var info: CFDictionary?
       guard
@@ -42,46 +36,8 @@
       return (id, true)
     }
 
-    // A user-approved Desktop installation holds the private key in macOS
-    // protected storage. A new publisher must never be enrolled by a pipe alone.
-    private static func trust(_ key: Data, client: URL) throws {
-      let fingerprint = sha(key)
-      let query: [String: Any] = [
-        kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: service,
-        kSecAttrAccount as String: fingerprint,
-      ]
-      var lookup = query
-      lookup[kSecReturnData as String] = true
-      var saved: CFTypeRef?
-      let result = SecItemCopyMatching(lookup as CFDictionary, &saved)
-      if result == errSecSuccess {
-        try demand(saved as? Data == key)
-        return
-      }
-      guard result == errSecItemNotFound, desktopAvailable() else { throw Refusal.forbidden }
-      let alert = NSAlert()
-      alert.messageText = "信任此 Desktop 的对话授权？"
-      alert.informativeText = """
-        请核对对话卡片中的 Desktop 标识后再确认。此 Desktop 将在对话中管理应用授权和操作审批。更换 Desktop 身份后需重新确认。
-        本机进程 \(client.path)
-        Desktop 标识 \(fingerprint.prefix(12))
-        """
-      alert.addButton(withTitle: "取消")
-      alert.addButton(withTitle: "信任此 Desktop")
-      NSApp.activate()
-      guard alert.runModal() == .alertSecondButtonReturn, desktopAvailable() else {
-        throw Refusal.forbidden
-      }
-      var record = query
-      record[kSecValueData as String] = key
-      guard SecItemAdd(record as CFDictionary, nil) == errSecSuccess else {
-        throw Refusal.forbidden
-      }
-    }
-
     static func select(
-      _ candidates: [ProcessRef], client: URL, checkSession: () throws -> Void
+      _ candidates: [ProcessRef], checkSession: () throws -> Void
     ) throws -> ProcessRef {
       let helper = try InstalledApp()
       _ = try helper.current()
@@ -105,9 +61,9 @@
         }
         data.append(block)
       }
-      let index = try offer.authorize(data) { key in
+      let index = try offer.authorize(data) { peer in
         try checkSession()
-        try trust(key, client: client)
+        try peer.confirm()
       }
       try checkSession()
       if list.indices.contains(index) {

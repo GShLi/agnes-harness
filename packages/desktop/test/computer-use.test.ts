@@ -1,8 +1,11 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createConnection, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished } from 'vitest'
 import { computerAccess } from '../src/computer-access.mjs'
+import { computerTransport } from '../src/computer-transport.mjs'
 import { computerUseController } from '../src/computer-use.mjs'
 
 it.each([
@@ -202,13 +205,25 @@ it('binds saved approvals to verified identities, mode and actor, and rejects la
     actor,
     query: 'Example',
     offer: JSON.stringify({
+      protocol: 2,
       challenge: '1'.repeat(64),
       apps: [{ name: 'Example', bundle: 'org.example', identity: '0'.repeat(64), strong }],
     }),
   })
   const signal = new AbortController().signal
+  const store = join(dir, 'desktop-access.bin')
+  writeFileSync(
+    store,
+    JSON.stringify({ version: 1, mode: 'app', key: 'obsolete', grants: [{ id: 'existing' }] }),
+  )
   const first = open()
-  expect(first.snapshot().mode).toBe('app')
+  expect(first.snapshot()).toEqual({ mode: 'app', grants: [{ id: 'existing' }] })
+  expect(JSON.parse(readFileSync(store, 'utf8'))).toEqual({
+    version: 2,
+    mode: 'app',
+    grants: [{ id: 'existing' }],
+  })
+  first.revoke('existing')
   const pending = await first.authorize(request(), signal)
   term = 'cancel'
   expect(await first.authorize(request(), signal)).toEqual({ error: 'ACCESS_CANCELLED' })
@@ -221,7 +236,7 @@ it('binds saved approvals to verified identities, mode and actor, and rejects la
   saved.commit()
   term = 'cancel'
   const reopened = open()
-  expect(await reopened.authorize(request('new'), signal)).toHaveProperty('signature')
+  expect((await reopened.authorize(request('new'), signal)).publicKey).not.toBe(saved.publicKey)
   expect(await reopened.authorize(request('new', true, 'other'), signal)).toHaveProperty('error')
   const launch = request('new')
   const offer = JSON.parse(launch.offer)
@@ -250,3 +265,89 @@ it('binds saved approvals to verified identities, mode and actor, and rejects la
   expect(() => late.commit()).toThrow()
   expect(open().snapshot()).toEqual({ mode: 'step', grants: [] })
 })
+
+it('leaves unregistered transports disabled', () => {
+  for (const platform of ['linux', 'win32', 'unknown']) expect(computerTransport(platform)).toBeUndefined()
+})
+it.skipIf(process.platform !== 'darwin')(
+  'confirms a live selection once, before ready, and drops stale, unrelated and legacy requests',
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agh-control-live-'))
+    const locator = join(dir, 'desktop-access.json')
+    let visible = true
+    let choice = 'session'
+    const access = computerAccess(
+      dir,
+      { isEncryptionAvailable: () => true, encryptString: Buffer.from },
+      () => {},
+      async (card: object) => {
+        expect(card).not.toHaveProperty('fingerprint')
+        return { index: 0, term: choice }
+      },
+      () => visible,
+    )
+    const close = access.listen(() => true, computerTransport('darwin'))
+    onTestFinished(() => {
+      close()
+      rmSync(dir, { recursive: true, force: true })
+    })
+    await expect
+      .poll(() => {
+        try {
+          return JSON.parse(readFileSync(locator, 'utf8')).protocol
+        } catch {
+          return undefined
+        }
+      })
+      .toBe(2)
+    const { token, endpoint } = JSON.parse(readFileSync(locator, 'utf8'))
+    expect(endpoint.kind).toBe('macos-unix')
+    const socket = endpoint.address
+    async function send(client: Socket, payload: object) {
+      const done = new Promise<string>((resolve, reject) => {
+        client.once('error', reject)
+        client.once('close', () => resolve(''))
+        client.once('data', (chunk) => resolve(chunk.toString()))
+      })
+      client.write(JSON.stringify(payload) + '\n')
+      return done
+    }
+    const request = (session: string, protocol = 2) => ({
+      token,
+      actor: 'tester',
+      session,
+      query: 'Editor',
+      offer: JSON.stringify({
+        protocol,
+        challenge: createHash('sha256').update(session).digest('hex'),
+        apps: [
+          { name: 'Editor', bundle: 'org.editor', strong: true, identity: 'a'.repeat(64), running: true },
+        ],
+      }),
+    })
+    const connect = () => createConnection(socket)
+    const verify = (reply: { signature: string }) =>
+      send(connect(), { verify: createHash('sha256').update(reply.signature, 'base64').digest('hex') })
+    const legacy = connect()
+    expect(JSON.parse(await send(legacy, request('old', 1)))).toEqual({ error: 'DESKTOP_UPDATE_REQUIRED' })
+    const client = connect()
+    const result = JSON.parse(await send(client, request('one')))
+    expect(result.endpoint).toEqual(endpoint)
+    expect(await verify({ signature: 'bad' })).toBe('')
+    expect(await verify(result)).toBe('1')
+    expect(await verify(result)).toBe('')
+    expect(JSON.parse(await send(client, { accepted: true }))).toEqual({ live: true })
+    client.destroy()
+    const stale = connect()
+    const pending = JSON.parse(await send(stale, request('two')))
+    visible = false
+    expect(await verify(pending)).toBe('')
+    visible = true
+    expect(await verify(pending)).toBe('')
+    const noAck = connect()
+    await send(noAck, request('three'))
+    expect(await send(noAck, { accepted: true })).toBe('')
+    choice = 'cancel'
+    expect(JSON.parse(await send(connect(), request('other')))).toEqual({ error: 'ACCESS_CANCELLED' })
+  },
+)
