@@ -406,12 +406,19 @@ async function installComputerAccess(paths, origin, transport) {
     (pane) => shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_' + pane),
     ask,
     visible,
+    (id) => {
+      if (mainWindow && !mainWindow.isDestroyed())
+        mainWindow.webContents.send('agh:control:preview-changed', id)
+    },
   )
   const controller = computerUseController(paths, dialog, app.getLocale().startsWith('zh'), access)
   await controller.defaults().catch(() => console.warn('Could not stage Computer Use. Retry from Plugins.'))
   if (paths.macDevelopment) {
-    ipcMain.on('agh:control:sample-click', (event, session, decision) => {
-      if (local(event) && mainWindow.isFocused() && !pending) access.sampleClick(session, decision)
+    ipcMain.handle('agh:control:preview', (event, ref) => {
+      if (local(event) && !pending && visible(ref?.session)) return access.samplePreview(ref)
+    })
+    ipcMain.on('agh:control:sample-click', (event, ref) => {
+      if (local(event) && mainWindow.isFocused() && !pending) access.sampleClick(ref)
     })
   }
   const close = access.listen(controller.enabled, transport, paths.macDevelopment === true)

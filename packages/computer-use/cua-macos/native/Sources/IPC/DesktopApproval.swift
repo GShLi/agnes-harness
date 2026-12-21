@@ -5,7 +5,9 @@
   // Only the native process enumerates applications. The response selects one
   // entry of this exact offer, never an arbitrary PID, path or window.
   enum DesktopApproval {
-    static func signedIdentity(_ disk: SecStaticCode, path: String, bundle: String) -> String? {
+    static func signedIdentity(_ disk: SecStaticCode, path: String, bundle: String)
+      -> (id: String, publisher: String?)?
+    {
       var info: CFDictionary?
       guard
         SecCodeCopySigningInformation(disk, SecCSFlags(rawValue: kSecCSSigningInformation), &info)
@@ -14,10 +16,17 @@
         signing[kSecCodeInfoIdentifier as String] as? String == bundle,
         let cd = signing[kSecCodeInfoUnique as String] as? Data, cd.count >= 20
       else { return nil }
-      return sha(Data("\(path)|\(bundle)|\(sha(cd))".utf8))
+      // The callers already validated the Apple anchor. Never infer a signer
+      // from a bundle display name, identifier or editable Info.plist field.
+      let chain = signing[kSecCodeInfoCertificates as String] as? [SecCertificate]
+      var commonName: CFString?
+      if let signer = chain?.first,
+        SecCertificateCopyCommonName(signer, &commonName) != errSecSuccess
+      { commonName = nil }
+      return (sha(Data("\(path)|\(bundle)|\(sha(cd))".utf8)), commonName as String?)
     }
 
-    static func identity(_ target: ProcessRef) -> (id: String, strong: Bool) {
+    static func identity(_ target: ProcessRef) -> (id: String, strong: Bool, publisher: String?) {
       let path = target.location.path
       let weak = sha(Data("\(path)|\(target.bundle)|\(target.pid)|\(target.launched)".utf8))
       var code: SecCode?
@@ -33,10 +42,10 @@
         let code, SecCodeCopyStaticCode(code, all, &disk) == errSecSuccess, let disk,
         SecRequirementCreateWithString("anchor apple generic" as CFString, flags, &requirement)
           == errSecSuccess,
-        SecCodeCheckValidity(code, flags, requirement) == errSecSuccess,
-        let id = signedIdentity(disk, path: path, bundle: target.bundle)
-      else { return (weak, false) }
-      return (id, true)
+        let requirement, SecCodeCheckValidity(code, flags, requirement) == errSecSuccess,
+        let signature = signedIdentity(disk, path: path, bundle: target.bundle)
+      else { return (weak, false, nil) }
+      return (signature.id, true, signature.publisher)
     }
 
     enum Selection {
@@ -78,7 +87,7 @@
         return DesktopOffer.App(
           name: short(name), bundle: target.bundle, identity: identity.id,
           strong: identity.strong, running: true,
-          alternateName: base.isEmpty || base == short(name) ? nil : base)
+          alternateName: base.isEmpty || base == short(name) ? nil : base, publisher: identity.publisher)
       }
       let installed = DesktopInstallation.discover(limit: 255 - list.count)
       let offer = try DesktopOffer(apps: running + installed.map(\.app), resume: resume)

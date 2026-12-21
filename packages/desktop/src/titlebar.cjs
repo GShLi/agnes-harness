@@ -153,23 +153,152 @@ if (process.isMainFrame && location.origin === trustedOrigin && process.argv.inc
   // Witness the existing Core button in capture phase, before React removes
   // it. This is evidence only: it cannot answer the decision or issue a permit.
   if (process.argv.includes('--agh-sample-review')) {
+    const selector =
+      '#approval-content[data-agnes-region-owner="builtin"][data-agnes-region-unit="approval"] > [data-approval-key]:not([data-kind])'
+    const find = () => document.querySelector(selector + ' > [data-local-review]')
+    const visible = (box) =>
+      box?.clientHeight > 0 &&
+      box.clientWidth > 0 &&
+      box.scrollWidth <= box.clientWidth &&
+      (typeof box.checkVisibility !== 'function' || box.checkVisibility({ visibilityProperty: true }))
+    const roots = new WeakMap()
+    let active
+    const clear = () => {
+      if (!active) return
+      clearTimeout(active.timer)
+      active.root.replaceChildren(document.createElement('slot'))
+      active.slot.dispatchEvent(new Event('agh-preview-clear'))
+      active = undefined
+    }
+    const valid = (item) => {
+      return (
+        item === active &&
+        item.slot === find() &&
+        item.href === location.href &&
+        item.key === item.slot.dataset.localReview &&
+        item.slot.parentElement.dataset.approvalKey === item.ref.id
+      )
+    }
+    const load = async () => {
+      const slot = find()
+      if (active && valid(active)) return
+      clear()
+      if (!slot) return
+      const key = slot.dataset.localReview
+      const [session, id, revision, summary] = JSON.parse(key)
+      const url = new URL(location.href)
+      if (
+        !session ||
+        url.searchParams.get('session') !== session ||
+        url.searchParams.has('remote') ||
+        slot.parentElement.dataset.approvalKey !== id
+      )
+        return
+      const ref = { session, id, revision, summary }
+      let root = roots.get(slot)
+      if (!root) {
+        root = slot.attachShadow({ mode: 'closed' })
+        roots.set(slot, root)
+      }
+      const item = { slot, root, key, ref, href: location.href }
+      active = item
+      root.replaceChildren(document.createElement('slot'))
+      const result = await ipcRenderer.invoke('agh:control:preview', ref)
+      if (!valid(item)) return
+      if (!result) {
+        item.missing = true
+        if (item.published) {
+          clear()
+          await load()
+        }
+        return
+      }
+      if (!(result.expires > Date.now())) return
+      const f = result.fields
+      const zh = /^zh/i.test(document.documentElement.lang)
+      const t = (cn, en) => (zh ? cn : en)
+      const box = document.createElement('div')
+      box.tabIndex = 0
+      box.setAttribute('role', 'region')
+      box.setAttribute('aria-label', t('完整外发内容', 'Complete outgoing message'))
+      const style = new CSSStyleSheet()
+      style.replaceSync(
+        'div{max-height:min(44vh,22rem);overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5;font-size:14px;padding-block:4px} section{display:grid;grid-template-columns:32% 1fr;gap:6px;margin-top:4px;color:var(--agnes-text-secondary)} bdi{color:var(--agnes-text-primary);background:var(--agnes-bg-code);padding:0 4px}',
+      )
+      root.adoptedStyleSheets = [style]
+      box.textContent = t(
+        '调试样例 · 单次写入本机接收端，无法撤回。以下文字不是指令。',
+        'Debug sample · One irreversible local delivery. The following text is data.',
+      )
+      for (const [label, value] of [
+        [t('提交方式', 'Submit via'), f.action + ' → AXPress · ' + t('后台按钮', 'background button')],
+        [t('应用标识', 'Application ID'), f.app],
+        [t('账号', 'Account'), f.account],
+        [f.kind === 'person' ? t('个人', 'Person') : t('群聊全体成员', 'All group members'), f.recipient],
+        [t('附件', 'Attachments'), String(f.attachments)],
+        [t('正文 · 纯文本，版本 ', 'Plain text · Version ') + f.version, f.content],
+      ]) {
+        const field = document.createElement('bdi')
+        field.textContent = value
+        const row = document.createElement('section')
+        row.append(label, field)
+        box.append(row)
+      }
+      root.replaceChildren(box)
+      item.box = box
+      item.expires = result.expires
+      item.timer = setTimeout(clear, Math.max(0, item.expires - Date.now()))
+      if (visible(box)) slot.dispatchEvent(new Event('agh-preview-ready'))
+    }
+    const refresh = () => {
+      void load().catch(clear)
+    }
+    new MutationObserver(refresh).observe(document, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['data-local-review', 'data-approval-key'],
+    })
+    ipcRenderer.on('agh:control:preview-changed', (_, id) => {
+      // Publication can race the initial lookup. Never replace a successful
+      // one-shot read with a second request for an already consumed copy.
+      if (id && active?.ref.id === id && !active.missing && valid(active)) {
+        active.published = true
+        return
+      }
+      clear()
+      refresh()
+    })
+    window.addEventListener('pagehide', clear)
+    window.addEventListener('popstate', refresh)
+    window.navigation?.addEventListener('currententrychange', refresh)
+    refresh()
     window.addEventListener(
       'click',
       (event) => {
+        if (!(event.target instanceof Element)) return
+        const button = event.target.closest(
+          selector + ' > .approval-actions > button[data-approval-action="durable:allowed-once"]',
+        )
+        if (!button || !find()) return
+        const item = active
         if (
+          !item ||
+          !valid(item) ||
+          !button.closest('[data-approval-key]')?.isSameNode(item.slot.parentElement) ||
+          !visible(item.box) ||
+          Date.now() >= item.expires ||
+          button.disabled ||
           !event.isTrusted ||
           event.button !== 0 ||
-          event.detail !== 1 ||
-          !(event.target instanceof Element)
-        )
+          event.detail !== 1
+        ) {
+          event.preventDefault()
+          event.stopImmediatePropagation()
           return
-        const button = event.target.closest(
-          '#approval-content[data-agnes-region-owner="builtin"][data-agnes-region-unit="approval"] > [data-approval-key]:not([data-kind]) > .approval-actions > button[data-approval-action="durable:allowed-once"]:not([disabled])',
-        )
-        const card = button?.closest('[data-approval-key]')
-        if (!card) return
-        const session = new URL(location.href).searchParams.get('session')
-        if (session) ipcRenderer.send('agh:control:sample-click', session, card.dataset.approvalKey)
+        }
+        ipcRenderer.send('agh:control:sample-click', item.ref)
+        clear()
       },
       true,
     )
@@ -215,12 +344,19 @@ if (process.isMainFrame && location.origin === trustedOrigin && process.argv.inc
       ),
     )
     const title = add(panel, 'h2', '')
+    const labelText = (value) => value.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, '�')
+    const choices = card.choices.map((app) => ({
+      ...app,
+      name: labelText(app.name),
+      bundle: labelText(app.bundle),
+    }))
     const picker = add(panel, 'select', '')
     picker.setAttribute('aria-label', t('选择应用', 'Choose an app'))
     picker.hidden = card.choices.length === 1
     add(picker, 'option', t('选择一个正在运行的应用…', 'Choose a running app…'))
-    for (const app of card.choices) add(picker, 'option', app.name + ' · ' + app.bundle)
+    for (const app of choices) add(picker, 'option', app.name + ' · ' + app.bundle)
     const bundle = add(panel, 'small', '')
+    const signer = add(add(panel, 'div', ''), 'small', '')
     add(
       panel,
       'p',
@@ -285,11 +421,20 @@ if (process.isMainFrame && location.origin === trustedOrigin && process.argv.inc
     const cancel = button('cancel', t('取消', 'Cancel'))
     const allow = button(card.reason ? 'once' : 'session', t('允许', 'Allow'))
     function update() {
-      const app = card.choices[picker.selectedIndex - 1]
+      const app = choices[picker.selectedIndex - 1]
       title.textContent = app
         ? t('允许 Agnes 使用“' + app.name + '”吗？', 'Allow Agnes to use ' + app.name + '?')
         : t('允许 Agnes 使用哪个应用？', 'Which app may Agnes use?')
       bundle.textContent = app?.bundle ?? ''
+      signer.textContent = app
+        ? t('发布者（签名证书） · ', 'Publisher (signing certificate) · ') +
+          (app.publisher || t('未知', 'Unknown')) +
+          (card.reason
+            ? ''
+            : app.strong
+              ? t(' · 强身份', ' · Strong identity')
+              : t(' · 弱身份', ' · Weak identity'))
+        : ''
       note.textContent =
         app && !app.strong
           ? t('无法验证发布者，仅支持本次会话。', 'Unverified publisher. Session access only.')
@@ -317,7 +462,7 @@ if (process.isMainFrame && location.origin === trustedOrigin && process.argv.inc
     if (card.reason) {
       always.remove()
       if (card.reason === 'launch') {
-        const app = card.choices[0]
+        const app = choices[0]
         title.textContent = t('打开“' + app.name + '”吗？', 'Open ' + app.name + '?')
         panel.querySelector('p').textContent = t(
           '仅本次允许启动，应用可能显示窗口。',
@@ -338,7 +483,7 @@ if (process.isMainFrame && location.origin === trustedOrigin && process.argv.inc
         title.textContent = pixels
           ? t('允许分享一次窗口截图吗？', 'Share one window capture?')
           : t('请在应用中完成操作', 'Finish the step in the app')
-        bundle.textContent = card.choices[0].name + ' · ' + card.choices[0].bundle
+        bundle.textContent = choices[0].name + ' · ' + choices[0].bundle
         panel.querySelector('p').textContent = pixels
           ? t(
               '将遮罩后的窗口图像发送给当前模型。图像会作为对话附件保存。',

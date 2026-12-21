@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createConnection, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { expect, it, onTestFinished } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
 import { computerAccess } from '../src/computer-access.mjs'
 import { computerTransport } from '../src/computer-transport.mjs'
 import { computerUseController } from '../src/computer-use.mjs'
@@ -224,6 +224,48 @@ it.each([
   }
 })
 
+it('only forwards a bounded signing identity from a strong offer', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'agh-publisher-'))
+  onTestFinished(() => rmSync(home, { recursive: true, force: true }))
+  const ask = vi.fn(async () => null)
+  const access = computerAccess(
+    home,
+    {},
+    () => {},
+    ask,
+    () => true,
+  )
+  const apps = [
+    ['Signer', true],
+    ['Spoof', false],
+    ['bad\u202Etext', true],
+    [undefined, true],
+  ].map(([publisher, strong], i) => ({
+    name: 'Example',
+    bundle: 'org.example',
+    strong,
+    publisher,
+    identity: String(i).repeat(64),
+    running: true,
+  }))
+  await access.authorize(
+    {
+      actor: 'owner',
+      session: 'session',
+      query: 'Example',
+      offer: JSON.stringify({ protocol: 3, challenge: 'a'.repeat(64), apps }),
+    },
+    new AbortController().signal,
+  )
+  const card = Reflect.get(ask.mock.calls[0]!, 0)
+  expect(card.choices.map((app: { publisher?: string }) => app.publisher)).toEqual([
+    'Signer',
+    undefined,
+    undefined,
+    undefined,
+  ])
+  expect(card.choices[1].strong).toBe(false)
+})
 it('binds saved approvals to verified identities, mode and actor, and rejects late or cancelled choices', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'agh-control-grant-'))
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }))

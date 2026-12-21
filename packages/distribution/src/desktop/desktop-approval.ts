@@ -79,7 +79,14 @@ export function desktopApproval(
     async watchSample(signal: AbortSignal) {
       if (endpoint.kind !== 'macos-unix') throw Error('PAIRING_INCOMPLETE')
       const channel = open(signal)
-      channel.write(JSON.stringify({ token, sample: true, session: id.session }) + '\n')
+      channel.write(
+        JSON.stringify({
+          token,
+          sample: true,
+          session: id.session,
+          principal: JSON.stringify([id.org, id.actor, integrity]),
+        }) + '\n',
+      )
       const reply = JSON.parse(await line(channel, AbortSignal.any([signal, AbortSignal.timeout(5000)])))
       if (typeof reply.challenge !== 'string' || Buffer.from(reply.challenge, 'base64').length !== 64)
         throw Error('PAIRING_INCOMPLETE')
@@ -88,11 +95,29 @@ export function desktopApproval(
       live = true
       return { socket: endpoint.address, challenge: reply.challenge as string }
     },
-    async takeSampleClick(decision: string, signal: AbortSignal) {
+    async presentSample(preview: import('./mac-submission.js').SamplePreview, signal: AbortSignal) {
+      const channel = client
+      if (!channel || !live || channel.destroyed) throw Error('PAIRING_INCOMPLETE')
+      try {
+        channel.write(
+          JSON.stringify({
+            preview,
+            principal: JSON.stringify([id.org, id.actor, integrity]),
+            session: id.session,
+          }) + '\n',
+        )
+        const reply = JSON.parse(await line(channel, AbortSignal.any([signal, AbortSignal.timeout(2000)])))
+        if (reply.ready !== preview.id || !live) throw Error('STALE_REVIEW')
+      } catch (error) {
+        channel.destroy()
+        throw error
+      }
+    },
+    async takeSampleClick(decision: string, signal: AbortSignal, inspect = false) {
       const channel = client
       if (!channel || !live || channel.destroyed) return false
       try {
-        channel.write(JSON.stringify({ decision }) + '\n')
+        channel.write(JSON.stringify({ decision, inspect }) + '\n')
         const reply = JSON.parse(await line(channel, AbortSignal.any([signal, AbortSignal.timeout(2000)])))
         return live && !channel.destroyed && reply.decision === decision && reply.clicked === true
       } catch (error) {
