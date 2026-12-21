@@ -66,6 +66,7 @@ export function macInput() {
         (r.action === 'type' && previous.value.includes('\n')) ||
         previous.seq !== input?.seq ||
         !('textRef' in r) ||
+        !('element' in r) ||
         r.textRef !== previous.ref ||
         previous.target !== r.target ||
         previous.observation !== r.observation ||

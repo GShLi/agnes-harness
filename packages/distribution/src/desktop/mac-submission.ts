@@ -1,0 +1,342 @@
+import { createHmac } from 'node:crypto'
+import { isDeepStrictEqual as equal } from 'node:util'
+import { accessFor, approvalFor, digest } from '@agnes/cua'
+import type {
+  Basis,
+  Call,
+  Commit,
+  HostPorts,
+  Ready,
+  Request,
+  SendEvidence,
+  SendFacts,
+  Subject,
+} from '@agnes/cua-contract'
+
+type Message = {
+  account: string
+  recipient: string
+  recipientKind: 'person' | 'group'
+  content: string
+  contentRevision: number
+}
+export type MacDraft = Message & {
+  kind: 'outward'
+  appIdentity: string
+  submit: string
+  baseline: number
+  focusRevision: number
+  unique: boolean
+  plainTextOnly: boolean
+  complete: boolean
+}
+export type MacInboxEntry = Message & {
+  actionId: string
+  effectId: string
+  operationId: string
+  seq: number
+  proof: 'accepted' | 'final_rejection' | 'local_echo'
+  mayStillSend: boolean
+}
+export interface MacSubmissionOptions {
+  key: Uint8Array
+  current(call: Call, appIdentity: string, revision: number): boolean
+  // Independent Host-selected recipient and draft. Never derive this from the screen.
+  expected(call: Call): Readonly<Message> | undefined
+  // Only a trusted observer may positively identify a non-submitting local action.
+  inspect(
+    call: Call,
+    basis: Basis,
+    request: Request,
+    signal: AbortSignal,
+  ): Promise<MacDraft | { kind: 'local' | 'unknown' }>
+  // Original window only. A disconnected, locked or changed account must refuse the read.
+  readInbox(call: Call, basis: Basis, signal: AbortSignal): Promise<readonly MacInboxEntry[]>
+}
+type Write = Extract<Ready, { kind: 'write' }>
+type Outward = Extract<Subject, { risk: 'outward' }>
+type Pending = {
+  subject: Outward
+  basis: Basis
+  card: string
+  reviews: Map<string, Pick<Commit, 'subjectRevision' | 'planRevision'> & { expires: number }>
+  commit?: Commit
+  checked?: true
+}
+
+function check(value: unknown): asserts value {
+  if (!value) throw Error('STALE_REVIEW')
+}
+function text(s: string) {
+  return typeof s === 'string' && s.trim() && !/[\p{C}\p{Zl}\p{Zp}]/u.test(s.replaceAll('\n', ''))
+}
+function counter(n: number) {
+  return Number.isSafeInteger(n) && n >= 0
+}
+function card(d: MacDraft, request: Request) {
+  check(
+    request.action === 'invoke' &&
+      text(d.submit) &&
+      d.submit === request.element &&
+      text(d.account) &&
+      text(d.recipient) &&
+      text(d.content) &&
+      (d.recipientKind === 'person' || d.recipientKind === 'group') &&
+      d.unique === true &&
+      d.complete === true &&
+      d.plainTextOnly === true &&
+      counter(d.focusRevision) &&
+      counter(d.contentRevision) &&
+      counter(d.baseline),
+  )
+  const display = JSON.stringify({
+    应用: d.appIdentity,
+    账号: d.account,
+    收件范围: d.recipientKind === 'person' ? '个人' : '群聊',
+    收件人: d.recipient,
+    正文: d.content,
+  })
+  const summary = `外发消息 · 仅本次，以下为不可信界面内容 ${display}`
+  check(summary.length <= 512)
+  return summary
+}
+
+const unknown: SendFacts = {
+  sameAction: false,
+  uniqueMatch: false,
+  conflicting: true,
+  proof: 'none',
+  mayStillSend: true,
+}
+
+// This decorator cannot dispatch. Core owns the decision and the original
+// verifyCommit checks the issued permit. The runtime still owns invokeOnce.
+export function createMacSubmission(options: MacSubmissionOptions) {
+  check(options.key.byteLength >= 32)
+  const key = Buffer.from(options.key)
+  const pending = new Map<string, Pending>()
+  const expiry = new Set<NodeJS.Timeout>()
+  const used = new Set<string>()
+  let closed = false
+  function mac(field: string, value: unknown) {
+    return createHmac('sha256', key).update(field).update(digest(value)).digest('hex')
+  }
+  function message(m: Message) {
+    return {
+      account: mac('account', m.account),
+      destinationDigest: mac('destination', [m.recipientKind, m.recipient]),
+      contentDigest: mac('content', m.content),
+      contentRevision: m.contentRevision,
+    }
+  }
+  function live(call: Call, s: Subject) {
+    check(
+      !closed &&
+        s.mode === call.permissionMode &&
+        (s.mode === 'app' || s.mode === 'step') &&
+        text(s.appIdentity) &&
+        s.grantRevision > 0 &&
+        Number.isSafeInteger(s.grantRevision) &&
+        options.current(call, s.appIdentity, s.grantRevision) === true,
+    )
+  }
+  function summary(call: Call, r: Write) {
+    const p = pending.get(digest(call))
+    check(
+      p &&
+        !p.commit &&
+        equal(p.subject, r.subject) &&
+        equal(p.basis, r.plan.basis) &&
+        r.approval === approvalFor(call.permissionMode, 'outward') &&
+        Date.parse(r.expiresAt) > Date.now(),
+    )
+    live(call, p.subject)
+    check(p.reviews.size < 16)
+    p.reviews.set(r.reviewId, {
+      subjectRevision: r.subjectRevision,
+      planRevision: r.plan.planRevision,
+      expires: Date.parse(r.expiresAt),
+    })
+    return p.card
+  }
+
+  function settle(rows: readonly MacInboxEntry[], commit: Commit, e: SendEvidence): SendFacts {
+    const related = rows.filter(
+      (r) =>
+        r.actionId === commit.actionId ||
+        r.operationId === commit.operationId ||
+        r.effectId === commit.effectId,
+    )
+    const r = related[0]
+    if (
+      !r ||
+      related.length !== 1 ||
+      r.actionId !== commit.actionId ||
+      r.operationId !== commit.operationId ||
+      r.effectId !== commit.effectId ||
+      !counter(r.seq) ||
+      r.seq <= Number(e.baseline) ||
+      typeof r.mayStillSend !== 'boolean' ||
+      !['accepted', 'final_rejection', 'local_echo'].includes(r.proof) ||
+      !equal(message(r), {
+        account: e.account,
+        destinationDigest: e.destinationDigest,
+        contentDigest: e.contentDigest,
+        contentRevision: e.contentRevision,
+      })
+    )
+      return unknown
+    return {
+      sameAction: true,
+      uniqueMatch: true,
+      conflicting: false,
+      proof: r.proof,
+      mayStillSend: r.mayStillSend,
+    }
+  }
+
+  function wrap(base: HostPorts): HostPorts {
+    async function authorized(call: Call, s: Subject, signal: AbortSignal) {
+      live(call, s)
+      signal.throwIfAborted()
+      const g = await base.readGrant(call, s.appIdentity, signal)
+      check(
+        g.access === 'granted' &&
+          g.scope.readModes.includes('ax') &&
+          g.scope.destinations.includes('model') &&
+          accessFor(call.permissionMode, s.appIdentity, g, call.session) === 'granted' &&
+          g.revision === s.grantRevision,
+      )
+      signal.throwIfAborted()
+      live(call, s)
+    }
+    return {
+      ...base,
+      async verifySubject(call, basis, request, signal) {
+        signal.throwIfAborted()
+        const result = await base.verifySubject(call, basis, request, signal)
+        if (result.kind !== 'matched') return result
+        const s = result.subject
+        const id = digest(call)
+        const prev = pending.get(id)
+        const f = await base.resolveTarget(call, request, signal)
+        check(
+          f.strong === true &&
+            f.enabled &&
+            !f.locked &&
+            f.identity === s.appIdentity &&
+            equal(f.basis, basis),
+        )
+        await authorized(call, s, signal)
+        const d = await options.inspect(call, basis, request, signal)
+        signal.throwIfAborted()
+        if (d.kind === 'local' && !prev && s.risk !== 'outward') return result
+        check(
+          d.kind === 'outward' &&
+            d.appIdentity === f.identity &&
+            basis.kind === 'observation' &&
+            request.action === 'invoke' &&
+            basis.observation === request.observation &&
+            basis.rev.bindingId === request.target &&
+            basis.rev.grantRevision === s.grantRevision &&
+            basis.rev.controlEpoch === call.cancelEpoch,
+        )
+        const display = card(d, request)
+        const { account, recipient, recipientKind, content, contentRevision } = d
+        check(equal(options.expected(call), { account, recipient, recipientKind, content, contentRevision }))
+        const subject: Outward = {
+          ...s,
+          risk: 'outward',
+          evidence: {
+            ...message(d),
+            submit: d.submit,
+            baseline: String(d.baseline),
+            fieldsDigest: mac('fields', d),
+          },
+        }
+        await authorized(call, subject, signal)
+        const existing = pending.get(id)
+        if (existing) {
+          check(equal(existing.subject, subject) && equal(existing.basis, basis))
+        } else {
+          check(pending.size < 512)
+          const timer = setTimeout(() => {
+            pending.delete(id)
+            expiry.delete(timer)
+          }, 30_000).unref()
+          expiry.add(timer)
+          pending.set(id, {
+            subject: structuredClone(subject),
+            basis: structuredClone(basis),
+            card: display,
+            reviews: new Map(),
+          })
+        }
+        return { kind: 'matched', subject }
+      },
+      async verifyCommit(call, commit, signal) {
+        const p = pending.get(digest(call))
+        await base.verifyCommit(call, commit, signal)
+        if (!p) return
+        const review = p.reviews.get(commit.reviewId)
+        await authorized(call, p.subject, signal)
+        check(
+          !p.commit &&
+            review &&
+            review.expires > Date.now() &&
+            review.subjectRevision === commit.subjectRevision &&
+            review.planRevision === commit.planRevision &&
+            commit.operationId === p.subject.operationId &&
+            commit.attempt === 1 &&
+            commit.cancelEpoch === call.cancelEpoch &&
+            commit.generation === call.generation &&
+            text(commit.permit) &&
+            text(commit.actionId) &&
+            text(commit.effectId) &&
+            (call.permissionMode === 'app' ? commit.decisionId === undefined : text(commit.decisionId ?? '')),
+        )
+        const ids = [`op:${commit.operationId}`, `action:${commit.actionId}`, `effect:${commit.effectId}`]
+        if (commit.decisionId) ids.push(`decision:${commit.decisionId}`)
+        check(ids.every((id) => !used.has(id)))
+        // Burn before the first possible dispatch, including lost replies.
+        for (const id of ids) used.add(id)
+        p.commit = structuredClone(commit)
+        p.card = ''
+        p.reviews.clear()
+      },
+      async verifySubmission(call, evidence, receipt, signal) {
+        const p = pending.get(digest(call))
+        const c = p?.commit
+        check(
+          p &&
+            c &&
+            !p.checked &&
+            equal(p.subject.evidence, evidence) &&
+            receipt.actionId === c.actionId &&
+            receipt.operationId === c.operationId &&
+            receipt.effectId === c.effectId &&
+            receipt.cleanup === 'clear' &&
+            receipt.dispatch === 'sent' &&
+            receipt.effect === 'confirmed',
+        )
+        p.checked = true
+        await authorized(call, p.subject, signal)
+        const rows = await options.readInbox(call, structuredClone(p.basis), signal)
+        await authorized(call, p.subject, signal)
+        return settle(rows, c, evidence)
+      },
+    }
+  }
+  return {
+    wrap,
+    summary,
+    close() {
+      closed = true
+      for (const timer of expiry) clearTimeout(timer)
+      expiry.clear()
+      pending.clear()
+      used.clear()
+      key.fill(0)
+    },
+  }
+}
