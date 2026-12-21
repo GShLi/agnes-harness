@@ -115,6 +115,64 @@ describe('native IPC v1', () => {
       ),
     ).toThrow()
   })
+  it('binds a private editor to exactly one enabled, unclaimed AX text area in the observed window', () => {
+    const request = { action: 'capture', mode: 'ax', target: 'window' } as const
+    const rev = {
+      bindingId: request.target,
+      desktopEpoch: 1,
+      controlEpoch: 1,
+      grantRevision: 1,
+      targetRevision: 1,
+      geometryRevision: 1,
+      fenceEpoch: 1,
+      observationSeq: 1,
+      routeRevision: 1,
+    }
+    const editor = { element: 'editor', role: 'AXTextArea', label: '', enabled: true, actions: [] }
+    const data = {
+      mode: 'ax',
+      target: request.target,
+      observation: 'o',
+      validForMs: 20,
+      truncated: false,
+      integrity: 'partial',
+      hasUnreadableElements: true,
+      limits: [],
+      elements: [editor, { ...editor, element: 'other' }],
+    }
+    const privateEditor = editor.element
+    const result = { data, rev, privateEditor }
+    const frame = { kind: 'response', seq: 1, requestId: 'r', ok: true, payload: result }
+    assertReadResult(request, result)
+    assertWireFrame(frame, 'observe')
+    expect(() => assertWireFrame(frame, 'discover')).toThrow('INVALID_REQUEST')
+    expect(() => assertReadResult({ ...request, target: 'other' }, result)).toThrow('INVALID_REQUEST')
+    expect(() => assertReadResult({ ...request, limit: 1 }, result)).toThrow('INVALID_REQUEST')
+    for (const invalid of [
+      { data, privateEditor },
+      { ...result, rev: { ...rev, bindingId: 'other' } },
+      { ...result, privateEditor: 'missing' },
+      { ...result, privateEditor: true },
+      { rev, data: { ...data, privateEditor } },
+      ...[
+        [editor, editor],
+        [editor, { ...editor, role: 'AXButton' }],
+        [{ ...editor, enabled: false }],
+        [{ ...editor, role: 'AXTextField' }],
+        [{ ...editor, textRef: 'existing' }],
+      ].map((elements) => ({ ...result, data: { ...data, elements } })),
+    ]) {
+      expect(() => assertReadResult(request, invalid)).toThrow('INVALID_REQUEST')
+      expect(() => assertWireFrame({ ...frame, payload: invalid }, 'observe')).toThrow('INVALID_REQUEST')
+    }
+    const pixels = { frame: 'f', width: 8, height: 8, imageRef: 'i', mime: 'image/png', redacted: true }
+    const som = { ...result, data: { ...data, ...pixels, mode: 'som' } }
+    expect(() => assertReadResult({ ...request, mode: 'som' }, som)).toThrow('INVALID_REQUEST')
+    expect(() => assertWireFrame({ ...frame, payload: som }, 'observe')).toThrow('INVALID_REQUEST')
+    expect(() =>
+      assertReadResult({ action: 'list_apps' }, { data: { apps: [] }, rev, privateEditor }),
+    ).toThrow()
+  })
   it('separates tree limits from unreadable elements and keeps vision free of tree evidence', () => {
     const capture = { action: 'capture', target: 'window' } as const
     const base = { target: capture.target, observation: 'o', validForMs: 20 }
@@ -124,6 +182,9 @@ describe('native IPC v1', () => {
     const vision = { ...capture, mode: 'vision' } as const
     const image = { ...base, ...pixels, ...complete, mode: 'vision' }
     assertReadPayload(vision, image)
+    expect(() => assertReadResult(vision, { data: image, privateEditor: 'editor' })).toThrow(
+      'INVALID_REQUEST',
+    )
     for (const field of [{ elements: [] }, { limits: [] }, { hasUnreadableElements: false }]) {
       expect(() => assertReadPayload(vision, { ...image, ...field })).toThrow('INVALID_REQUEST')
     }

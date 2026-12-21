@@ -241,7 +241,13 @@ export type Bound<T> = Readonly<{
   (T extends WriteOp ? { basis: Basis } : { basis?: Basis })
 export type Json = null | boolean | string | number | Json[] | { [key: string]: Json }
 export type Data = Payload<Action>
-export type ReadResult = { data: Data; rev?: Rev; privateImage?: Uint8Array }
+export type ReadResult = {
+  data: Data
+  rev?: Rev
+  privateImage?: Uint8Array
+  // Provider-only AX element reference for the bound observation. Never part of published data.
+  privateEditor?: Ref
+}
 export type StopResult = { epoch: number; inFlight: readonly Ref[]; cleanup: Receipt['cleanup'] }
 export type LaunchSpec = {
   platform: Platform

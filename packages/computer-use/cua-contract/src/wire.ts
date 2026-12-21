@@ -1,4 +1,5 @@
-import type { Action, Failure, Json, Method, Payload, ReadOp, ReadResult, WireFrame } from './index.js'
+import type { Action, Failure, Json, Method, Payload, ReadOp, ReadResult, Tree, WireFrame } from './index.js'
+import { validEditor, validTreeCoverage } from './tree.js'
 
 export const MAX_FRAME = 256 * 1024
 export const MAX_CHUNK = 128 * 1024
@@ -478,20 +479,6 @@ const schema = either(
   ),
 )
 
-function validTreeCoverage(x: Obj): boolean {
-  // Legacy v1 may report partial coverage without explaining why. Preserve that uncertainty.
-  const hasLimits = Object.hasOwn(x, 'limits')
-  if (hasLimits !== Object.hasOwn(x, 'hasUnreadableElements')) return false
-  if (!hasLimits) return !x.truncated || x.integrity === 'partial'
-  if (!Array.isArray(x.limits)) return false
-  const truncated = x.limits.length > 0
-  return (
-    new Set(x.limits).size === x.limits.length &&
-    x.truncated === truncated &&
-    x.integrity === (truncated || x.hasUnreadableElements ? 'partial' : 'complete')
-  )
-}
-
 function readRule(r: ReadOp): Rule {
   switch (r.action) {
     case 'capabilities':
@@ -568,15 +555,27 @@ export function assertReadPayload<R extends ReadOp>(
       readRule(request)(data),
   )
 }
+// At the envelope boundary only the revision supplies a target. The pending request
+// independently constrains the target, mode and element budget in assertReadPayload.
+const editorReply: Rule = (x) => {
+  if (!object(x) || !shape({ data: object, rev, privateEditor: ref })(x) || !object(x.rev)) return false
+  const target = x.rev.bindingId
+  return (
+    typeof target === 'string' &&
+    readRule({ action: 'capture', mode: 'ax', target })(x.data) &&
+    validEditor(x.data as Tree, x.privateEditor)
+  )
+}
+
 export function assertReadResult(request: ReadOp, value: unknown): asserts value is ReadResult {
   const image: Rule = (x) => x instanceof Uint8Array && x.length > 0 && x.length <= MAX_IMAGE
-  requireWire(
-    object(value) &&
-      shape(
-        { data: readRule(request) },
-        { rev, ...(request.action === 'capture' && request.mode !== 'ax' ? { privateImage: image } : {}) },
-      )(value),
-  )
+  const pixels = request.action === 'capture' && request.mode !== 'ax'
+  requireWire(object(value))
+  if (Object.hasOwn(value, 'privateEditor')) {
+    requireWire(request.action === 'capture' && request.mode === 'ax' && editorReply(value))
+  } else {
+    requireWire(shape({ data: object }, { rev, ...(pixels ? { privateImage: image } : {}) })(value))
+  }
   assertReadPayload(request, value.data)
 }
 
@@ -683,13 +682,13 @@ const requests: Record<Method, Rule> = {
   'permission.probe': shape({ kind: macKind }),
 }
 const chunk = shape({ index: uint, total: int(1, MAX_IMAGE), grantRevision: uint, sha256: hex, bytes: str })
-const readReply: Rule = (x) => shape({ data: object }, { rev })(x)
+const readReply = shape({ data: (x) => object(x) && !Object.hasOwn(x, 'privateEditor') }, { rev })
 const replies: Record<Method, Rule> = {
   hello: either(shape({ challenge: hex, proof: hex }), shape({ proof: hex })),
   open: lease,
   probe: array(capability),
   discover: readReply,
-  observe: either(readReply, shape({ chunk })),
+  observe: either(readReply, editorReply, shape({ chunk })),
   prepare: plan,
   execute: receipt,
   cancel: () => false,
