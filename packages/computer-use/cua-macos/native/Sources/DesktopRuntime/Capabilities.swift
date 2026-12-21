@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 
 // The work lane owns the epoch. Returning to an earlier set never revives an old plan.
 struct CapabilityEpoch {
@@ -124,8 +125,21 @@ extension Desktop {
     }
     items.append(keyboard("AXSelectedTextRange", controls["metaA"] ?? []))
     if authorizedDesktop && access.pressMarker != nil {
-      let left = controls["ArrowLeft"] ?? []
-      let right = controls["ArrowRight"] ?? []
+      var left = controls["ArrowLeft"] ?? []
+      var right = controls["ArrowRight"] ?? []
+      if blocked == nil, missing == nil, let obs, !left.isEmpty || !right.isEmpty {
+        let code = CGKeyCode(left.isEmpty ? kVK_RightArrow : kVK_LeftArrow)
+        // Dry arm: no pulse and no down. A missing watcher or tap must
+        // never publish a usable directed keyboard route.
+        if !access.keys.blocked,
+          let watch = try? KeyWatch(obs.window.window.owner, code: code, shift: false,
+            hold: 1, child: access.watchLauncher()) {
+          watch.end()
+        } else {
+          left = []
+          right = []
+        }
+      }
       var row = keyboard("CGEventToPid", Array(Set(left + right)).sorted())
       row["limits"] = ["ArrowLeft": left.isEmpty ? 0 : 1, "ArrowRight": right.isEmpty ? 0 : 1,
                        "shift": 1, "holdMs": 1000]

@@ -14,6 +14,7 @@ final class SessionFence {
   private let lock = NSLock()
   private var lease: Lease?
   let keys = KeyGuardian()
+  let watchLauncher: () -> Process
   private(set) var pressMarker: ResumeMarker?
   func protectKeys(_ marker: ResumeMarker) throws {
     _ = try marker.snapshot()
@@ -74,6 +75,7 @@ final class SessionFence {
 
   func takeover() {
     lock.withLock { takenOver = true }
+    keys.cancel()
   }
 
   func acceptReview(_ original: Int, current count: Int, allowed: Bool) throws {
@@ -86,8 +88,10 @@ final class SessionFence {
     }
   }
 
-  init(activity: @escaping () -> Int = ActivityTracker.count,
+  init(watchLauncher: @escaping () -> Process = KeyWatch.helper,
+       activity: @escaping () -> Int = ActivityTracker.count,
        now: @escaping () -> ContinuousClock.Instant = { .now }) {
+    self.watchLauncher = watchLauncher
     readActivity = activity
     self.now = now
     ping = now()
@@ -144,7 +148,7 @@ final class SessionFence {
       // The closed lease excludes another open until the marker is settled.
       // A cancel or revoke never waits for system counters or disk I/O.
       defer { lock.withLock { lease = nil } }
-      let count = lock.withLock { observed != nil } ? readActivity() : nil
+      let count = lock.withLock { live && observed != nil } ? readActivity() : nil
       let clean: ResumeMarker? = lock.withLock {
         if let observed, observed != count { takenOver = true }
         guard current && !takenOver && observed != nil else { return nil }

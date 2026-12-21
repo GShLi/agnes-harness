@@ -49,7 +49,7 @@ final class EditLabTests: XCTestCase {
     let process = try XCTUnwrap(ProcessRef(app))
     try demand(
       process.bundle == id && process.location.path == bundle.resolvingSymlinksInPath().path)
-    let access = SessionFence()
+    let access = SessionFence(watchLauncher: KeyWatchTests.peer)
     try access.open("lab", 1)
     let desktop = try Desktop(
       process: process, ownedSample: false, build: "test", access: access,

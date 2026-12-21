@@ -29,10 +29,96 @@ final class KeyboardTests: XCTestCase {
     XCTAssertEqual(down.getIntegerValueField(.keyboardEventKeycode), Int64(kVK_LeftArrow))
     receipt.observe(.keyUp, up)
     receipt.observe(.keyDown, down)
-    receipt.observe(.keyUp, foreign)
-    XCTAssertFalse(receipt.received(timeout: .now()))
     receipt.observe(.keyUp, up)
-    XCTAssertTrue(receipt.received(timeout: .now()))
+    XCTAssertFalse(receipt.received(timeout: .now()))
+
+    let valid = PairReceipt()
+    let (first, last) = try valid.pair(CGKeyCode(kVK_LeftArrow), shift: true)
+    valid.observe(.keyDown, first)
+    valid.observe(.keyUp, foreign)
+    XCTAssertTrue(valid.held)
+    valid.observe(.keyUp, last)
+    XCTAssertTrue(valid.received(timeout: .now()))
+  }
+
+  func testReceiptFailureCannotBeRepairedByLateMatchingEvents() throws {
+    for fault in ["timeout", "duplicateDown", "duplicateUp", "repeat", "disabled", "flags", "pid"] {
+      let receipt = PairReceipt()
+      let (down, up) = try receipt.pair(CGKeyCode(kVK_LeftArrow), shift: false)
+      XCTAssertThrowsError(try receipt.pair(CGKeyCode(kVK_RightArrow), shift: false))
+      receipt.observe(.keyDown, down)
+      switch fault {
+      case "timeout":
+        XCTAssertFalse(receipt.received(timeout: .now()))
+      case "duplicateDown":
+        receipt.observe(.keyDown, down)
+      case "duplicateUp":
+        receipt.observe(.keyUp, up)
+      case "repeat":
+        up.setIntegerValueField(.keyboardEventAutorepeat, value: 1)
+        receipt.observe(.keyUp, up)
+        up.setIntegerValueField(.keyboardEventAutorepeat, value: 0)
+      case "disabled":
+        receipt.observe(.tapDisabledByTimeout, up)
+      case "flags":
+        up.flags = [.maskCommand, .maskNumericPad]
+        receipt.observe(.keyUp, up)
+        up.flags = [.maskNumericPad]
+      default:
+        up.setIntegerValueField(.eventSourceUnixProcessID, value: Int64(getppid()))
+      }
+      receipt.observe(.keyUp, up)
+      XCTAssertFalse(receipt.received(timeout: .now()), fault)
+    }
+  }
+
+  func testBlockedPostOrAckIsolatesEvenAfterLateConfirmation() throws {
+    for phase in ["post", "ack", "stalled", "cancel", "revoke", "disconnect"] {
+      try withMarker { marker, _ in
+        let fence = SessionFence(activity: { 0 })
+        try fence.protectKeys(marker)
+        try fence.open("lease", 3)
+        let id = owner
+        let resume = DispatchSemaphore(value: 0)
+        let released = DispatchSemaphore(value: 0)
+        let ended = DispatchSemaphore(value: 0)
+        let start = DispatchTime.now()
+        let result = try fence.dispatch("lease", epoch: 3, action: "key", activity: 0) {
+          fence.keys.press(
+            id, hold: ["post", "ack"].contains(phase) ? 10 : 1000, marker: marker,
+            alive: { fence.holding(id, activity: 0) },
+            down: {
+              switch phase {
+              case "cancel": _ = try? fence.stop("lease", epoch: 4)
+              case "revoke": _ = try? fence.stop("lease", epoch: nil)
+              case "disconnect": fence.invalidate()
+              default: break
+              }
+              if phase != "ack" { _ = resume.wait(timeout: .now() + 2) }
+            }, endHold: { ended.signal() },
+            release: {
+              if phase == "ack" { _ = resume.wait(timeout: .now() + 2) }
+              released.signal()
+              return true
+            })
+        }
+        XCTAssertLessThan(DispatchTime.now(), start + .milliseconds(500), phase)
+        XCTAssertEqual(result, .isolated)
+        XCTAssertEqual(ended.wait(timeout: .now()), .success)
+        XCTAssertEqual(released.wait(timeout: .now()), .timedOut)
+        XCTAssertThrowsError(try fence.requireControl())
+        XCTAssertThrowsError(try SessionFence().protectKeys(marker))
+        resume.signal()
+        XCTAssertEqual(released.wait(timeout: .now() + 1), .success)
+        XCTAssertEqual(released.wait(timeout: .now() + .milliseconds(10)), .timedOut)
+        XCTAssertThrowsError(try marker.clear())
+        XCTAssertThrowsError(try SessionFence().protectKeys(marker))
+        XCTAssertThrowsError(
+          try fence.dispatch("lease", epoch: 3, action: "next", activity: 0) {
+            XCTFail()
+          })
+      }
+    }
   }
 
   func testHostDeathWakesReleaseBeforeHoldExpires() throws {
