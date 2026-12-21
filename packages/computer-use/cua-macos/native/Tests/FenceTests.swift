@@ -26,6 +26,11 @@ final class FenceTests: XCTestCase {
     let f = SessionFence(activity: { count })
     try f.open("lease", 0)
     let initial = f.activity
+    XCTAssertTrue(CreatedEditor.unchanged(initial, current: initial, approvalClick: false))
+    XCTAssertFalse(CreatedEditor.unchanged(initial, current: initial + 1, approvalClick: false))
+    XCTAssertTrue(CreatedEditor.unchanged(initial, current: initial + 1, approvalClick: true))
+    XCTAssertFalse(CreatedEditor.unchanged(initial, current: initial + 2, approvalClick: true))
+    XCTAssertFalse(CreatedEditor.unchanged(initial, current: initial, approvalClick: true))
     count += 1
     XCTAssertThrowsError(
       try f.dispatch("lease", epoch: 0, action: "write", activity: initial) { XCTFail() })

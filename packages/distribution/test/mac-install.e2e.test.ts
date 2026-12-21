@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   closeSync,
   linkSync,
@@ -144,9 +144,9 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
           async () => {
             const next = steps.shift()
             const number = (part: string) => lines.findLast((line) => line.includes(part))?.split(' ')[0]
-            if (next === 'use') return 'use ' + number('Sample A')
+            if (next === 'use') return `use ${number('Sample A')}`
             if (next === 'stop' || !next) return 'stop'
-            return next + ' ' + number('AXTextArea') + (next === 'end' ? '' : ' 你好')
+            return `${next} ${number('AXTextArea')}${next === 'end' ? '' : ' 你好'}`
           },
           (line) => {
             lines.push(line)
@@ -162,3 +162,108 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
   },
   20000,
 )
+
+// Test the real local runtime, signed IPC and AX readback, without a model or a daemon.
+// Never select an app on the user's behalf or derive a write target from a window title alone.
+const notes = process.env.AGH_CUA_NOTES_WRITE === 'create-one' && !process.env.CI
+it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
+  'creates one isolated document and verifies its text through the signed helper',
+  () => documentScenario(false),
+  30000,
+)
+it.skipIf(!notes)(
+  'creates one attended Notes document through the signed helper',
+  { retry: 0, timeout: 125000 },
+  () => documentScenario(true),
+)
+
+async function documentScenario(attended: boolean) {
+  const { withMacSession } = await import('../src/desktop/mac-session.js')
+  const installer = macInstaller(verifyDebug(), temporaryHome())
+  installer.install()
+  const marker = `AGH 电脑控制验收 ${randomUUID().slice(0, 8)}`
+  await withMacSession(
+    installer.verify(),
+    attended
+      ? {
+          kind: 'local-user',
+          showPairingCode: (code) => {
+            console.info(`请核对本机选择器中的客户端 PID ${process.pid}，选择 com.apple.Notes。`)
+            if (process.stderr.isTTY) process.stderr.write(`本次配对码 ${code}\n`)
+          },
+        }
+      : { kind: 'sample' },
+    AbortSignal.timeout(attended ? 120000 : 24000),
+    async (act, instance, isCreatedEditor) => {
+      const capture = async (target: string) => {
+        const tree = await act({ action: 'capture', mode: 'ax', target, depth: 5, limit: 85 })
+        if (tree.mode !== 'ax') throw new Error('Expected AX')
+        return tree
+      }
+      if (attended) {
+        const { apps } = await act({ action: 'list_apps' })
+        expect(apps.length === 1 && ['Notes', '备忘录', '備忘錄'].includes(apps[0].label)).toBe(true)
+      }
+      const list = { action: 'list_windows', instance } as const
+      const before = (await act(list)).windows
+      expect(before.length).toBe(attended ? 1 : 2)
+      const source = attended ? before[0] : before.find((w) => w.label === 'Sample A')
+      if (!source) throw new Error('Missing source window')
+      const tree = await capture(source.target)
+      const commands = tree.elements.filter(
+        (e) =>
+          e.enabled &&
+          e.role === 'AXButton' &&
+          (attended ? ['New Note', '新建备忘录', '新增備忘錄'] : ['New Document']).includes(e.label),
+      )
+      expect(commands.length, 'unique new document command').toBe(1)
+      if (attended) {
+        const editors = tree.elements.filter((e) => e.role === 'AXTextArea')
+        expect(editors.length === 1 && !!editors[0].textRef, 'start on a nonempty note').toBe(true)
+      }
+      const created = await act({
+        action: 'invoke',
+        target: tree.target,
+        observation: tree.observation,
+        element: commands[0].element,
+      })
+      expect(created.verification).toBe('confirmed')
+      const after = (await act(list)).windows
+      expect(after.length).toBe(attended ? 1 : before.length + 1)
+      const added = after.filter((w) => !before.some((old) => old.target === w.target))
+      const destination = attended ? after[0] : added.length === 1 && added[0]
+      if (!destination) throw new Error('Ambiguous document')
+      const blank = await capture(destination.target)
+      const inputs = blank.elements.filter(
+        (e) => e.role === 'AXTextArea' && e.enabled && !e.textRef && isCreatedEditor(blank, e.element),
+      )
+      expect(inputs.length, 'unique native editor proof').toBe(1)
+      const write = await act(
+        {
+          action: 'set_value',
+          target: blank.target,
+          observation: blank.observation,
+          element: inputs[0].element,
+          textRef: randomUUID(),
+        },
+        marker,
+      )
+      // The helper checks exact UTF-16 equality before issuing this receipt.
+      expect(write.verification).toBe('confirmed')
+      const final = (await act(list)).windows
+      expect(final.length).toBe(after.length)
+      const saved = attended ? final[0] : final.find((w) => w.target === blank.target)
+      if (!saved) throw new Error('Lost document')
+      const proof = await capture(saved.target)
+      expect(proof.elements.filter((e) => e.role === 'AXTextArea' && e.textRef).length).toBe(1)
+      if (!attended) {
+        const other = before.find((w) => w.label === 'Sample B')
+        if (!other) throw new Error('Lost protected window')
+        expect((await capture(other.target)).elements.some((e) => e.role === 'AXTextArea' && e.textRef)).toBe(
+          true,
+        )
+      }
+    },
+    (step) => console.info(step),
+  )
+}

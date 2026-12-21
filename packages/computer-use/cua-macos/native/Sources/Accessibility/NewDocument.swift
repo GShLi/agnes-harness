@@ -116,9 +116,10 @@ struct NewDocument {
     let priorDocument = try window.ax.checkedRead(kAXDocumentAttribute) as? String
     let priorRows = priorDocument == nil ? DocumentRows.before(observation) : nil
     try beforeSend()
-    guard AXUIElementPerformAction(node, kAXPressAction as CFString) == .success else {
-      return nil
-    }
+    // AX can report a transport failure after the target has already created
+    // the document. Never press twice. Require the same independent proof.
+    let reply = AXUIElementPerformAction(node, kAXPressAction as CFString)
+    guard reply == .success || reply == .failure || reply == .cannotComplete else { return nil }
     let until = ContinuousClock.now + .milliseconds(1200)
     repeat {
       try check()
@@ -172,7 +173,11 @@ struct CreatedEditor {
     document = try window.window.ax.checkedRead(kAXDocumentAttribute) as? String
   }
 
-  func current(_ activity: Int) -> Bool {
+  static func unchanged(_ original: Int, current: Int, approvalClick: Bool) -> Bool {
+    current >= original && current - original == (approvalClick ? 1 : 0)
+  }
+
+  func current(_ activity: Int, approvalClick: Bool = false) -> Bool {
     let w = window.window
     let app = AXUIElementCreateApplication(w.owner.pid)
     var writable = DarwinBoolean(false)
@@ -180,7 +185,8 @@ struct CreatedEditor {
       guard try w.ax.checkedRead(kAXDocumentAttribute) as? String == document,
         rows?.current(in: w) != false else { return false }
     } catch { return false }
-    return .now < expires && self.activity == activity && (try? window.check()) != nil
+    return .now < expires && (try? window.check()) != nil
+      && Self.unchanged(self.activity, current: activity, approvalClick: approvalClick)
       && app.same(kAXFocusedWindowAttribute, w.ax)
       && app.same(kAXFocusedUIElementAttribute, editor)
       && editor.belongs(to: w.owner.pid) && editor.same(kAXWindowAttribute, w.ax)

@@ -90,12 +90,14 @@
       app.run()
     }
 
-    static func approve(_ plan: DevicePlan, content: String?) -> Bool {
+    enum Decision { case cancelled, approved, clicked }
+
+    static func approve(_ plan: DevicePlan, content: String?) -> Decision {
       guard let element = try? plan.observation.element(plan.request),
         (content?.utf8.count ?? 0) <= 4096
-      else { return false }
+      else { return .cancelled }
       return DispatchQueue.main.sync {
-        guard desktopAvailable(), plan.deadline > .now else { return false }
+        guard desktopAvailable(), plan.deadline > .now else { return .cancelled }
         let alert = NSAlert()
         alert.messageText = "允许一次 \(plan.action) 操作？"
         alert.informativeText = """
@@ -115,14 +117,27 @@
           alert.accessoryView = box
         }
         alert.addButton(withTitle: "取消")
-        alert.addButton(withTitle: "允许一次")
+        let allow = alert.addButton(withTitle: "允许一次")
+        // Only this alert's own mouse-down can account for one activity tick.
+        // This local AppKit monitor never receives input from other processes.
+        var clicked = false
+        let monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { event in
+          if event.window === alert.window,
+            allow.bounds.contains(allow.convert(event.locationInWindow, from: nil))
+          {
+            clicked = true
+          }
+          return event
+        }
+        defer { if let monitor { NSEvent.removeMonitor(monitor) } }
         let timeout = Timer(timeInterval: 7, repeats: false) { _ in
           if NSApp.modalWindow === alert.window { NSApp.abortModal() }
         }
         RunLoop.main.add(timeout, forMode: .modalPanel)
         defer { timeout.invalidate() }
         NSApp.activate()
-        return alert.runModal() == .alertSecondButtonReturn
+        guard alert.runModal() == .alertSecondButtonReturn else { return .cancelled }
+        return clicked ? .clicked : .approved
       }
     }
   }

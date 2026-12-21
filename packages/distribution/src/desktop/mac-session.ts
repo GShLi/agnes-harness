@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { userInfo } from 'node:os'
 import type { ActionPermitProof } from '@agnes/core'
 import { createRuntime, digest } from '@agnes/cua'
-import type { Call, Payload, Request } from '@agnes/cua-contract'
+import type { Call, CaptureResult, Payload, Request } from '@agnes/cua-contract'
 import { createProvider, type DevelopmentTarget, macDevelopmentDial } from '@agnes/cua-macos'
 import { createDesktopBindings } from './bindings.js'
 import { macArchitecture, type macInstaller } from './mac-install.js'
@@ -33,7 +33,12 @@ export async function withMacSession<T>(
   install: VerifiedMac,
   target: DevelopmentTarget,
   signal: AbortSignal,
-  body: (act: MacAction, instance: string) => Promise<T>,
+  body: (
+    act: MacAction,
+    instance: string,
+    isCreatedEditor: (tree: CaptureResult, element: string) => boolean,
+  ) => Promise<T>,
+  trace?: (step: string) => void,
 ) {
   const owner: Call = {
     actor: `local-${userInfo().uid}`,
@@ -107,18 +112,37 @@ export async function withMacSession<T>(
       },
       signal,
     )
-    const runtime = createRuntime(bindings.ports, conn)
+    // The local scenario runner can test a candidate but cannot supply or export proof.
+    let editor: { target: string; observation: string; element: string } | undefined
+    const runtime = createRuntime(
+      {
+        ...bindings.ports,
+        async publish(...args) {
+          const data = await bindings.ports.publish(...args)
+          const element = args[1].privateEditor
+          if (element !== undefined) trace?.(element ? 'editor verified' : 'editor unverified')
+          if (element && 'mode' in data && data.mode === 'ax')
+            editor = { target: data.target, observation: data.observation, element }
+          return data
+        },
+      },
+      conn,
+    )
     let seq = 0
     async function act<R extends Extract<Request, { action: Allowed }>>(
       request: R,
       text?: string,
     ): Promise<Payload<R['action']>> {
+      editor = undefined
+      const start = performance.now()
       const call = { ...owner, toolUseId: randomUUID() }
+      trace?.(`${request.action} prepare`)
       if (text !== undefined && 'textRef' in request)
         draft = { id: call.toolUseId, ref: request.textRef, value: text }
       try {
         const initial = await runtime.prepare(call, request, signal)
         if (!('reviewId' in initial)) throw new Error('BLOCKED')
+        trace?.(`${request.action} recheck`)
         const ready = await runtime.recheck(call, initial.reviewId, signal)
         if (
           !bindings.current(call, ready) ||
@@ -152,10 +176,23 @@ export async function withMacSession<T>(
               }
             : { ...common, kind: 'read' }
         const permit = await bindings.issue(call, proof, signal)
+        trace?.(`${request.action} invokeOnce`)
         const result = await runtime.invokeOnce(
           call,
           { ...common, permit, ...(proof.kind === 'write' ? { planRevision: proof.planRevision } : {}) },
           signal,
+        )
+        const outcome =
+          result.phase === 'write'
+            ? [result.receipt.dispatch, result.receipt.effect, result.receipt.cleanup].join(' ')
+            : result.phase
+        trace?.(
+          [
+            request.action,
+            result.ok ? 'OK' : result.code,
+            outcome,
+            `${Math.round(performance.now() - start)}ms`,
+          ].join(' '),
         )
         if (!result.ok)
           throw new Error(
@@ -177,7 +214,14 @@ export async function withMacSession<T>(
         interaction: 'background',
         ensureRunning: false,
       })
-      return await body(act, instance)
+      return await body(
+        act,
+        instance,
+        (tree, element) =>
+          editor?.target === tree.target &&
+          editor.observation === tree.observation &&
+          editor.element === element,
+      )
     } finally {
       await runtime.close()
     }

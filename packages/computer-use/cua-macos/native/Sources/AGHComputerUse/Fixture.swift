@@ -3,13 +3,22 @@
 
   // This app has no IPC command handler. The parent must operate its actual AX controls.
   final class SampleWindow: NSWindow {
+    private var created: SampleWindow?
+
+    @objc private func newDocument(_ sender: NSButton) {
+      let window = SampleWindow("Sample C", 120)
+      created = window
+      window.makeKeyAndOrderFront(nil)
+      window.makeFirstResponder(window.text)
+    }
+
     let text = NSTextView(frame: NSRect(x: 12, y: 55, width: 330, height: 86))
     let toggle = NSButton(checkboxWithTitle: "Reviewed", target: nil, action: nil)
     init(_ name: String, _ offset: CGFloat) {
       super.init(
         contentRect: NSRect(x: 90 + offset, y: 100 + offset, width: 360, height: 160),
         // Standard zoom controls can publish detached AX groups while the OS
-        // builds its tiling menu. This fixture only needs the two document controls.
+        // builds its tiling menu. This fixture only needs document controls.
         styleMask: [.titled], backing: .buffered, defer: false)
       animationBehavior = .none
       title = name
@@ -21,6 +30,11 @@
       toggle.frame = NSRect(x: 12, y: 12, width: 180, height: 26)
       contentView?.addSubview(text)
       contentView?.addSubview(toggle)
+      if name == "Sample A" {
+        let button = NSButton(title: "New Document", target: self, action: #selector(newDocument(_:)))
+        button.frame = NSRect(x: 200, y: 10, width: 145, height: 32)
+        contentView?.addSubview(button)
+      }
       orderBack(nil)
     }
   }
@@ -43,6 +57,7 @@
           window.contentView?.layoutSubtreeIfNeeded()
           window.displayIfNeeded()
         }
+        windows[0].makeKey()
         DispatchQueue.main.async { FileHandle.standardOutput.write(Data([1])) }
       }
       app.run()

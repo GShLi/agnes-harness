@@ -17,11 +17,11 @@ struct DevicePlan {
   let creation: NewDocument?
   let scroll: ScrollTarget?
 
-  func validateTarget() throws -> ElementState {
+  func validateTarget(approvalClick: Bool = false) throws -> ElementState {
     let el = try observation.element(request)
     if observation.restrictedWrite && (action == "set_value" || action == "type") {
       guard let editor = observation.editor, editor.matches(el, observation.revision),
-        editor.current(fence.activity)
+        editor.current(fence.activity, approvalClick: approvalClick)
       else { throw Refusal.stale }
     }
     if let creation {
@@ -160,41 +160,56 @@ extension Desktop {
     } else {
       try demand(p["content"] == nil)
     }
-    // Review clicks are outside the dispatch interval. Revalidate the exact
-    // target after approval and sample activity before the final AX queries.
+    func stopped(_ code: String, _ next: String) -> Object {
+      [
+        "actionId": actionID, "effectId": effect, "operationId": plan.operation,
+        "way": "background", "mechanism": plan.mechanism, "code": code,
+        "dispatch": "not_sent", "effect": "not_attempted", "business": "not_applicable",
+        "cleanup": "clear", "next": next,
+      ]
+    }
+
+    // Only return not_sent before entering the dispatch closure. An ambiguous
+    // AX response or a lost IPC response must still be verified, never replayed.
     var activity = ownedSample ? plan.activity : access.activity
-    #if DEBUG || AGH_RELEASE
-      let anchor = try plan.validateTarget()
-      if Self.requiresConfirmation(
-        action: plan.action, role: anchor.control.role,
-        ownedSample: ownedSample, authorizedDesktop: authorizedDesktop,
-        verifiedCreation: plan.creation != nil)
-      {
-        try access.check(lease, plan.epoch)
-        try demand(access.activity == activity && plan.deadline > .now)
-        let review =
-          plan.creation.map {
-            "即将按下 \($0.role)「\($0.label)」，在此应用中新建空白文稿或备忘录。应用可能自动保存并同步。"
-          } ?? content
-        guard LocalPairing.approve(plan, content: review) else {
-          return [
-            "actionId": actionID, "effectId": effect, "operationId": plan.operation,
-            "way": "background", "mechanism": plan.mechanism, "code": "CANCELLED",
-            "dispatch": "not_sent", "effect": "not_attempted", "business": "not_applicable",
-            "cleanup": "clear", "next": "stop",
-          ]
+    let el: ElementState
+    var clicked = false
+    do {
+      #if DEBUG || AGH_RELEASE
+        let anchor = try plan.validateTarget()
+        if Self.requiresConfirmation(
+          action: plan.action, role: anchor.control.role,
+          ownedSample: ownedSample, authorizedDesktop: authorizedDesktop,
+          verifiedCreation: plan.creation != nil)
+        {
+          try access.check(lease, plan.epoch)
+          try demand(access.activity == activity && plan.deadline > .now)
+          let review =
+            plan.creation.map {
+              "即将按下 \($0.role)「\($0.label)」，在此应用中新建空白文稿或备忘录。应用可能自动保存并同步。"
+            } ?? content
+          let decision = LocalPairing.approve(plan, content: review)
+          if decision == .cancelled { return stopped("CANCELLED", "stop") }
+          clicked = decision == .clicked
+          activity = access.activity
         }
-        activity = access.activity
+      #else
+        throw Refusal.unavailable
+      #endif
+      el = try plan.validateTarget(approvalClick: clicked)
+    } catch Refusal.stale {
+      if let editor = plan.observation.editor,
+        !CreatedEditor.unchanged(editor.activity, current: access.activity, approvalClick: clicked)
+      {
+        return stopped("USER_BUSY", "wait_user")
       }
-    #else
-      throw Refusal.unavailable
-    #endif
-    try demand(access.activity == activity)
-    let el = try plan.validateTarget()
+      return stopped("STALE_TARGET", "reobserve")
+    }
+    guard access.activity == activity else { return stopped("USER_BUSY", "wait_user") }
     try demand(desktopAvailable() && Permissions.probe().ready && plan.deadline > .now)
     let dispatchActivity = activity
-    let beforeSend = { [access] in
-      _ = try plan.validateTarget()
+    let beforeSend = { [access, clicked] in
+      _ = try plan.validateTarget(approvalClick: clicked)
       try demand(
         desktopAvailable() && Permissions.probe().ready
           && plan.deadline > .now)
