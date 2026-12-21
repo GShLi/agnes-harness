@@ -6,6 +6,92 @@ import XCTest
 @testable import DesktopRuntime
 
 final class RuntimeTests: XCTestCase {
+  private func tree(
+    children: [Int: [Int]], roles: [Int: String] = [:],
+    override: @escaping (Int, String) -> (AXError, Any?)? = { _, _ in nil }
+  ) -> AXTreeReader<Int> {
+    AXTreeReader(
+      root: 0, verify: { _ in .success },
+      attribute: { node, name in
+        if let result = override(node, name) { return result }
+        switch name {
+        case kAXWindowAttribute: return (.success, 0)
+        case kAXRoleAttribute:
+          return (.success, roles[node] ?? (node == 0 ? kAXWindowRole : kAXButtonRole))
+        case kAXSubroleAttribute: return (.attributeUnsupported, nil)
+        case kAXChildrenAttribute: return (.success, children[node] ?? [])
+        default:
+          XCTFail("Unexpected AX attribute")
+          return (.failure, nil)
+        }
+      })
+  }
+
+  func testAXIsolatesUnverifiedAndSecureBranchesBeforeIssuingReferences() throws {
+    let reader = tree(
+      children: [0: [1, 2, 3, 4, 5], 1: [6], 2: [7], 3: [8]],
+      roles: [1: kAXGroupRole, 2: kAXTextFieldRole, 3: kAXTextFieldRole]
+    ) { node, name in
+      if [6, 7, 8].contains(node) { XCTFail("Read inside excluded branch") }
+      if name == kAXSubroleAttribute {
+        switch node {
+        case 1, 2: return (.failure, nil)  // -25200
+        case 3: return (.success, kAXSecureTextFieldSubrole)
+        case 4: return (.noValue, nil)
+        default: break
+        }
+      }
+      if name == kAXWindowAttribute && node == 5 { return (.success, 99) }
+      return nil
+    }
+    let snapshot = try reader.snapshot(depth: 4, limit: 20) { node, _, _ in node }
+    XCTAssertEqual(snapshot.controls, [0, 4])
+    XCTAssertFalse(snapshot.complete)
+    XCTAssertTrue(snapshot.hasUnreadableElements)
+    XCTAssertEqual(snapshot.limits, [])
+  }
+
+  func testAXRootFailurePermissionAndSiblingTimeout() throws {
+    for status: AXError in [.invalidUIElement, .cannotComplete, .apiDisabled] {
+      let reader = tree(children: [0: [1]]) { node, name in
+        if status == .apiDisabled {
+          return node == 1 && name == kAXSubroleAttribute ? (status, nil) : nil
+        }
+        return node == 0 && name == kAXRoleAttribute ? (status, nil) : nil
+      }
+      XCTAssertThrowsError(try reader.snapshot(depth: 3, limit: 10) { n, _, _ in n }) { error in
+        if status == .apiDisabled {
+          XCTAssertTrue(error is AXPermissionDenied)
+        } else {
+          XCTAssertEqual(error as? Refusal, status == .invalidUIElement ? .stale : .unavailable)
+        }
+      }
+    }
+    let reader = tree(children: [0: [1, 2]]) { node, name in
+      node == 1 && name == kAXRoleAttribute ? (.cannotComplete, nil) : nil
+    }
+    let partial = try reader.snapshot(depth: 3, limit: 10) { n, _, _ in n }
+    XCTAssertEqual(partial.controls, [0, 2])
+    XCTAssertTrue(partial.hasUnreadableElements)
+  }
+
+  func testAXLimitsAreIndependentOfUnreadableElements() throws {
+    let reader = tree(children: [0: [1, 2], 1: [3]])
+    let full = try reader.snapshot(depth: 2, limit: 4) { n, _, _ in n }
+    XCTAssertTrue(full.complete)
+    XCTAssertEqual(full.controls, [0, 1, 2, 3])
+    let bounded = try reader.snapshot(depth: 1, limit: 2) { n, _, _ in n }
+    XCTAssertEqual(bounded.limits, ["depth", "elements"])
+    XCTAssertFalse(bounded.hasUnreadableElements)
+    XCTAssertFalse(bounded.complete)
+    let incomplete = tree(children: [0: [1, 2]]) { node, name in
+      node == 1 && name == kAXRoleAttribute ? (.invalidUIElement, nil) : nil
+    }
+    let both = try incomplete.snapshot(depth: 1, limit: 2) { n, _, _ in n }
+    XCTAssertEqual(both.limits, ["elements"])
+    XCTAssertTrue(both.hasUnreadableElements)
+  }
+
   #if DEBUG
     // Opt-in, read-only check. Never print window labels, text or the AX result.
     @MainActor

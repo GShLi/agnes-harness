@@ -2,12 +2,14 @@ import AppKit
 import ApplicationServices
 
 extension AXUIElement {
-  func read(_ attr: String) -> CFTypeRef? {
+  fileprivate func checkedRead(_ attr: String) throws -> CFTypeRef? {
+    try requireAXSuccess(AXUIElementSetMessagingTimeout(self, 0.25))
     var out: CFTypeRef?
-    guard AXUIElementSetMessagingTimeout(self, 0.25) == .success,
-      AXUIElementCopyAttributeValue(self, attr as CFString, &out) == .success
-    else { return nil }
-    return out
+    let status = AXUIElementCopyAttributeValue(self, attr as CFString, &out)
+    return try axValue((status, out))
+  }
+  func read(_ attr: String) -> CFTypeRef? {
+    try? checkedRead(attr)
   }
   func element(_ attr: String) -> AXUIElement? {
     guard let value = read(attr), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
@@ -16,15 +18,9 @@ extension AXUIElement {
 
   // A failed lookup must not make a password field look like an ordinary field.
   func subrole() throws -> String? {
-    var result: CFTypeRef?
-    guard AXUIElementSetMessagingTimeout(self, 0.25) == .success else { throw Refusal.stale }
-    switch AXUIElementCopyAttributeValue(self, kAXSubroleAttribute as CFString, &result) {
-    case .attributeUnsupported, .noValue: return nil
-    case .success:
-      guard let role = result as? String else { throw Refusal.stale }
-      return role
-    default: throw Refusal.stale
-    }
+    guard let result = try checkedRead(kAXSubroleAttribute) else { return nil }
+    guard let role = result as? String else { throw Refusal.stale }
+    return role
   }
 
   func enabled(for role: String) -> Bool {
@@ -103,12 +99,15 @@ struct ProcessRef {
     return app
   }
   func windows() throws -> [WindowRef] {
-    guard AXIsProcessTrusted() else { throw Refusal.forbidden }
+    guard AXIsProcessTrusted() else { throw AXPermissionDenied() }
     _ = try validate()
-    guard let list = AXUIElementCreateApplication(pid).read(kAXWindowsAttribute) as? [AXUIElement]
+    let app = AXUIElementCreateApplication(pid)
+    guard let list = try app.checkedRead(kAXWindowsAttribute) as? [AXUIElement]
     else { throw Refusal.unavailable }
-    return list.prefix(128).filter {
-      $0.belongs(to: pid) && $0.read(kAXRoleAttribute) as? String == kAXWindowRole
+    return try list.prefix(128).filter {
+      var owner: pid_t = 0
+      try requireAXSuccess(AXUIElementGetPid($0, &owner))
+      return try owner == pid && $0.checkedRead(kAXRoleAttribute) as? String == kAXWindowRole
     }
     .map { WindowRef(owner: self, ax: $0) }
   }
@@ -119,10 +118,15 @@ struct WindowRef {
   let ax: AXUIElement
   func validate(minimized: Bool = false) throws {
     guard try owner.windows().contains(where: { CFEqual($0.ax, ax) }),
-      ax.read(kAXSubroleAttribute) as? String == kAXStandardWindowSubrole,
-      ax.read(kAXMinimizedAttribute) as? Bool == minimized,
-      let children = ax.read(kAXChildrenAttribute) as? [AXUIElement],
-      !children.contains(where: { $0.read(kAXRoleAttribute) as? String == kAXSheetRole })
+      try ax.checkedRead(kAXSubroleAttribute) as? String == kAXStandardWindowSubrole,
+      try ax.checkedRead(kAXMinimizedAttribute) as? Bool == minimized,
+      let children = try ax.checkedRead(kAXChildrenAttribute) as? [AXUIElement],
+      try !children.contains(where: {
+        guard let role = try $0.checkedRead(kAXRoleAttribute) as? String else {
+          throw Refusal.unavailable
+        }
+        return role == kAXSheetRole
+      })
     else { throw Refusal.stale }
   }
   func restore(beforeSend: () throws -> Void) throws {
@@ -133,46 +137,31 @@ struct WindowRef {
   func snapshot(depth: Int, limit: Int) throws -> [Control] {
     try snapshotResult(depth: depth, limit: limit).controls
   }
-  func snapshotResult(depth: Int, limit: Int) throws -> (controls: [Control], complete: Bool) {
-    var complete = true
-    guard (0...12).contains(depth), (1...500).contains(limit) else { throw Refusal.forbidden }
+  func snapshotResult(depth: Int, limit: Int, check: () throws -> Void = {}) throws
+    -> AXSnapshot<Control>
+  {
+    try check()
     try validate()
-    let end = ContinuousClock.now + .seconds(2)
-    var queue = [(ax, 0)]
-    var controls = [Control]()
-    var index = 0
-    while index < queue.count {
-      try Task.checkCancellation()
-      guard ContinuousClock.now < end else { throw Refusal.unavailable }
-      let (node, level) = queue[index]
-      index += 1
-      // An unreadable subrole cannot be treated as a safe control. Exclude the
-      // entire subtree, while preserving verified siblings for partial AX reads.
-      guard node.belongs(to: owner.pid), level == 0 || node.same(kAXWindowAttribute, ax),
-        let role = node.read(kAXRoleAttribute) as? String,
-        (try? node.subrole() != kAXSecureTextFieldSubrole) == true
-      else {
-        if level == 0 { throw Refusal.stale }
-        complete = false
-        continue
-      }
-      controls.append(Control(window: self, node: node, role: role, depth: level))
-      var raw: CFTypeRef?
-      switch AXUIElementCopyAttributeValue(node, kAXChildrenAttribute as CFString, &raw) {
-      case .attributeUnsupported, .noValue: continue
-      case .success:
-        guard let children = raw as? [AXUIElement] else {
-          complete = false
-          continue
-        }
-        let room = level < depth ? limit - queue.count : 0
-        if children.count > room { complete = false }
-        queue += children.prefix(room).map { ($0, level + 1) }
-      default: complete = false
-      }
+    let reader = AXTreeReader(
+      root: ax,
+      verify: { node in
+        var pid: pid_t = 0
+        let status = AXUIElementGetPid(node, &pid)
+        guard status == .success else { return status }
+        guard pid == owner.pid else { return .invalidUIElement }
+        return AXUIElementSetMessagingTimeout(node, 0.25)
+      },
+      attribute: { node, name in
+        var raw: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(node, name as CFString, &raw)
+        return (status, raw)
+      })
+    let result = try reader.snapshot(depth: depth, limit: limit, check: check) {
+      Control(window: self, node: $0, role: $1, depth: $2)
     }
+    try check()
     try validate()
-    return (controls, complete)
+    return result
   }
 }
 
