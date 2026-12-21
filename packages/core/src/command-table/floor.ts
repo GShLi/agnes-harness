@@ -15,6 +15,13 @@ const STATEFUL_REFUSED: ToolPolicyDecision = {
 export type CommandRulesOn = () => boolean
 /** Every policy a session floor built, with the switch of the session it serves. */
 const builtInDefaults = new WeakSet<ToolPolicy>()
+// Host-only. Bind the exact lifecycle wrapper, never a plugin-supplied flag or policy id.
+// Role ceilings create a different object and deliberately do not inherit this authority.
+const defaultProviders = new WeakSet<ToolPolicy>([defaultToolPolicy])
+export function bindDefaultProvider(wrapper: ToolPolicy): void {
+  defaultProviders.add(wrapper)
+}
+
 export const isBuiltInDefault = (policy: ToolPolicy) => builtInDefaults.has(policy)
 const FLOORS = new WeakMap<ToolPolicy, CommandRulesOn>()
 
@@ -161,7 +168,7 @@ export function withCommandFloor(
       }
     },
   }
-  if (policy === defaultToolPolicy) builtInDefaults.add(floored)
+  if (defaultProviders.has(policy)) builtInDefaults.add(floored)
   FLOORS.set(floored, commandRulesOn)
   return floored
 }
