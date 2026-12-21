@@ -8,10 +8,11 @@
     let path: String
     let signature: Data
 
-    func confirm() throws -> pid_t {
+    func confirm(sample: Bool = false) throws -> pid_t {
       try demand(Self.valid(path) && signature.count == 64)
       return try withVerifiedConnection { fd in
-        let payload = Data("{\"verify\":\"\(sha(signature))\"}\n".utf8)
+        let key = (sample ? "sample:" : "") + sha(signature)
+        let payload = Data("{\"verify\":\"\(key)\"}\n".utf8)
         let written = payload.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
         var ack: UInt8 = 0
         try demand(written == payload.count && Darwin.read(fd, &ack, 1) == 1 && ack == 49)

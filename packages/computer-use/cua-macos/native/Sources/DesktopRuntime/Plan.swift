@@ -194,7 +194,11 @@ extension Desktop {
     // Desktop edits have no local approval click. Preserve evidence of any
     // intervening user activity even if the caret and text were restored.
     let editing = ["set_value", "type", "select_text"].contains(plan.action)
-    var activity = ownedSample || (authorizedDesktop && editing) ? plan.activity : access.activity
+    let submissionActivity = try plan.submission.map { _ in
+      try SubmissionActivity(access, prepared: plan.activity, step: sampleStep)
+    }
+    var activity = submissionActivity?.count
+      ?? (ownedSample || (authorizedDesktop && editing) ? plan.activity : access.activity)
     let el: ElementState
     var clicked = false
     do {
@@ -250,10 +254,10 @@ extension Desktop {
     }
     let send: () -> Bool = {
       do {
-        if plan.submission != nil {
+        if let submissionActivity {
           try el.control.invoke {
             try beforeSend()
-            self.submitted = Submitted(plan: plan, action: actionID, effect: effect)
+            self.submitted = Submitted(activity: submissionActivity, plan: plan, action: actionID, effect: effect)
           }
           return true
         }

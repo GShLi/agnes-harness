@@ -150,6 +150,30 @@ if (process.isMainFrame && location.origin === trustedOrigin) {
 // Only the isolated top-frame preload may submit decisions. Never expose the
 // answer channel, challenge, or process identifiers to plugins or the model.
 if (process.isMainFrame && location.origin === trustedOrigin && process.argv.includes('--agh-control')) {
+  // Witness the existing Core button in capture phase, before React removes
+  // it. This is evidence only: it cannot answer the decision or issue a permit.
+  if (process.argv.includes('--agh-sample-review')) {
+    window.addEventListener(
+      'click',
+      (event) => {
+        if (
+          !event.isTrusted ||
+          event.button !== 0 ||
+          event.detail !== 1 ||
+          !(event.target instanceof Element)
+        )
+          return
+        const button = event.target.closest(
+          '#approval-content[data-agnes-region-owner="builtin"][data-agnes-region-unit="approval"] > [data-approval-key]:not([data-kind]) > .approval-actions > button[data-approval-action="durable:allowed-once"]:not([disabled])',
+        )
+        const card = button?.closest('[data-approval-key]')
+        if (!card) return
+        const session = new URL(location.href).searchParams.get('session')
+        if (session) ipcRenderer.send('agh:control:sample-click', session, card.dataset.approvalKey)
+      },
+      true,
+    )
+  }
   const { contextBridge } = require('electron')
   contextBridge.exposeInMainWorld('aghComputerUse', {
     settings: (action, value) => ipcRenderer.invoke('agh:control:settings', action, value),

@@ -53,8 +53,49 @@ export function desktopApproval(
     live = false
     client?.destroy()
   }
+  function open(signal: AbortSignal) {
+    if (client) throw Error('PAIRING_INCOMPLETE')
+    const channel = route.connect()
+    client = channel
+    channel.on('error', () => channel.destroy())
+    // A transport may half-close without emitting close. EOF must end the lease.
+    channel.once('end', () => channel.destroy())
+    channel.once('close', () => {
+      const wasLive = live
+      live = false
+      if (wasLive) stop()
+    })
+    signal.addEventListener('abort', close, { once: true })
+    return channel
+  }
   return {
     mode,
+    // No application selection or grant. The native peer consumes this
+    // challenge before any sample lease opens, on a separate connection.
+    async watchSample(signal: AbortSignal) {
+      if (endpoint.kind !== 'macos-unix') throw Error('PAIRING_INCOMPLETE')
+      const channel = open(signal)
+      channel.write(JSON.stringify({ token, sample: true, session: id.session }) + '\n')
+      const reply = JSON.parse(await line(channel, AbortSignal.any([signal, AbortSignal.timeout(5000)])))
+      if (typeof reply.challenge !== 'string' || Buffer.from(reply.challenge, 'base64').length !== 64)
+        throw Error('PAIRING_INCOMPLETE')
+      signal.removeEventListener('abort', close)
+      signal.throwIfAborted()
+      live = true
+      return { socket: endpoint.address, challenge: reply.challenge as string }
+    },
+    async takeSampleClick(decision: string, signal: AbortSignal) {
+      const channel = client
+      if (!channel || !live || channel.destroyed) return false
+      try {
+        channel.write(JSON.stringify({ decision }) + '\n')
+        const reply = JSON.parse(await line(channel, AbortSignal.any([signal, AbortSignal.timeout(2000)])))
+        return live && !channel.destroyed && reply.decision === decision && reply.clicked === true
+      } catch (error) {
+        channel.destroy()
+        throw error
+      }
+    },
     close,
     current: () => live && !!client && !client.destroyed,
     async launch(operation: string, signal: AbortSignal) {
@@ -102,17 +143,7 @@ export function desktopApproval(
       if (client) throw Error('PAIRING_INCOMPLETE')
       const offer = await line(pipe, signal)
       if (JSON.parse(offer).protocol !== 3) throw Error('DESKTOP_UPDATE_REQUIRED')
-      const channel = route.connect()
-      client = channel
-      channel.on('error', () => channel.destroy())
-      // A transport may half-close without emitting close. EOF must end the lease.
-      channel.once('end', () => channel.destroy())
-      channel.once('close', () => {
-        const wasLive = live
-        live = false
-        if (wasLive) stop()
-      })
-      signal.addEventListener('abort', close, { once: true })
+      const channel = open(signal)
       const actor = JSON.stringify([id.org, id.actor, integrity])
       channel.write(JSON.stringify({ token, actor, session: id.session, query, offer }) + '\n')
       const reply = JSON.parse(await line(channel, signal))

@@ -5,7 +5,14 @@ import { expect, it, vi } from 'vitest'
 import { macNativeAction } from '../src/desktop/mac-row.js'
 import { setup } from './fixtures/desktop.js'
 
-const device = vi.hoisted(() => ({ mode: 'step', live: true, locked: false }))
+const device = vi.hoisted(() => ({
+  mode: 'step',
+  live: true,
+  locked: false,
+  clicks: [] as string[],
+  witness: true,
+  offline: false,
+}))
 vi.mock('@agnes/cua-macos', async (load) => ({
   ...(await load<typeof import('@agnes/cua-macos')>()),
   macDevelopmentDial: vi.fn(),
@@ -18,7 +25,21 @@ vi.mock('../src/desktop/mac-device.js', () => ({
   }),
 }))
 vi.mock('../src/desktop/mac-approval.js', () => ({
-  macApproval: () => ({ mode: device.mode, current: () => device.live, close() {} }),
+  macApproval: () =>
+    device.offline
+      ? undefined
+      : {
+          mode: device.mode,
+          current: () => device.live,
+          close() {},
+          async watchSample() {
+            return { socket: '/tmp/agh-control-abcdef/owner.sock', challenge: 'fixture' }
+          },
+          async takeSampleClick(decision: string) {
+            device.clicks.push(decision)
+            return device.witness
+          },
+        },
 }))
 
 const draft = {
@@ -39,6 +60,9 @@ const press = { target, observation: 'obs', element: draft.submit }
 const signal = new AbortController().signal
 
 it.each([
+  ['step', 'invoke', 'sample'],
+  ['step', 'invoke', 'unrelated'],
+  ['step', 'invoke', 'offline'],
   ['step', 'invoke', 'accepted'],
   ['app', 'click', 'accepted'],
   ['step', 'perform_action', 'local_echo'],
@@ -64,6 +88,10 @@ it.each([
     device.mode = mode
     device.live = true
     device.locked = false
+    device.clicks = []
+    device.witness = scenario !== 'unrelated'
+    device.offline = scenario === 'offline'
+    const sample = scenario === 'sample' || scenario === 'unrelated' || device.offline
     const { helper, state } = syntheticDesktop()
     const basis = state.facts.basis
     if (basis?.kind !== 'observation') throw Error('missing observation')
@@ -224,7 +252,7 @@ it.each([
     await lifecycle.open(signal)
     try {
       for (const request of [
-        { action: 'find_apps', query: ordinary ? 'AGH Computer Use' : 'Synthetic' },
+        { action: 'find_apps', query: ordinary || sample ? 'AGH Computer Use' : 'Synthetic' },
         { action: 'get_app', app: 'a', ensureRunning: false, interaction: 'background' },
         { action: 'list_windows', instance: 'i' },
         { action: 'capture', target, mode: 'ax' },
@@ -252,6 +280,11 @@ it.each([
             : {}),
       }
       const ready = await review.prepare(next, { request }, signal, source)
+      if (scenario === 'offline') {
+        expect(ready).toEqual({ kind: 'deny', code: 'PAIRING_REQUIRED' })
+        expect(state.accepted).toHaveLength(0)
+        return
+      }
       if (['weak', 'missing', 'mismatch', 'noIntent', 'changed'].includes(scenario)) {
         expect(ready.kind).toBe('deny')
         expect(state.accepted).toHaveLength(0)
@@ -275,15 +308,28 @@ it.each([
       const permit = { ...proof, ...ready }
       if (ready.approval !== 'covered')
         await expect(review.issuePermit(next, permit, signal)).rejects.toThrow()
+      expect(device.clicks).toEqual([])
+      if (scenario === 'unrelated') {
+        await expect(review.issuePermit(next, { ...permit, decisionId: 'once' }, signal)).rejects.toThrow()
+        expect(device.clicks).toEqual(['once'])
+        expect(state.accepted).toHaveLength(0)
+        return
+      }
       const token = await review.issuePermit(
         next,
         { ...permit, ...(ready.approval === 'covered' ? {} : { decisionId: 'once' }) },
         signal,
       )
       const result = await review.invocation(token).invoke(next.toolUseId, { request }, signal)
+      expect(device.clicks).toEqual(sample ? ['once'] : [])
+      if (sample)
+        expect(vi.mocked(macDevelopmentDial).mock.lastCall?.[1]).toMatchObject({
+          kind: 'sample',
+          review: { socket: '/tmp/agh-control-abcdef/owner.sock', challenge: 'fixture' },
+        })
       expect(state.accepted).toEqual([ready.operationId])
       expect(() => review.invocation(token)).toThrow()
-      const terminal = ['lost', 'accepted', 'partial'].includes(scenario)
+      const terminal = ['lost', 'accepted', 'partial', 'sample'].includes(scenario)
       expect(checks).toBe(['revoked', 'locked', 'disconnected', 'ordinary'].includes(scenario) ? 0 : 1)
       if (!ordinary)
         expect(result).toMatchObject({

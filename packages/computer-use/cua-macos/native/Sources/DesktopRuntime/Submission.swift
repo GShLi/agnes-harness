@@ -114,7 +114,28 @@ struct Submission {
   }
 }
 
+struct SubmissionActivity {
+  let count: Int
+
+  init(_ fence: SessionFence, prepared: Int, step: Bool) throws {
+    // A step permit can account for exactly one authenticated Desktop click.
+    // checkInput invokes the active review guard and also samples for later input.
+    if step && fence.reviewStart != prepared {
+      fence.takeover()
+      throw UserBusy()
+    }
+    count = step ? prepared + 1 : prepared
+    try fence.checkInput(count)
+  }
+
+  func checkRead(_ fence: SessionFence, lease: String, epoch: Int) throws {
+    try fence.check(lease, epoch)
+    try fence.checkInput(count)
+  }
+}
+
 struct Submitted {
+  let activity: SubmissionActivity
   let plan: DevicePlan
   let action, effect: String
 }
@@ -136,8 +157,7 @@ extension Desktop {
       request["element"] as? String == submission.element.id
     else { throw Refusal.stale }
     func check() throws {
-      try access.check(lease, epoch)
-      try access.checkInput(plan.activity)
+      try sent.activity.checkRead(access, lease: lease, epoch: epoch)
       try demand(desktopAvailable() && Permissions.probe().ready)
     }
     try check()

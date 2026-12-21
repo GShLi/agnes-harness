@@ -142,19 +142,22 @@ final class SessionFence {
   // Work lane only. Keep the reviewed target live through every final AX check.
   private var inputGuard: (() throws -> Void)?
   private var reviewed: Int?
+  private(set) var reviewStart: Int?
   func confirmLocalClick(before: Int, after: Int) throws {
     try acceptReview(before, current: after, allowed: reviewed == before && after == before + 1)
     reviewed = after
   }
-  func guarding<T>(activity: Int, _ verify: @escaping () throws -> Void, _ body: () throws -> T)
+  func guarding<T>(activity: Int, original: Int? = nil, _ verify: @escaping () throws -> Void, _ body: () throws -> T)
     rethrows -> T
   {
     precondition(inputGuard == nil)
     inputGuard = verify
+    reviewStart = original
     reviewed = activity
     defer {
       inputGuard = nil
       reviewed = nil
+      reviewStart = nil
     }
     return try body()
   }

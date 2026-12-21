@@ -74,7 +74,7 @@ final class ActivityTracker {
     if !allowed { fence.takeover() }
     var checked = false
     return try fence.guarding(
-      activity: current.count,
+      activity: current.count, original: original.count,
       {
         if !checked {
           try fence.acceptReview(original.count, current: current.count, allowed: allowed)
@@ -161,8 +161,9 @@ extension Desktop {
     }
     let window = windowPlans[id]
     let plan = plans[id]
-    let step =
-      window != nil || ["invoke", "perform_action", "key", "click"].contains(plan?.action ?? "")
+    let step = ownedSample
+      ? sampleStep && plan?.submission != nil
+      : window != nil || ["invoke", "perform_action", "key", "click"].contains(plan?.action ?? "")
     let current = ActivityTracker.stamp(access)
     if let window, arbiter.tracker.allows(reviewed.activity, current: current, step: step) {
       let limit = min(window.deadline, .now + .milliseconds(1200))

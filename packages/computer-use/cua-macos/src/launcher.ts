@@ -75,7 +75,7 @@ function executable(install: MacInstallation, spec: LaunchSpec) {
 // Only a Desktop approval channel may start a release helper. Sample modes remain debug-only.
 // The pairing secret travels in a private, one-use descriptor.
 export type DevelopmentTarget =
-  | { kind: 'sample'; onExit?: () => void }
+  | { kind: 'sample'; review?: { socket: string; challenge: string }; onExit?: () => void }
   | {
       kind: 'desktop'
       onExit: () => void
@@ -150,6 +150,7 @@ export function macDevelopmentDial(
           Buffer.from(
             JSON.stringify({
               ...spec,
+              ...(target.kind === 'sample' && target.review ? { sampleReview: target.review } : {}),
               contractSha256: install.contractSha256,
               secret: secret.toString('base64'),
             }),
