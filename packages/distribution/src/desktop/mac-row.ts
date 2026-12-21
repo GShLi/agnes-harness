@@ -404,19 +404,34 @@ async function connect(scope: Scope, signal: AbortSignal) {
     },
   })
   try {
+    // A disconnected helper cannot acknowledge cancel/close. Only its actual
+    // child exit proves disposal, and only before any write permit was used.
+    let confirmExit!: () => void
+    const exited = new Promise<void>((resolve) => {
+      confirmExit = resolve
+    })
+    let writeAttempted = false
+    const onExit = () => {
+      confirmExit()
+      scope.stop()
+    }
     const provider = createProvider(
       macDevelopmentDial(
         {
           ...verified,
           allowedActions,
-          consume: bindings.consume,
+          consume(lease, operation) {
+            if (!bindings.consume(lease, operation)) return false
+            writeAttempted = true
+            return true
+          },
           grantCurrent: (_, revision) => current() && !!app && revision === 1,
         },
         desktop
-          ? { kind: 'desktop', approve: desktop.approve, onExit: scope.stop }
+          ? { kind: 'desktop', approve: desktop.approve, onExit }
           : scope.sample
-            ? { kind: 'sample', onExit: scope.stop }
-            : { kind: 'model', onExit: scope.stop },
+            ? { kind: 'sample', onExit }
+            : { kind: 'model', onExit },
       ),
     )
     const conn = await provider.connect(
@@ -559,6 +574,15 @@ async function connect(scope: Scope, signal: AbortSignal) {
         drafts.clear()
         try {
           await service.close()
+        } catch (error) {
+          if (writeAttempted || !(error instanceof Error) || error.message !== 'CLEANUP_FAILED') throw error
+          await new Promise<void>((resolve, reject) => {
+            const deadline = setTimeout(() => reject(error), 1000)
+            void exited.then(() => {
+              clearTimeout(deadline)
+              resolve()
+            })
+          })
         } finally {
           desktop?.close()
           bindings.close()
