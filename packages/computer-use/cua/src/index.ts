@@ -10,7 +10,7 @@ import type {
   Request,
   StopResult,
 } from '@agnes/cua-contract'
-import { handoff, read, write } from './dispatch.js'
+import { failureAdvice, handoff, read, write } from './dispatch.js'
 import { check, createReviewer, digest, type Pending } from './review.js'
 
 export * from './policy.js'
@@ -155,10 +155,12 @@ export function createRuntime(
   }
   return {
     async prepare(ctx, input, signal) {
+      let current = signal
       try {
         const call = structuredClone(ctx)
         const request: Request = structuredClone(input)
         const { s, combined } = active(call, signal)
+        current = combined
         for (const [id, p] of pending) if (p.deadline <= now()) pending.delete(id)
         const p = await reviewer.prepare(call, request, combined, () => open(s, call))
         combined.throwIfAborted()
@@ -166,37 +168,47 @@ export function createRuntime(
         check(!closing && !isolated && pending.size < 1024)
         pending.set(p.review.reviewId, p)
         return structuredClone(p.review)
-      } catch {
-        return { kind: 'deny', code: signal.aborted ? 'CANCELLED' : 'BLOCKED' }
+      } catch (error) {
+        return { kind: 'deny', code: failureAdvice(error, current).code }
       }
     },
     async recheck(call, id, signal) {
       const p = get(call, id)
+      let current = signal
       try {
-        await reviewer.recheck(p, active(call, signal).combined)
+        current = active(call, signal).combined
+        await reviewer.recheck(p, current)
         check(pending.get(id) === p)
         return structuredClone(p.review)
-      } catch {
+      } catch (error) {
         pending.delete(id)
-        throw new Error('STALE_REVIEW')
+        throw new Error(failureAdvice(error, current).code)
       }
     },
     async invokeOnce(call, proof, signal) {
       const p = get(call, proof.reviewId)
       pending.delete(proof.reviewId)
-      const { combined } = active(call, signal)
-      try {
-        const result = await consume(p, structuredClone(proof), combined)
-        if (result.phase === 'write' && result.receipt.cleanup !== 'clear') isolated = true
-        return result
-      } catch {
+      if (signal.aborted)
         return {
           v: 1,
           action: p.request.action,
           ok: false,
           phase: 'preflight',
-          code: combined.aborted ? 'CANCELLED' : 'STALE_REVIEW',
+          code: 'CANCELLED',
           next: 'stop',
+        }
+      const { combined } = active(call, signal)
+      try {
+        const result = await consume(p, structuredClone(proof), combined)
+        if (result.phase === 'write' && result.receipt.cleanup !== 'clear') isolated = true
+        return result
+      } catch (error) {
+        return {
+          v: 1,
+          action: p.request.action,
+          ok: false,
+          phase: 'preflight',
+          ...failureAdvice(error, combined),
         }
       }
     },

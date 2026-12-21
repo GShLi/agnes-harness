@@ -5,6 +5,7 @@ import {
   type Call,
   type Capability,
   type Connection,
+  type Failure,
   type GrantScope,
   type HostPorts,
   type Lease,
@@ -69,8 +70,8 @@ function match(c: Capability, r: Request, f: TargetFacts, plan?: Plan) {
   )
 }
 
-export function check(ok: unknown): asserts ok {
-  if (!ok) throw new Error('STALE_REVIEW')
+export function check(ok: unknown, code: Failure = 'STALE_REVIEW'): asserts ok {
+  if (!ok) throw new Error(code)
 }
 export type Pending = {
   call: Call
@@ -96,10 +97,12 @@ export function createReviewer(ports: HostPorts, conn: Connection, now: () => nu
         f.argumentDigest &&
         f.helperBuild &&
         (call.permissionMode === 'app' || call.permissionMode === 'step'),
+      'BLOCKED',
     )
     parseRequest(request, f.view)
-    if (request.action === 'paste') check(f.allowClipboard)
-    if ('interaction' in request && request.interaction === 'system_input') check(f.allowSystemInput)
+    if (request.action === 'paste') check(f.allowClipboard, 'BLOCKED')
+    if ('interaction' in request && request.interaction === 'system_input')
+      check(f.allowSystemInput, 'BLOCKED')
     if (!f.identity) {
       check(
         (request.action === 'capabilities' && !request.target) ||
@@ -112,9 +115,9 @@ export function createReviewer(ports: HostPorts, conn: Connection, now: () => nu
     check(![...f.destinations, ...f.readModes].includes('historyScreenshots'))
     const grant = await ports.readGrant(call, f.identity, signal)
     const access = accessFor(call.permissionMode, f.identity, grant, call.session)
-    check(access !== 'denied')
+    check(access !== 'denied', 'DENIED')
     if (access === 'missing') {
-      check(f.base !== 'ask')
+      check(f.base !== 'ask', 'BLOCKED')
       const scope: GrantScope = {
         readModes: f.readModes,
         destinations: f.destinations,
@@ -145,6 +148,7 @@ export function createReviewer(ports: HostPorts, conn: Connection, now: () => nu
         (grant.term.lifetime === 'session' || (f.strong && f.mayPersist)) &&
         f.readModes.every((x) => grant.scope.readModes.includes(x)) &&
         f.destinations.every((x) => grant.scope.destinations.includes(x)),
+      'BLOCKED',
     )
     return { facts: f, grantRevision: grant.revision }
   }
@@ -158,7 +162,9 @@ export function createReviewer(ports: HostPorts, conn: Connection, now: () => nu
     signal: AbortSignal,
   ) {
     const verified = await ports.verifySubject(call, basis, request, signal)
-    check(verified.kind === 'matched')
+    if (verified.kind === 'ambiguous') throw new Error('AMBIGUOUS')
+    if (verified.kind === 'sensitive') throw new Error('SENSITIVE')
+    check(verified.kind === 'matched', 'UNVERIFIED')
     const s = verified.subject
     check(
       s.mode === call.permissionMode &&
@@ -189,8 +195,13 @@ export function createReviewer(ports: HostPorts, conn: Connection, now: () => nu
   async function probe(lease: Lease, request: Request, f: TargetFacts, signal: AbortSignal, plan?: Plan) {
     if (request.action === 'handoff') return []
     const items = await conn.probe(lease, 'target' in request ? request.target : undefined, signal)
-    check(request.action === 'capabilities' || items.some((c) => match(c, request, f, plan)))
+    check(request.action === 'capabilities' || items.some((c) => match(c, request, f, plan)), 'UNSUPPORTED')
     return items.filter((c) => eligible(c, f))
+  }
+  function checkDeadline({ facts, review, deadline }: Pending) {
+    const tick = now()
+    if (facts.basis?.kind === 'observation') check(tick < facts.basis.validUntilTick, 'STALE_TARGET')
+    check(tick < deadline, review.kind === 'write' ? 'EXPIRED_PLAN' : 'STALE_REVIEW')
   }
   async function prepare(
     call: Call,
@@ -214,7 +225,7 @@ export function createReviewer(ports: HostPorts, conn: Connection, now: () => nu
     const binding = { policyVersion, call, request, f, grantRevision, lease, reviewId }
     let review: Ready
     if (isRead(request) || request.action === 'handoff') {
-      check(f.base !== 'ask')
+      check(f.base !== 'ask', 'BLOCKED')
       const expiresAt = new Date(startedAt + (deadline - start)).toISOString()
       review = {
         expiresAt,
@@ -283,11 +294,12 @@ export function createReviewer(ports: HostPorts, conn: Connection, now: () => nu
         subjectRevision: digest({ ...binding, expiresAt, subject, plan, deadline }),
       }
     }
-    check(now() < deadline)
-    return { call, request, lease, facts: f, review, deadline, capabilities, grantRevision }
+    const pending = { call, request, lease, facts: f, review, deadline, capabilities, grantRevision }
+    checkDeadline(pending)
+    return pending
   }
   async function recheck(p: Pending, signal: AbortSignal) {
-    check(now() < p.deadline)
+    checkDeadline(p)
     const { facts, grantRevision, accessReview } = await inspect(p.call, p.request, signal)
     check(!accessReview && equal(facts, p.facts) && grantRevision === p.grantRevision)
     const w = p.review.kind === 'write' ? p.review : undefined
@@ -297,7 +309,7 @@ export function createReviewer(ports: HostPorts, conn: Connection, now: () => nu
       check(equal(s, w.subject))
     }
     signal.throwIfAborted()
-    check(now() < p.deadline)
+    checkDeadline(p)
     return caps
   }
   return { prepare, recheck }

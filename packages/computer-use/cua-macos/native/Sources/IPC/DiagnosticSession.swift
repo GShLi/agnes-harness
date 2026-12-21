@@ -155,6 +155,7 @@
         let packet = try session.work.open(packet(.standardInput))
         seq += 1
         let (h, p, base) = try Wire.request(packet, seq)
+        let requestStart = ContinuousClock.now
         let method = try h.string("method")
         try demand(h["connection"] as? String == connection)
         var result = base
@@ -186,13 +187,16 @@
             let id = try h.string("leaseId")
             try fence.check(id)
             guard let lease = leases[id] else { throw Refusal.stale }
+            // A diagnostic lease has no Desktop. Keep its empty probe available.
+            if desktops[id] != nil {
+              guard desktopAvailable() else { throw Refusal.unavailable }
+              guard Permissions.probe().ready else { throw AXPermissionDenied() }
+            }
             if method == "probe" {
               try p.fields([], ["target"])
               result["payload"] = try desktops[id]?.probe(p["target"] as? String) ?? [Object]()
             } else {
-              guard let desktop = desktops[id], desktopAvailable(), Permissions.probe().ready else {
-                throw Refusal.unavailable
-              }
+              guard let desktop = desktops[id] else { throw Refusal.unavailable }
               let epoch = try p.number("cancelEpoch")
               try fence.check(id, epoch)
               if method == "execute" {
@@ -216,7 +220,11 @@
                 }
                 switch method {
                 case "discover":
-                  result["payload"] = ["data": try desktop.discover(r)]
+                  let deadline = requestStart + .milliseconds(try h.number("timeoutMs"))
+                  let data = try desktop.discover(r, deadline: deadline) {
+                    try fence.check(id, epoch)
+                  }
+                  result["payload"] = ["data": data]
                 case "observe":
                   let output = try desktop.observe(r, grant, scopes, epoch, id)
                   if let data = output.image {
@@ -250,6 +258,9 @@
           result["phase"] = method
           result["retryableRead"] = false
           switch error {
+          case is AXPermissionDenied: result["code"] = "PERMISSION_REQUIRED"
+          case is CancellationError: result["code"] = "CANCELLED"
+          case Refusal.unconfirmed: result["code"] = "UNKNOWN_OUTCOME"
           case Refusal.stale: result["code"] = "STALE_TARGET"
           case Refusal.ambiguous: result["code"] = "AMBIGUOUS"
           case Refusal.forbidden: result["code"] = "DENIED"

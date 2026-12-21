@@ -28,7 +28,7 @@ const source = {
   packageVersion: '1',
   executionDomain: 'host-native-action',
 } as const
-async function run(scenario: string) {
+async function run(scenario: string, denial = 'private-failure-detail') {
   let grants = 0
   const prepared: ActionReady =
     scenario === 'read'
@@ -59,7 +59,7 @@ async function run(scenario: string) {
       return scenario === 'access' && !grants
         ? { kind: 'access', subjectRevision: 'scope' }
         : scenario === 'deny' || scenario === 'unpaired'
-          ? { kind: 'deny', code: scenario === 'unpaired' ? 'PAIRING_INCOMPLETE' : 'private-failure-detail' }
+          ? { kind: 'deny', code: scenario === 'unpaired' ? 'PAIRING_INCOMPLETE' : denial }
           : prepared
     },
     requestAccess: async () => {
@@ -194,6 +194,34 @@ it.each(['drift', 'revoked', 'deny', 'unpaired', 'reject', 'mandatory', 'expired
     expect(r.sent).toEqual([])
   },
 )
+
+it.each([
+  ['STALE_TARGET', /observe.*again/i],
+  ['EXPIRED_PLAN', /new plan/i],
+  ['STALE_REVIEW', /new plan/i],
+  ['PERMISSION_REQUIRED', /system permissions/i],
+  ['USER_BUSY', /wait for the user/i],
+  ['RESOURCE_BUSY', /wait for the user/i],
+  ['AMBIGUOUS', /ask the user.*target/i],
+  ['CONTROL_LOST', /connection.*user/i],
+  ['UNVERIFIED', /user.*verify/i],
+  ['DENIED', /denied.*do not retry/i],
+  ['UNAVAILABLE', /unavailable.*stop/i],
+  ['TIMEOUT', /timed out.*stop/i],
+  ['UNKNOWN_OUTCOME', /verify.*do not repeat/i],
+  ['private-failure-detail', /stop/i],
+] as const)('gives safe recovery guidance for %s without dispatch', async (code, hint) => {
+  const r = await run('deny', code)
+  expect(r.result).toMatchObject({ isError: true })
+  const feedback = JSON.stringify(r.result)
+  expect(feedback).toMatch(hint)
+  expect(feedback).not.toMatch(/private-failure-detail|pairing/i)
+  expect(r.grants).toBe(0)
+  expect(r.approvals).toEqual([])
+  expect(r.intent).toBeUndefined()
+  expect(r.proofs).toEqual([])
+  expect(r.sent).toEqual([])
+})
 
 it('binds a visible draft from the same assistant message to the current direct input', async () => {
   const { sources } = await run('draft')

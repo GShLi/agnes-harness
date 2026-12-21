@@ -46,52 +46,125 @@ it.each(['app', 'step'] as const)(
     await runtime.close()
   },
 )
-it.each(['grant', 'draft', 'generation', 'approval', 'attempt', 'expiry', 'takeover', 'plan'] as const)(
-  'blocks dispatch on changed %s',
-  async (reason) => {
-    const { runtime, prepare, state, clock } = setup()
-    const r = await prepare()
-    const commit = { ...proof(r) }
-    switch (reason) {
-      case 'grant':
-        state.grant = { access: 'denied', revision: 2 }
-        break
-      case 'draft':
-        state.subject = { ...state.subject, argumentDigest: 'new' }
-        break
-      case 'generation':
-        commit.generation = 'next'
-        break
-      case 'approval':
-        delete commit.decisionId
-        break
-      case 'attempt':
-        commit.attempt = 2
-        break
-      case 'expiry':
-        clock.advance(5000)
-        break
-      case 'takeover':
-        await runtime.control(call.session, 'pause', signal)
-        break
-      case 'plan':
-        commit.planRevision = 'replaced'
-        break
-    }
-    const result = await runtime.invokeOnce(call, commit, signal).catch(() => ({ ok: false }))
-    expect(result.ok).toBe(false)
-    expect(state.accepted).toEqual([])
-    await runtime.close()
-  },
-)
+it.each([
+  'grant',
+  'draft',
+  'generation',
+  'approval',
+  'attempt',
+  'expiry',
+  'takeover',
+  'plan',
+  'locked',
+  'cancelled',
+] as const)('blocks dispatch on changed %s', async (reason) => {
+  const { runtime, prepare, state, clock } = setup()
+  const r = await prepare()
+  const commit = { ...proof(r) }
+  const controller = new AbortController()
+  switch (reason) {
+    case 'cancelled':
+      controller.abort(new Error('PERMISSION_REQUIRED'))
+      break
+    case 'locked':
+      state.facts = { ...state.facts, locked: true }
+      break
+    case 'grant':
+      state.grant = { access: 'denied', revision: 2 }
+      break
+    case 'draft':
+      state.subject = { ...state.subject, argumentDigest: 'new' }
+      break
+    case 'generation':
+      commit.generation = 'next'
+      break
+    case 'approval':
+      delete commit.decisionId
+      break
+    case 'attempt':
+      commit.attempt = 2
+      break
+    case 'expiry':
+      clock.advance(5000)
+      break
+    case 'takeover':
+      await runtime.control(call.session, 'pause', signal)
+      break
+    case 'plan':
+      commit.planRevision = 'replaced'
+      break
+  }
+  const result = await runtime.invokeOnce(call, commit, controller.signal).catch(() => ({ ok: false }))
+  expect(result.ok).toBe(false)
+  if (reason === 'cancelled')
+    expect(result).toMatchObject({ phase: 'preflight', code: 'CANCELLED', next: 'stop' })
+  if (reason === 'locked') expect(result).toMatchObject({ phase: 'preflight', code: 'BLOCKED', next: 'stop' })
+  if (reason === 'expiry')
+    expect(result).toMatchObject({ phase: 'preflight', code: 'EXPIRED_PLAN', next: 'replan' })
+  if (reason === 'grant') expect(result).toMatchObject({ phase: 'preflight', code: 'DENIED', next: 'stop' })
+  if (reason === 'plan')
+    expect(result).toMatchObject({ phase: 'preflight', code: 'STALE_REVIEW', next: 'replan' })
+  expect(state.accepted).toEqual([])
+  await runtime.close()
+})
 it('requires access before preparing and refuses cross-session or denied grants', async () => {
-  const { state, runtime } = setup()
+  const { state, runtime, helper } = setup()
+  helper.probe = async () => []
+  expect(await runtime.prepare(call, input, signal)).toEqual({ kind: 'deny', code: 'UNSUPPORTED' })
   state.grant = { ...state.grant, term: { lifetime: 'session', session: 'other' } }
   expect(await runtime.prepare(call, input, signal)).toMatchObject({ kind: 'access' })
   state.grant = { access: 'denied', revision: 3 }
-  expect(await runtime.prepare(call, input, signal)).toMatchObject({ kind: 'deny' })
+  expect(await runtime.prepare(call, input, signal)).toEqual({ kind: 'deny', code: 'DENIED' })
+  expect(state.accepted).toEqual([])
   await runtime.close()
 })
+it.each([
+  ['STALE_TARGET', 'STALE_TARGET', 'reobserve'],
+  ['PERMISSION_REQUIRED', 'PERMISSION_REQUIRED', 'request_access'],
+  ['USER_BUSY', 'USER_BUSY', 'wait_user'],
+  ['CONTROL_LOST', 'CONTROL_LOST', 'handoff'],
+  ['AMBIGUOUS', 'AMBIGUOUS', 'handoff'],
+  ['private detail', 'UNAVAILABLE', 'stop'],
+])('preserves safe probe errors before dispatch for %s', async (reason, code, next) => {
+  const { runtime, helper, prepare, state } = setup()
+  const pending = await prepare()
+  const review = await prepare()
+  helper.probe = async () => {
+    throw new Error(reason)
+  }
+  expect(await runtime.prepare(call, input, signal)).toEqual({ kind: 'deny', code })
+  await expect(runtime.recheck(call, review.reviewId, signal)).rejects.toThrow(new Error(code))
+  await expect(runtime.invokeOnce(call, proof(review), signal)).rejects.toThrow()
+  expect(await runtime.invokeOnce(call, proof(pending), signal)).toEqual({
+    v: 1,
+    action: 'invoke',
+    ok: false,
+    phase: 'preflight',
+    code,
+    next,
+  })
+  expect(state.accepted).toEqual([])
+  await runtime.close()
+})
+
+it.each([
+  ['ambiguous', 'AMBIGUOUS'],
+  ['sensitive', 'SENSITIVE'],
+  ['unknown', 'UNVERIFIED'],
+] as const)('requires handoff when the subject is %s', async (kind, code) => {
+  const { runtime, ports, prepare, state } = setup()
+  const review = await prepare()
+  ports.verifySubject = async () => ({ kind })
+  expect(await runtime.invokeOnce(call, proof(review), signal)).toMatchObject({
+    ok: false,
+    phase: 'preflight',
+    code,
+    next: 'handoff',
+  })
+  expect(state.accepted).toEqual([])
+  await runtime.close()
+})
+
 it('isolates unknown cleanup after losing a receipt and never repeats input', async () => {
   const { state, runtime, prepare } = setup()
   state.lost = true
@@ -99,7 +172,7 @@ it('isolates unknown cleanup after losing a receipt and never repeats input', as
   expect(await runtime.invokeOnce(call, proof(r), signal)).toMatchObject({
     ok: false,
     code: 'UNKNOWN_OUTCOME',
-    receipt: { dispatch: 'may_have_sent' },
+    receipt: { dispatch: 'may_have_sent', next: 'verify' },
   })
   expect(await runtime.prepare(call, input, signal)).toMatchObject({ kind: 'deny' })
   expect(state.accepted).toEqual(['operation'])
@@ -111,6 +184,12 @@ it.each([
   ['PERMISSION_REQUIRED', 'PERMISSION_REQUIRED', 'request_access'],
   ['CONTROL_LOST', 'CONTROL_LOST', 'handoff'],
   ['RESOURCE_BUSY', 'RESOURCE_BUSY', 'wait_user'],
+  ['EXPIRED_PLAN', 'EXPIRED_PLAN', 'replan'],
+  ['CANCELLED', 'CANCELLED', 'stop'],
+  ['UNVERIFIED', 'UNVERIFIED', 'handoff'],
+  ['VERIFY_REQUIRED', 'VERIFY_REQUIRED', 'verify'],
+  ['TIMEOUT', 'TIMEOUT', 'stop'],
+  ['__proto__', 'UNAVAILABLE', 'stop'],
   ['DENIED', 'DENIED', 'stop'],
   ['private detail', 'UNAVAILABLE', 'stop'],
 ])('reports only recognized read failures for %s', async (reason, code, next) => {
@@ -137,7 +216,12 @@ it('blocks publication after revocation during an observation', async () => {
     state.grant = { access: 'denied', revision: 2 }
     return read(...args)
   }
-  expect(await runtime.invokeOnce(call, proof(r), signal)).toMatchObject({ ok: false })
+  expect(await runtime.invokeOnce(call, proof(r), signal)).toMatchObject({
+    ok: false,
+    phase: 'read',
+    code: 'DENIED',
+    next: 'stop',
+  })
   await runtime.close()
 })
 
@@ -184,14 +268,21 @@ it('withholds submission evidence if access changes during verification', async 
   await runtime.close()
 })
 
-it('limits the approval to the remaining observation lifetime and blocks locked desktops', async () => {
+it('limits approval to the observation lifetime and blocks locked desktops', async () => {
   const { runtime, state, prepare, clock } = setup()
   clock.advance(9900)
   const r = await prepare()
   expect(Date.parse(r.expiresAt) - Date.now()).toBeLessThanOrEqual(100)
+  clock.advance(100)
+  expect(await runtime.invokeOnce(call, proof(r), signal)).toMatchObject({
+    ok: false,
+    phase: 'preflight',
+    code: 'STALE_TARGET',
+    next: 'reobserve',
+  })
+  expect(await runtime.prepare(call, input, signal)).toEqual({ kind: 'deny', code: 'STALE_TARGET' })
   state.facts = { ...state.facts, locked: true }
-  expect(await runtime.invokeOnce(call, proof(r), signal)).toMatchObject({ ok: false })
-  expect(await runtime.prepare(call, input, signal)).toMatchObject({ kind: 'deny' })
+  expect(await runtime.prepare(call, input, signal)).toEqual({ kind: 'deny', code: 'BLOCKED' })
   expect(state.accepted).toEqual([])
   await runtime.close()
 })

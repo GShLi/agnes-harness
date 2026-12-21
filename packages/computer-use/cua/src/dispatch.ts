@@ -15,23 +15,44 @@ import { retain } from './history.js'
 import { accessFor, verifySend } from './policy.js'
 import { check, type Pending } from './review.js'
 
-// Only read failures may use these recovery hints. An uncertain write always
-// needs its own receipt and must never be retried on the basis of a read error.
-const readRecovery = new Map<Failure, Next>([
-  ['STALE_TARGET', 'reobserve'],
-  ['STALE_REVIEW', 'replan'],
-  ['AMBIGUOUS', 'handoff'],
-  ['CONTROL_LOST', 'handoff'],
-  ['SENSITIVE', 'handoff'],
-  ['LOGIN_REQUIRED', 'handoff'],
-  ['PERMISSION_REQUIRED', 'request_access'],
-  ['RESOURCE_BUSY', 'wait_user'],
-  ['USER_BUSY', 'wait_user'],
-  ['DENIED', 'stop'],
-  ['UNAVAILABLE', 'stop'],
-  ['UNSUPPORTED', 'stop'],
-  ['TIMEOUT', 'stop'],
-])
+// Before dispatch and during reads, only contract codes can reach the model.
+// A write that may have been sent must follow its receipt instead.
+const recovery: Record<Failure, Next> = {
+  STALE_TARGET: 'reobserve',
+  EXPIRED_PLAN: 'replan',
+  STALE_REVIEW: 'replan',
+  PERMISSION_REQUIRED: 'request_access',
+  RESOURCE_BUSY: 'wait_user',
+  USER_BUSY: 'wait_user',
+  AMBIGUOUS: 'handoff',
+  CONTROL_LOST: 'handoff',
+  SENSITIVE: 'handoff',
+  LOGIN_REQUIRED: 'handoff',
+  UNVERIFIED: 'handoff',
+  CLEANUP_FAILED: 'handoff',
+  UNKNOWN_OUTCOME: 'verify',
+  PARTIAL: 'verify',
+  READBACK_FAILED: 'verify',
+  VERIFY_REQUIRED: 'verify',
+  BLOCKED: 'stop',
+  DENIED: 'stop',
+  CANCELLED: 'stop',
+  INVALID_REQUEST: 'stop',
+  NOT_RUNNING: 'stop',
+  UNAVAILABLE: 'stop',
+  UNSUPPORTED: 'stop',
+  TIMEOUT: 'stop',
+}
+
+export function failureAdvice(error: unknown, signal: AbortSignal) {
+  const message = error instanceof Error ? error.message : undefined
+  const code: Failure = signal.aborted
+    ? 'CANCELLED'
+    : typeof message === 'string' && Object.hasOwn(recovery, message)
+      ? (message as Failure)
+      : 'UNAVAILABLE'
+  return { code, next: recovery[code] }
+}
 
 export async function read(
   p: Pending,
@@ -43,7 +64,7 @@ export async function read(
   const { call, facts: f, grantRevision, lease } = p
   const request = p.request as ReadOp
   const action = request.action
-  let raw: import('@agnes/cua-contract').ReadResult
+  let raw: import('@agnes/cua-contract').ReadResult | undefined
   try {
     raw =
       action === 'capabilities'
@@ -72,16 +93,6 @@ export async function read(
             },
             signal,
           )
-  } catch (error) {
-    signal.throwIfAborted()
-    // Never reflect arbitrary exception text or window data into the model.
-    const code =
-      error instanceof Error && readRecovery.has(error.message as Failure)
-        ? (error.message as Failure)
-        : 'UNAVAILABLE'
-    return { v: 1, ok: false, phase: 'read', action, code, next: readRecovery.get(code) ?? 'stop' }
-  }
-  try {
     assertReadResult(request, raw)
     await revalidate()
     const data = await ports.publish(call, raw, grantRevision, signal)
@@ -91,8 +102,10 @@ export async function read(
     if (action === 'capture')
       check('mode' in data && data.mode === request.mode && data.target === request.target)
     return { v: 1, ok: true, phase: 'read', action, data } as Result
+  } catch (error) {
+    return { v: 1, ok: false, phase: 'read', action, ...failureAdvice(error, signal) }
   } finally {
-    raw.privateImage?.fill(0)
+    raw?.privateImage?.fill(0)
   }
 }
 

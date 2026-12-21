@@ -84,7 +84,31 @@ function validRef(value: unknown): value is string {
 }
 
 // Never expose exceptions or arbitrary provider denial strings to the model.
+const verifyOutcome = 'Verify the result on the original target with the user. Do not repeat the action.'
 const reviewHints = new Map([
+  ['STALE_TARGET', 'The target changed. Observe the window again and use fresh references.'],
+  ['EXPIRED_PLAN', 'The plan expired. Check the target and prepare a new plan.'],
+  ['STALE_REVIEW', 'The review changed. Check the target and prepare a new plan for review.'],
+  ['PERMISSION_REQUIRED', 'Ask the user to check system permissions in Computer Use before continuing.'],
+  ['USER_BUSY', 'Wait for the user to finish using the desktop. Do not retry automatically.'],
+  ['RESOURCE_BUSY', 'The window is busy. Wait for the user to confirm it is free.'],
+  ['AMBIGUOUS', 'Ask the user to identify the intended target. Do not guess.'],
+  ['UNVERIFIED', 'Ask the user to verify the target before continuing.'],
+  ['CONTROL_LOST', 'The desktop connection or control was lost. Stop and ask the user to check it.'],
+  ['CLEANUP_FAILED', 'Stop and ask the user to check the desktop before resuming control.'],
+  ['SENSITIVE', 'Ask the user to complete the sensitive step directly. Do not request secrets.'],
+  ['LOGIN_REQUIRED', 'Ask the user to sign in directly. Do not request credentials.'],
+  ['UNKNOWN_OUTCOME', verifyOutcome],
+  ['VERIFY_REQUIRED', verifyOutcome],
+  ['READBACK_FAILED', verifyOutcome],
+  ['PARTIAL', verifyOutcome],
+  ['DENIED', 'Access or the requested action was denied. Stop and do not retry.'],
+  ['CANCELLED', 'The action was cancelled. Stop and do not retry.'],
+  ['BLOCKED', 'The current restrictions block this action. Stop and do not bypass them.'],
+  ['UNAVAILABLE', 'The requested operation is unavailable. Stop and ask the user to check the target.'],
+  ['UNSUPPORTED', 'This operation is unsupported. Stop and ask the user to complete it directly.'],
+  ['NOT_RUNNING', 'The app is not running. Stop and ask the user to open it.'],
+  ['TIMEOUT', 'The request timed out before dispatch. Stop and check the target with the user.'],
   ['NOT_CURRENT', 'The active tool changed. Start a new conversation after checking plugin status.'],
   ['DIRECT_INPUT_REQUIRED', 'A direct message in an attended conversation is required.'],
   ['RESOURCE_RETIRED', 'The connection is closing or its shutdown is unconfirmed. Check plugin status.'],
@@ -113,7 +137,7 @@ const reviewHints = new Map([
 class ReviewRefusal extends Error {}
 export function actionReviewFeedback(error: unknown) {
   const hint = error instanceof ReviewRefusal ? reviewHints.get(error.message) : undefined
-  return hint ?? 'Action review failed before dispatch. Do not infer that the target app denied access.'
+  return hint ?? 'Action review failed before dispatch. Stop. Do not infer that the target app denied access.'
 }
 
 function stale(): never {
