@@ -352,6 +352,10 @@
                       for start in stride(from: 0, to: data.count, by: size) {
                         try arbiter?.check()
                         try fence.check(id, epoch)
+                        guard Permissions.probe().ready && desktopAvailable() else {
+                          fence.invalidate()
+                          throw AXPermissionDenied()
+                        }
                         var frame = base
                         let chunk: Object = [
                           "index": start / size, "total": data.count, "grantRevision": grant,

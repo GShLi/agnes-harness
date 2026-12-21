@@ -214,7 +214,7 @@ it.each(['vision', 'som'] as const)(
   'requires %s capture, pixel and publication scopes before negotiation',
   async (mode) => {
     const { runtime, state } = setup()
-    const required = [mode, 'readPixels', 'publishModel']
+    const required = [...(mode === 'som' ? ['ax'] : []), mode, 'readPixels', 'publishModel']
     for (const missing of required) {
       state.facts = { ...state.facts, view: 'vision', readModes: required.filter((x) => x !== missing) }
       state.grant = { access: 'missing', revision: 2 }

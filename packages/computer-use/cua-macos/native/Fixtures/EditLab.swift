@@ -34,6 +34,10 @@ func document(_ name: String, x: CGFloat) -> (NSWindow, NSTextView, NSTextView) 
 let other = document("Other", x: 460)
 other.2.string = "Protected draft"
 let target = document("Target", x: 70)
+if CommandLine.arguments.contains("--vision") {
+  target.0.makeKeyAndOrderFront(nil)
+  app.activate()
+}
 target.0.makeKey()
 target.0.makeFirstResponder(target.2)
 let owner = getppid()
@@ -57,6 +61,9 @@ DispatchQueue.main.async {
           target.0.makeKeyAndOrderFront(nil)
           target.0.makeFirstResponder(target.2)
           app.activate()
+        case 5:
+          other.0.setFrameOrigin(target.0.frame.origin)
+          other.0.orderFront(nil)
         default: exit(1)
         }
         ready()

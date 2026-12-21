@@ -160,11 +160,18 @@ history consent. A remembered app grant alone cannot enable capture.
   the images across lanes, including pending captures. Regrant using a higher
   revision. Call `purge()` periodically to remove expired ciphertext on idle
   installations. Reads enforce expiry independently.
-- The test helper allows evidence only for its isolated sample. It masks every
-  region except the verified checkbox before PNG encoding. Detail and thumbnail
-  share a single image capped at 320 pixels on the long edge. The session
-  budget is 64 MiB and retention is at most 24 hours. The interactive pairing
-  path cannot take screenshots. Unsupported capture or a failed optional frame
+- The macOS Desktop route uses `openMacHistory(home, visible)` from
+  `@agnes/distribution/desktop`. Supply the trusted AGH home and a live
+  session visibility check, even for offline reads. Resolve the principal and
+  tool use from the authenticated ledger. Call `invalidate(owner, revision)`
+  on session deletion and `close()` when disposing the reader. Opening purges
+  expired pixels. Revocation and owner uninstall invalidate credentials even
+  with another reader open. The viewer transport must enforce the same scope.
+- The helper masks the window except for verified control interiors. Detail
+  and thumbnail share one unnumbered image capped at 320 pixels on the long
+  edge. The session budget is 64 MiB and retention is at most 24 hours.
+  Model sharing needs separate approval for a chat attachment. History data
+  never enters that channel. Unsupported capture or a failed optional frame
   never authorizes repeating a write.
 - `projectDesktopRecord` resolves a trusted ledger record and produces a public
   fill and snapshot. The projection must come from the authenticated session.

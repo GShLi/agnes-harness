@@ -94,17 +94,23 @@ extension Desktop {
       guard ax.belongs(to: process.pid), ax.read(kAXRoleAttribute) as? String == kAXWindowRole,
         let isMinimized = w.ax.read(kAXMinimizedAttribute) as? Bool,
         !isMinimized || authorizedDesktop,
-        let identity = try? WindowIdentity(w, previous: isMinimized ? windows : [:])
+        var identity = try? WindowIdentity(w, previous: isMinimized ? windows : [:])
       else { continue }
       do {
         try identity.checkState(minimized: isMinimized)
       } catch Refusal.stale {
         continue
       }
+      if let layers, !isMinimized {
+        let matches = layers.filter {
+          $0.pid == process.pid && $0.layer == 0 && $0.bounds == identity.rect
+        }
+        if matches.count == 1 { identity.screenID = matches[0].id }
+      }
       let token =
         windows.first(where: {
           minimizedTargets.contains($0.key) == isMinimized && CFEqual($0.value.window.ax, w.ax)
-            && $0.value.rect == identity.rect
+            && $0.value.screenID == identity.screenID && $0.value.rect == identity.rect
             && $0.value.title == identity.title
         })?.key ?? ref()
       next[token] = identity

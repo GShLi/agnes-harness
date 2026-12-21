@@ -4,7 +4,7 @@ import { createRuntime, digest } from '@agnes/cua'
 import { macModelSchema, parseMacRequest } from '@agnes/cua/tool'
 import type { Call, Lease, Request, Result } from '@agnes/cua-contract'
 import { createProvider, macDevelopmentDial } from '@agnes/cua-macos'
-import type { ProfileManagedInit, ToolContext, ToolResult } from '@agnes/extension-api'
+import type { ProfileManagedInit } from '@agnes/extension-api'
 import type { RowOrigin } from '@agnes/plugin-runtime/host'
 import { createDesktopAdmission } from './admission.js'
 import { createDesktopBindings } from './bindings.js'
@@ -12,9 +12,11 @@ import { macApproval } from './mac-approval.js'
 import { allowedActions, controls, macCapabilities, summaryConnection } from './mac-capabilities.js'
 import { acquireMacDevice } from './mac-device.js'
 import { createMacHandoffs } from './mac-handoff.js'
+import { macHistoryPorts } from './mac-history.js'
 import { macInput, macWriteGuard } from './mac-input.js'
 import { type MacPayload, macArchitecture } from './mac-install.js'
 import { macOutbox } from './mac-outbox.js'
+import { macVision } from './mac-vision.js'
 
 type Authority = { integrity: string; current(): boolean }
 type Lifecycle = NonNullable<ProfileManagedInit['nativeActionLifecycle']>
@@ -338,7 +340,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
   check(origin.mountIdentity)
   const route = scope.summary
     ? undefined
-    : macApproval(scope.home, id, scope.query, identity.integrity, scope.stop)
+    : macApproval(scope.home, id, scope.query, identity.integrity, scope.stop, profile)
   const desktop = scope.sample ? undefined : route
   if (!scope.summary && scope.payload.channel === 'release' && !desktop) throw Error('DESKTOP_UNAVAILABLE')
   const { verified, release, inspect } = await acquireMacDevice(scope.payload, signal, scope.summary)
@@ -370,15 +372,6 @@ async function connect(scope: Scope, signal: AbortSignal) {
     handoffs ??= createMacHandoffs(scope.home, (_, identity) => (allowed(identity) ? 1 : 0))
     return handoffs
   }
-  let imageOwner: string | undefined
-  let imageInput: ToolContext['session']['imageInput']
-  let image: Extract<ToolResult['content'][number], { type: 'image' }> | undefined
-  function clearImage() {
-    imageOwner = undefined
-    imageInput = undefined
-    image = undefined
-  }
-  const pixels = (call: Call) => current() && !!desktop && imageOwner === call.toolUseId
   // Only the helper-owned sample positively identifies a local toggle.
   // An arbitrary application's checkbox role is not evidence of its effect.
   const toggles = new Map<string, { observation: string; ids: string[] }>()
@@ -401,18 +394,30 @@ async function connect(scope: Scope, signal: AbortSignal) {
   const critical = (action: string, toggle: boolean) =>
     (action === 'set_value' && toggle) ||
     ['invoke', 'perform_action', 'click', 'key', 'show_window', 'focus_app'].includes(action)
+  const history = macHistoryPorts(
+    scope.home,
+    (p) =>
+      current() &&
+      !!desktop &&
+      p.actor === owner.actor &&
+      p.session === owner.session &&
+      p.lane === owner.lane &&
+      p.profile === owner.profile &&
+      p.generation === owner.generation,
+    () => desktop?.history?.(),
+    allowed,
+    () => desktop?.historyApp?.(),
+  )
+  function readable() {
+    if (!current()) return false
+    const state = inspect()
+    return state.accessibility && state.screen && !state.locked
+  }
+  const vision = macVision(owner, desktop, history, current, readable, () => app)
   const bindings = createDesktopBindings({
-    pixels,
+    pixels: vision.pixels,
     vision: (call) => queries.get(call.toolUseId)?.vision === true,
-    async publishImage(call, bytes, mimeType) {
-      check(pixels(call) && imageInput)
-      const publish = imageInput
-      imageInput = undefined
-      const result = await publish({ bytes, mimeType, name: 'computer-use.png' })
-      const part = result.content.find((x) => x.type === 'image')
-      check(!result.isError && part && pixels(call))
-      image = part
-    },
+    publishImage: vision.publishImage,
     owner,
     critical: (r: Request) => {
       const toggle = 'value' in r && typeof r.value === 'boolean'
@@ -434,7 +439,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
     ports: {
       async readGrant(call, identity) {
         if (call.session !== owner.session || !allowed(identity)) return { access: 'denied', revision: 0 }
-        const readModes = pixels(call) ? ['ax', 'vision', 'som', 'readPixels', 'publishModel'] : ['ax']
+        const readModes = vision.pixels(call) ? ['ax', 'vision', 'som', 'readPixels', 'publishModel'] : ['ax']
         return {
           access: 'granted',
           identity,
@@ -451,7 +456,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
       revoke: unavailable,
       changeGrant: unavailable,
       park: (...args) => store().park(...args),
-      evidence: { append: unavailable, list: unavailable, fetch: unavailable, invalidate: unavailable },
+      evidence: history.evidence,
     },
   })
   try {
@@ -510,11 +515,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
       () => lane,
       () => app,
       current,
-      () => {
-        if (!current()) return false
-        const state = inspect()
-        return !state.locked && state.accessibility && state.screen
-      },
+      readable,
     )
     const runtime = createRuntime(
       {
@@ -586,6 +587,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
       },
       {
         ...conn,
+        read: (op, signal) => vision.read(conn, op, signal),
         async open(call, signal) {
           lane = await conn.open(call, signal)
           return lane
@@ -729,21 +731,10 @@ async function connect(scope: Scope, signal: AbortSignal) {
       invalidateWindows: bindings.invalidateWindows,
       installation,
       drafts,
-      clearImage,
-      async allowImage(toolUseId: string, signal: AbortSignal) {
-        clearImage()
-        if (!desktop || !(await desktop.confirm('pixels', signal)) || !current()) return false
-        imageOwner = toolUseId
-        return true
-      },
-      bindImage(toolUseId: string, publish: ToolContext['session']['imageInput']) {
-        check(toolUseId === imageOwner && publish)
-        imageInput = publish
-      },
-      takeImage(toolUseId: string) {
-        check(current() && toolUseId === imageOwner && image)
-        return image
-      },
+      clearImage: vision.clearImage,
+      allowImage: vision.allowImage,
+      bindImage: vision.bindImage,
+      takeImage: vision.takeImage,
       async handoff(key: string, signal: AbortSignal) {
         check(desktop)
         const db = store()
@@ -777,7 +768,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
         next.definitionFingerprint === id.definitionFingerprint,
       async close() {
         live = false
-        clearImage()
+        vision.clearImage()
         outbox.close()
         handoffs?.close()
         drafts.clear()
@@ -794,6 +785,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
           })
         } finally {
           route?.close()
+          history.close()
           bindings.close()
           release()
         }
@@ -801,6 +793,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
     }
   } catch (error) {
     route?.close()
+    history.close()
     bindings.close()
     release()
     throw error
