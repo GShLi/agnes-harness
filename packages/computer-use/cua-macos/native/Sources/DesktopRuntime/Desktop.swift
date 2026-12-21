@@ -44,7 +44,9 @@ final class Desktop {
   let access: SessionFence
   let key: SymmetricKey
   var windows = [String: WindowIdentity]()
+  var minimizedTargets = Set<String>()
   var observations = [String: Observation]()
+  var windowPlans = [String: WindowPlan]()
   var plans = [String: DevicePlan]()
   var sequence = 0
   var captures = [ContinuousClock.Instant]()
@@ -68,7 +70,7 @@ final class Desktop {
     _ = try process.validate()
     if let target {
       guard let w = windows[target] else { throw Refusal.stale }
-      try w.check()
+      try w.checkState(minimized: minimizedTargets.contains(target))
     }
     let permissions = Permissions.probe()
     var items = [Object]()
@@ -78,14 +80,20 @@ final class Desktop {
         "canRequest": true, "canExecute": true, "status": "supported", "limits": Object(),
       ]
       if let variant { row["variant"] = variant }
+      if action == "show_window" || action == "focus_app" { row["way"] = "focus" }
       if variant == "vision" && ownedSample { row["limits"] = ["historyMaskVersion": 1] }
       items.append(row)
     }
     for action in ["list_apps", "find_apps", "get_app"] { add(action, "NSWorkspace") }
     guard permissions.ready else { return items }
     add("list_windows", "AXWindows")
+    if authorizedDesktop {
+      add("show_window", WindowOperation.restore.rawValue)
+      add("focus_app", WindowOperation.raise.rawValue)
+      add("focus_app", WindowOperation.activate.rawValue)
+    }
     add("capture", "AXTree", "ax")
-    if ownedSample && permissions.screen {
+    if (ownedSample || authorizedDesktop) && permissions.screen {
       add("capture", "SCWindow", "vision")
       add("capture", "SCWindowAX", "som")
     }
@@ -120,22 +128,43 @@ final class Desktop {
       let found = try process.windows()
       var next = [String: WindowIdentity]()
       var rows = [Object]()
+      var minimized = Set<String>()
+      let layers = authorizedDesktop ? try? WindowLayer.current() : nil
+      let focused = root.read(kAXFocusedWindowAttribute)
+      let active = try process.validate().isActive
       for w in found {
-        guard let identity = try? WindowIdentity(w), (try? identity.check()) != nil else {
+        guard let isMinimized = w.ax.read(kAXMinimizedAttribute) as? Bool,
+          !isMinimized || authorizedDesktop, let identity = try? WindowIdentity(w),
+          (try? identity.checkState(minimized: isMinimized)) != nil
+        else {
           continue
         }
         let token =
           windows.first(where: {
-            CFEqual($0.value.window.ax, w.ax) && $0.value.rect == identity.rect
+            minimizedTargets.contains($0.key) == isMinimized && CFEqual($0.value.window.ax, w.ax)
+              && $0.value.rect == identity.rect
               && $0.value.title == identity.title
           })?.key ?? ref()
         next[token] = identity
+        if isMinimized { minimized.insert(token) }
+        let visibility =
+          layers.map {
+            WindowLayer.visibility($0, pid: process.pid, bounds: identity.rect)
+          } ?? .unknown
+        let state =
+          isMinimized ? "minimized" : (authorizedDesktop ? visibility.rawValue : "available")
+        var onSpace: Any = "unknown"
+        if !isMinimized && visibility != .unknown { onSpace = true }
+        var hasFocus: Any = "unknown"
+        if let focused { hasFocus = active && CFEqual(focused, w.ax) }
+        let title = PixelControl.sensitive(identity.title) ? "" : short(identity.title)
         rows.append([
-          "target": token, "label": short(identity.title), "visibility": "available",
-          "onCurrentSpace": "unknown", "focused": root.same(kAXFocusedWindowAttribute, w.ax),
+          "target": token, "label": title, "visibility": state,
+          "onCurrentSpace": onSpace, "focused": hasFocus,
           "geometryRevision": 1,
         ])
       }
+      minimizedTargets = minimized
       windows = next
       observations = observations.filter { next[$0.key] != nil }
       return ["snapshot": ref(), "windows": rows]
@@ -148,7 +177,10 @@ final class Desktop {
   {
     let action = try r.string("action")
     let target = try r.string("target")
-    guard let identity = windows[target] else { throw Refusal.stale }
+    try access.check(lease, epoch)
+    guard let identity = windows[target], !minimizedTargets.contains(target) else {
+      throw Refusal.stale
+    }
     try identity.check()
     if action == "wait" {
       try r.fields(["action", "target", "after", "timeoutMs"], ["condition"])
@@ -192,12 +224,47 @@ final class Desktop {
         ownedSample && mode == "vision" && scopes == ["vision", "historyScreenshots"]
           && (r["maxEdge"] as? Int) == 320 && r["depth"] == nil && r["limit"] == nil)
     }
-    let controls =
-      mode == "vision" && !history ? [] : try identity.window.snapshot(depth: depth, limit: limit)
-    let nodes = controls.map(ElementState.init)
+    try demand((0...12).contains(depth) && (1...500).contains(limit))
+    let check = { [access] in
+      try access.check(lease, epoch)
+      try demand(desktopAvailable() && Permissions.probe().ready)
+    }
+    var complete = false
+    let inspection: PixelInspection?
+    let controls: [Control]
+    if mode != "ax" && !ownedSample {
+      try demand(
+        Self.permitsPixels(mode: mode, scopes: scopes, authorizedDesktop: authorizedDesktop))
+      observations[target] = nil
+      let inspected = try PixelInspection(identity, check: check)
+      inspection = inspected
+      controls =
+        mode == "vision" ? [] : Array(inspected.controls.prefix(limit).prefix { $0.depth <= depth })
+    } else {
+      inspection = nil
+      if mode == "vision" && !history {
+        controls = []
+      } else {
+        let tree = try identity.window.snapshotResult(depth: depth, limit: limit)
+        controls = tree.controls
+        complete = mode == "ax" && tree.complete
+      }
+    }
+    let nodes = try controls.map { control in
+      try access.check(lease, epoch)
+      if authorizedDesktop {
+        try demand(
+          control.node.belongs(to: process.pid)
+            && (CFEqual(control.node, identity.window.ax)
+              || control.node.same(kAXWindowAttribute, identity.window.ax))
+        )
+      }
+      let state = ElementState(control)
+      if authorizedDesktop { try demand(!PixelControl.sensitive(state.label)) }
+      return state
+    }
     var frame: Frame?
     if mode != "ax" {
-      try demand(ownedSample)
       captures.removeAll { $0 + .seconds(3600) <= .now }
       try demand(captures.count < 120)
       captures.append(.now)
@@ -214,11 +281,22 @@ final class Desktop {
         else { throw Refusal.forbidden }
         reveal = rect
       }
+      let policy: CaptureSource
+      if let inspection {
+        policy = .authorized(identity, inspection)
+      } else {
+        try demand(ownedSample)
+        policy = .sample(reveal: reveal)
+      }
       frame = try identity.window.captureBlocking(
-        maxEdge: r["maxEdge"] == nil ? 1456 : try r.number("maxEdge"), reveal: reveal)
+        maxEdge: r["maxEdge"] == nil ? 1456 : try r.number("maxEdge"), policy: policy, check: check)
       try identity.check()
-      for el in nodes { try el.validate() }
+      for el in nodes {
+        try access.check(lease, epoch)
+        try el.validate()
+      }
     }
+    try check()
     sequence += 1
     let duration = mode == "ax" ? (model ? 30000 : 15000) : 8000
     let rev = [
@@ -231,9 +309,12 @@ final class Desktop {
     if !history { observations[target] = obs }
     var result: Object = [
       "mode": mode, "target": target, "observation": obs.id, "validForMs": duration,
-      "integrity": "partial", "truncated": true,
+      "integrity": complete ? "complete" : "partial", "truncated": !complete,
     ]
     if mode != "vision" { result["elements"] = nodes.map(\.row) }
+    if let inspection, mode == "som", inspection.controls.count == nodes.count {
+      result["truncated"] = false
+    }
     if let frame {
       result["frame"] = ref()
       result["width"] = frame.width

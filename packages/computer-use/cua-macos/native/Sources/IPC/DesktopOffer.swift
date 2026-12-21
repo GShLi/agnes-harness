@@ -1,0 +1,85 @@
+#if DEBUG || AGH_RELEASE
+  import CryptoKit
+  import Foundation
+
+  // The exact bytes, including the fresh challenge and running state, are signed.
+  // Only the dedicated launch subject can authorize a stopped installation.
+  struct DesktopOffer {
+    struct App: Encodable, Equatable {
+      let name, bundle, identity: String
+      let strong: Bool
+      let running: Bool?
+    }
+    private struct Payload: Encodable {
+      let challenge: String
+      let apps: [App]
+    }
+    private let apps: [App]
+    let data: Data
+    let deadline: ContinuousClock.Instant
+
+    init(apps: [App], deadline: ContinuousClock.Instant = .now + .seconds(90)) throws {
+      try demand(
+        apps.count <= 255
+          && apps.allSatisfy {
+            $0.running == true || ($0.running == false && $0.strong)
+          })
+      self.deadline = deadline
+      let challenge = sha(Data(UUID().uuidString.utf8))
+      self.apps =
+        apps + [
+          App(
+            name: "用文本编辑新建临时空白文档", bundle: "com.apple.TextEdit", identity: challenge,
+            strong: false, running: nil)
+        ]
+      data = try JSONEncoder().encode(Payload(challenge: challenge, apps: self.apps))
+    }
+
+    private func matches(_ query: String, index: Int) throws {
+      let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      try demand(
+        !needle.isEmpty && query.utf16.count <= 128 && !needle.contains("/")
+          && !needle.contains(":") && !needle.contains("\\"))
+      let choices = apps.indices.filter { apps[$0].running != nil }
+      func labels(_ i: Int) -> [String] {
+        [apps[i].name.lowercased(), apps[i].bundle.lowercased()]
+      }
+      let exact = choices.filter { labels($0).contains(needle) }
+      let matches =
+        exact.isEmpty
+        ? choices.filter { labels($0).contains { $0.contains(needle) } } : exact
+      guard matches == [index] else { throw Refusal.ambiguous }
+    }
+
+    func authorize(_ bytes: Data, trust: (Data) throws -> Void) throws -> Int {
+      try demand(.now < deadline && bytes.count <= 2048)
+      let response = try Wire.object(bytes)
+      let index = try response.number("index")
+      let mode = try response.string("mode")
+      try demand(apps.indices.contains(index) && ["app", "step"].contains(mode))
+      let fields: Set<String> = ["index", "mode", "publicKey", "signature"]
+      let subject = "\(sha(data))|\(index)|\(mode)"
+      let input: String
+      if apps[index].running == false {
+        try response.fields(fields.union(["launch", "query"]))
+        let query = try response.string("query")
+        try demand(try JSONDecoder().decode(Launch.self, from: bytes).launch)
+        try matches(query, index: index)
+        input = "agh-desktop-launch-v1|\(subject)|\(query)"
+      } else {
+        try response.fields(fields)
+        input = "agh-desktop-v1|\(subject)"
+      }
+      guard let key = Data(base64Encoded: try response.string("publicKey")),
+        let signature = Data(base64Encoded: try response.string("signature")),
+        try Curve25519.Signing.PublicKey(rawRepresentation: key).isValidSignature(
+          signature, for: Data(input.utf8))
+      else { throw Refusal.forbidden }
+      try trust(key)
+      try demand(.now < deadline)
+      return index
+    }
+
+    private struct Launch: Decodable { let launch: Bool }
+  }
+#endif

@@ -52,6 +52,7 @@ struct ElementState {
   let control: Control
   let enabled: Bool
   let label: String
+  let rawLabel: String?
   let value: String?
   let pressed: Bool
   let frame: CGRect?
@@ -60,11 +61,11 @@ struct ElementState {
     self.control = control
     let node = control.node
     enabled = node.enabled(for: control.role)
-    label = short(
-      node.read(kAXTitleAttribute) as? String ?? node.read(kAXDescriptionAttribute) as? String)
-    value =
-      (node.read(kAXValueAttribute) as? String)
-      ?? (node.read(kAXValueAttribute) as? NSNumber)?.stringValue
+    let title = node.read(kAXTitleAttribute) as? String
+    rawLabel = title?.isEmpty == false ? title : node.read(kAXDescriptionAttribute) as? String
+    label = short(rawLabel)
+    let raw = node.read(kAXValueAttribute)
+    value = (raw as? String) ?? (raw as? NSNumber)?.stringValue
     pressed = enabled && node.actions().contains(kAXPressAction)
     frame = node.bounds
     insertionPoint = control.insertionPoint
@@ -74,13 +75,18 @@ struct ElementState {
       "element": id, "role": control.role, "enabled": enabled, "label": label,
       "actions": pressed ? [action] : [],
     ]
-    if control.role == kAXTextAreaRole, let value, !value.isEmpty { result["textRef"] = id }
+    if [kAXTextAreaRole, kAXTextFieldRole].contains(control.role), let value, !value.isEmpty {
+      result["textRef"] = id
+    }
     return result
   }
   func validate() throws {
+    guard control.node.belongs(to: control.window.owner.pid),
+      try control.node.subrole() != kAXSecureTextFieldSubrole
+    else { throw Refusal.stale }
     let latest = ElementState(control)
     guard control.node.read(kAXRoleAttribute) as? String == control.role,
-      latest.label == label, latest.enabled == enabled, latest.frame == frame,
+      latest.rawLabel == rawLabel, latest.enabled == enabled, latest.frame == frame,
       latest.pressed == pressed,
       latest.value?.utf8.map({ $0 }) == value?.utf8.map({ $0 })
     else { throw Refusal.stale }
@@ -103,11 +109,139 @@ struct Observation {
   }
   func element(_ request: Object) throws -> ElementState {
     guard ContinuousClock.now < expires, request["observation"] as? String == id,
-      request["target"] as? String == target,
-      let element = elements.first(where: { $0.id == request["element"] as? String })
+      request["target"] as? String == target
     else { throw Refusal.stale }
     try window.check()
+    let element: ElementState
+    if request["action"] as? String == "scroll" {
+      element = try scrollArea(ScrollRequest(request))
+    } else {
+      guard let found = elements.first(where: { $0.id == request["element"] as? String })
+      else { throw Refusal.stale }
+      element = found
+    }
     try element.validate()
     return element
+  }
+}
+
+struct ScrollRequest {
+  let x, y: Int
+  let horizontal: Bool
+  let lines: Int
+
+  init(_ request: Object) throws {
+    try request.fields([
+      "action", "target", "observation", "space", "point", "deltaLinesX", "deltaLinesY",
+      "interaction",
+    ])
+    func integer(_ value: Any?, in range: ClosedRange<Int>) throws -> Int {
+      guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+        let i = Int(exactly: n), range.contains(i)
+      else { throw Refusal.forbidden }
+      return i
+    }
+    guard request["action"] as? String == "scroll", request["space"] as? String == "relative",
+      request["interaction"] as? String == "background",
+      let point = request["point"] as? [Any], point.count == 2
+    else { throw Refusal.forbidden }
+    x = try integer(point[0], in: 0...999)
+    y = try integer(point[1], in: 0...999)
+    let dx = try integer(request["deltaLinesX"], in: -10...10)
+    let dy = try integer(request["deltaLinesY"], in: -10...10)
+    try demand((dx == 0) != (dy == 0))
+    horizontal = dx != 0
+    lines = horizontal ? dx : dy
+  }
+
+  func point(in rect: CGRect) -> CGPoint {
+    CGPoint(
+      x: rect.minX + rect.width * CGFloat(x) / 1000,
+      y: rect.minY + rect.height * CGFloat(y) / 1000)
+  }
+
+  func destination(from start: Double, increment: Double) throws -> Double {
+    try demand((0...1).contains(start) && increment > 0 && increment <= 1)
+    let end = min(1, max(0, start - Double(lines) * increment))
+    try demand(end != start)
+    return end
+  }
+}
+
+struct ScrollTarget {
+  let area: AXUIElement
+  let bar: AXUIElement
+  let start, end: Double
+
+  init(_ request: ScrollRequest, element: ElementState) throws {
+    area = element.control.node
+    let window = element.control.window
+    let attribute =
+      request.horizontal ? kAXHorizontalScrollBarAttribute : kAXVerticalScrollBarAttribute
+    guard element.control.role == kAXScrollAreaRole,
+      let bar = area.element(attribute), bar.belongs(to: window.owner.pid),
+      bar.same(kAXWindowAttribute, window.ax),
+      bar.read(kAXRoleAttribute) as? String == kAXScrollBarRole,
+      let start = bar.scrollPosition
+    else { throw Refusal.forbidden }
+    self.bar = bar
+    self.start = start
+    // Use the control's own unit where available. Native scrollers without
+    // AXValueIncrement expose only normalized progress, not a pixel offset.
+    let step = (bar.read(kAXValueIncrementAttribute) as? NSNumber)?.doubleValue ?? 0.01
+    end = try request.destination(from: start, increment: step)
+  }
+
+  func check(_ current: ScrollTarget) throws {
+    guard CFEqual(area, current.area), CFEqual(bar, current.bar),
+      start == current.start, end == current.end
+    else { throw Refusal.stale }
+  }
+
+  func send(beforeSend: () throws -> Void) throws -> Bool {
+    try bar.write(kAXValueAttribute, NSNumber(value: end), beforeSend: beforeSend)
+    guard let actual = bar.scrollPosition else { return false }
+    return Self.confirmed(from: start, to: end, actual: actual)
+  }
+
+  static func confirmed(from start: Double, to end: Double, actual: Double) -> Bool {
+    (start < end ? actual > start : actual < start) && abs(actual - end) < 0.0001
+  }
+}
+
+extension AXUIElement {
+  fileprivate var scrollPosition: Double? {
+    guard let n = read(kAXValueAttribute) as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+      (0...1).contains(n.doubleValue)
+    else { return nil }
+    return n.doubleValue
+  }
+}
+
+extension Observation {
+  // A point may only select a captured AX scroll area. Never post a wheel event.
+  func scrollArea(_ request: ScrollRequest) throws -> ElementState {
+    let point = request.point(in: window.rect)
+    let pid = window.window.owner.pid
+    let app = AXUIElementCreateApplication(pid)
+    var hit: AXUIElement?
+    guard window.rect.contains(point), AXUIElementSetMessagingTimeout(app, 0.25) == .success,
+      AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success
+    else { throw Refusal.stale }
+    for _ in 0...12 {
+      guard let node = hit, node.belongs(to: pid),
+        let role = node.read(kAXRoleAttribute) as? String, role != kAXWindowRole,
+        try node.subrole() != kAXSecureTextFieldSubrole
+      else { throw Refusal.stale }
+      if role == kAXScrollAreaRole {
+        guard node.same(kAXWindowAttribute, window.window.ax),
+          let observed = elements.first(where: { CFEqual($0.control.node, node) }),
+          observed.frame?.contains(point) == true
+        else { throw Refusal.stale }
+        return observed
+      }
+      hit = node.element(kAXParentAttribute)
+    }
+    throw Refusal.forbidden
   }
 }

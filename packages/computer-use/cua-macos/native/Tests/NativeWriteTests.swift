@@ -1,0 +1,117 @@
+import AppKit
+import XCTest
+
+@testable import DesktopRuntime
+
+final class NativeWriteTests: XCTestCase {
+  func testNewWritesUseOnlyBoundAccessibilityMechanisms() {
+    XCTAssertEqual(Desktop.writes["key"], "AXPress")
+    XCTAssertEqual(Desktop.writes["scroll"], "AXValue")
+    XCTAssertEqual(Desktop.writes["click"], Desktop.writes["invoke"])
+  }
+
+  func testNewDocumentNeedsAnExactKnownConsequenceAndOneShortcut() throws {
+    for role in [kAXButtonRole, kAXMenuItemRole] {
+      for name in ["New Note", "新建备忘录", "New Document", "新建文稿"] {
+        XCTAssertTrue(NewDocument.matches(role: role, label: name))
+      }
+      for name in ["", "New Message", "New Note\nSend", "发送", "删除", "OK", "New Note and Share"] {
+        XCTAssertFalse(NewDocument.matches(role: role, label: name))
+      }
+    }
+    XCTAssertFalse(NewDocument.matches(role: "AXLink", label: "New Note"))
+    XCTAssertFalse(NewDocument.matches(role: kAXMenuItemRole, label: "New"))
+    XCTAssertTrue(
+      NewDocument.matches(role: kAXMenuItemRole, label: "New", identifier: "newDocument:"))
+    XCTAssertFalse(
+      NewDocument.matches(role: kAXMenuItemRole, label: "New", identifier: "newMessage:"))
+    XCTAssertFalse(
+      NewDocument.matches(role: kAXMenuItemRole, label: "Send", identifier: "newDocument:"))
+    for action in ["key", "invoke", "click"] {
+      XCTAssertTrue(
+        Desktop.requiresConfirmation(
+          action: action, role: kAXButtonRole,
+          ownedSample: false, authorizedDesktop: true))
+    }
+    XCTAssertTrue(
+      Desktop.requiresConfirmation(
+        action: "key", role: kAXCheckBoxRole,
+        ownedSample: false, authorizedDesktop: true))
+    XCTAssertFalse(
+      Desktop.requiresConfirmation(
+        action: "invoke", role: kAXCheckBoxRole,
+        ownedSample: false, authorizedDesktop: true))
+    XCTAssertTrue(
+      Desktop.requiresConfirmation(
+        action: "set_value", role: kAXTextAreaRole,
+        ownedSample: false, authorizedDesktop: false))
+    let request: Object = [
+      "action": "key", "target": "w", "observation": "o", "element": "e",
+      "key": "n", "modifiers": ["meta"], "interaction": "background",
+    ]
+    try NewDocument.validateShortcut(request)
+    for patch: Object in [
+      ["key": "Return"], ["key": "v"], ["modifiers": ["meta", "shift"]],
+      ["modifiers": []], ["interaction": "system_input"], ["point": [0, 0]],
+    ] {
+      XCTAssertThrowsError(try NewDocument.validateShortcut(request.merging(patch) { _, v in v }))
+    }
+  }
+
+  func testTextWritesPreserveDraftsAndRequireLiteralUTF16Readback() throws {
+    let poem = "月光\n落在河上"
+    for role in [kAXTextAreaRole, kAXTextFieldRole] {
+      XCTAssertTrue(TextWrite.allowed(role: role, subrole: nil, value: "", action: "set_value"))
+      XCTAssertFalse(TextWrite.allowed(role: role, subrole: nil, value: " ", action: "set_value"))
+      XCTAssertFalse(
+        TextWrite.allowed(
+          role: role, subrole: kAXSecureTextFieldSubrole,
+          value: "", action: "type"))
+    }
+    XCTAssertFalse(
+      TextWrite.allowed(
+        role: kAXTextFieldRole, subrole: kAXSearchFieldSubrole,
+        value: "", action: "set_value"))
+    XCTAssertFalse(
+      TextWrite.allowed(role: kAXTextFieldRole, subrole: nil, value: "draft", action: "type"))
+    XCTAssertEqual(try TextWrite.inserting(poem, into: "🥑!", at: 2), "🥑" + poem + "!")
+    XCTAssertThrowsError(try TextWrite.inserting(poem, into: "🥑!", at: 1))
+    XCTAssertThrowsError(try TextWrite.inserting(poem, into: "👩🏽‍💻", at: 2))
+    XCTAssertThrowsError(try TextWrite.inserting(poem, into: "", at: Int.max))
+    XCTAssertTrue(TextWrite.matches(poem, poem))
+    XCTAssertFalse(TextWrite.matches("é", "e\u{301}"))
+    XCTAssertFalse(TextWrite.matches(poem, "月光"))
+    try TextWrite.validate(String(repeating: "🥑", count: 1024))
+    for text in ["", "a\rb", "a\tb", "a\0b", String(repeating: "🥑", count: 1025)] {
+      XCTAssertThrowsError(try TextWrite.validate(text))
+    }
+  }
+
+  func testScrollRequiresBoundRelativePointSingleAxisAndDirectionalReadback() throws {
+    let request: Object = [
+      "action": "scroll", "target": "w", "observation": "o", "space": "relative",
+      "point": [500, 250], "deltaLinesX": 0, "deltaLinesY": -3, "interaction": "background",
+    ]
+    let scroll = try ScrollRequest(request)
+    XCTAssertEqual(
+      scroll.point(in: CGRect(x: -100, y: 10, width: 200, height: 80)),
+      CGPoint(x: 0, y: 30))
+    XCTAssertEqual(try scroll.destination(from: 0.4, increment: 0.1), 0.7, accuracy: 0.00001)
+    XCTAssertThrowsError(try scroll.destination(from: 1, increment: 0.1))
+    XCTAssertThrowsError(try scroll.destination(from: 0.1, increment: .nan))
+    XCTAssertTrue(ScrollTarget.confirmed(from: 0.4, to: 0.7, actual: 0.7))
+    XCTAssertFalse(ScrollTarget.confirmed(from: 0.4, to: 0.7, actual: 0.4))
+    XCTAssertFalse(ScrollTarget.confirmed(from: 0.4, to: 0.7, actual: 0.2))
+    XCTAssertFalse(ScrollTarget.confirmed(from: 0.4, to: 0.7, actual: 0.8))
+    let horizontal = try ScrollRequest(
+      request.merging(["deltaLinesY": 0, "deltaLinesX": 2]) { _, v in v })
+    XCTAssertEqual(try horizontal.destination(from: 0.4, increment: 0.1), 0.2, accuracy: 0.00001)
+    for patch: Object in [
+      ["deltaLinesX": 1], ["deltaLinesY": 0], ["deltaLinesY": -11], ["deltaLinesY": true],
+      ["deltaLinesY": 1.5], ["point": [1000, 1]], ["point": [true, 0]], ["space": "pixel"],
+      ["interaction": "focus"], ["element": "e"],
+    ] {
+      XCTAssertThrowsError(try ScrollRequest(request.merging(patch) { _, v in v }))
+    }
+  }
+}

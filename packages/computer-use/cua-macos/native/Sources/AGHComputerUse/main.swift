@@ -8,7 +8,7 @@ case ["--probe"]:
 case ["--self-test"]:
   guard Permissions.denied.allowed.isEmpty else { exit(1) }
   print("agh-cu-v1")
-#if DEBUG
+#if DEBUG || AGH_RELEASE
   case [], ["--permissions"]:
     do { try MainActor.assumeIsolated { try PermissionGuideController.run() } } catch { exit(77) }
   case let args where args.count == 2 && args[0] == "--permissions":
@@ -29,6 +29,8 @@ case ["--self-test"]:
     } catch { exit(77) }
   case ["--desktop-session"]:
     do { try LocalPairing.start(model: true, desktop: true) } catch { exit(77) }
+#endif
+#if DEBUG
   case ["--model-session"]:
     do { try LocalPairing.start(model: true) } catch { exit(77) }
   case ["--pair-session"]:

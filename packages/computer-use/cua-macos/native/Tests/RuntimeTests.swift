@@ -14,21 +14,28 @@ final class RuntimeTests: XCTestCase {
       let window = try XCTUnwrap(editor.windows().first)
       defer {
         if (try? editor.windows().count) == 1,
-          (window.ax.read(kAXEditedAttribute) as? Bool) != true {
+          (window.ax.read(kAXEditedAttribute) as? Bool) != true
+        {
           _ = try? editor.validate().terminate()
         }
       }
-      let fields = try window.snapshot(depth: 10, limit: 200).filter { $0.role == kAXTextAreaRole }
+      let tree = try window.snapshotResult(depth: 10, limit: 200)
+      XCTAssertTrue(tree.complete)
+      XCTAssertFalse(try window.snapshotResult(depth: 10, limit: 1).complete)
+      let fields = tree.controls.filter { $0.role == kAXTextAreaRole }
       XCTAssertEqual(fields.count, 1)
       let field = try XCTUnwrap(fields.first)
       XCTAssertEqual(field.node.read(kAXValueAttribute) as? String, "")
       var editable = DarwinBoolean(false)
-      XCTAssertEqual(AXUIElementIsAttributeSettable(field.node, kAXValueAttribute as CFString, &editable), .success)
+      XCTAssertEqual(
+        AXUIElementIsAttributeSettable(field.node, kAXValueAttribute as CFString, &editable),
+        .success)
       XCTAssertTrue(editable.boolValue)
       if ProcessInfo.processInfo.environment["AGH_CUA_TEXTEDIT_WRITE"] == "1" {
         let identity = try WindowIdentity(window)
-        try field.replace(expected: "", newValue: "你好", beforeSend: { try identity.check() })
-        XCTAssertEqual(field.node.read(kAXValueAttribute) as? String, "你好")
+        try field.replace(
+          expected: "", newValue: "月照江心\n\n风吹灯影", beforeSend: { try identity.check() })
+        XCTAssertEqual(field.node.read(kAXValueAttribute) as? String, "月照江心\n\n风吹灯影")
       }
     }
   #endif

@@ -1,4 +1,4 @@
-#if DEBUG
+#if DEBUG || AGH_RELEASE
   import AppKit
 
   /// The interactive development path is deliberately separate from the automated
@@ -9,7 +9,12 @@
       let app = NSApplication.shared
       app.setActivationPolicy(.accessory)
       app.finishLaunching()
-      guard Bundle.main.bundleIdentifier == "ai.agnes.computer-use.debug",
+      #if AGH_RELEASE
+        let expectedIdentifier = "ai.agnes.computer-use"
+      #else
+        let expectedIdentifier = "ai.agnes.computer-use.debug"
+      #endif
+      guard Bundle.main.bundleIdentifier == expectedIdentifier,
         getppid() > 1, desktopAvailable(), Permissions.probe().ready
       else { throw Refusal.forbidden }
       let initial = FileHandle(fileDescriptor: 4)
@@ -22,7 +27,9 @@
       guard model || !candidates.isEmpty else { throw Refusal.unavailable }
       let selection: ProcessRef
       if desktop && model {
-        selection = try DesktopApproval.select(candidates, client: client)
+        selection = try DesktopApproval.select(candidates, client: client) {
+          try demand(getppid() == parent && desktopAvailable() && Permissions.probe().ready)
+        }
       } else {
         let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 420, height: 28))
         picker.addItem(withTitle: "请选择一个测试应用…")

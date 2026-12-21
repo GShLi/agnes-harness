@@ -1,0 +1,149 @@
+#if DEBUG || AGH_RELEASE
+  import CryptoKit
+  import XCTest
+
+  @testable import DesktopRuntime
+
+  final class DesktopApprovalTests: XCTestCase {
+    private let key = Curve25519.Signing.PrivateKey()
+    private let installed = DesktopOffer.App(
+      name: "Example", bundle: "org.example", identity: String(repeating: "a", count: 64),
+      strong: true, running: false)
+    private let running = DesktopOffer.App(
+      name: "Example Plus", bundle: "org.example.plus", identity: String(repeating: "b", count: 64),
+      strong: false, running: true)
+
+    private func reply(
+      _ offer: DesktopOffer, index: Int = 0, query: String? = nil,
+      extra: Object = [:]
+    ) throws -> Data {
+      var response: Object = [
+        "index": index, "mode": "step",
+        "publicKey": key.publicKey.rawRepresentation.base64EncodedString(),
+      ]
+      let subject = "\(sha(offer.data))|\(index)|step"
+      var input = "agh-desktop-v1|\(subject)"
+      if let query {
+        input = "agh-desktop-launch-v1|\(subject)|\(query)"
+        response["query"] = query
+        response["launch"] = true
+      }
+      response["signature"] = try key.signature(for: Data(input.utf8)).base64EncodedString()
+      response.merge(extra) { _, new in new }
+      return try JSONSerialization.data(withJSONObject: response)
+    }
+
+    func testBootstrapAcceptsOnlyTheCompiledHelperChannel() throws {
+      func bootstrap(_ build: String) throws -> DiagnosticSession.Bootstrap {
+        let pipe = Pipe()
+        let packet = try JSONSerialization.data(withJSONObject: [
+          "platform": "macos", "protocol": 1, "arch": "arm64", "device": "test",
+          "desktop": "fixture", "helperBuild": build, "manifestDigest": "test",
+          "contractSha256": "fixture",
+          "secret": Data(repeating: 2, count: 32).base64EncodedString(),
+        ])
+        try pipe.fileHandleForWriting.write(
+          contentsOf:
+            withUnsafeBytes(of: UInt32(packet.count).bigEndian) { Data($0) } + packet)
+        try pipe.fileHandleForWriting.close()
+        return try DiagnosticSession.readBootstrap(pipe.fileHandleForReading)
+      }
+      #if AGH_RELEASE
+        XCTAssertEqual(InstalledApp.identifier, "ai.agnes.computer-use")
+        XCTAssertNoThrow(try bootstrap("1.3.1+release"))
+        XCTAssertThrowsError(try bootstrap("1.3.1+debug"))
+      #else
+        XCTAssertEqual(InstalledApp.identifier, "ai.agnes.computer-use.debug")
+        XCTAssertNoThrow(try bootstrap("1.3.1+debug"))
+        XCTAssertThrowsError(try bootstrap("1.3.1+release"))
+      #endif
+      XCTAssertThrowsError(try bootstrap("1.3.1"))
+      XCTAssertThrowsError(try bootstrap("1.3.1+release.local"))
+    }
+
+    func testLegacyApprovalCannotLaunchEvenWithRememberedStrongIdentity() throws {
+      let offer = try DesktopOffer(apps: [installed, running])
+      let rows = try XCTUnwrap(try Wire.object(offer.data)["apps"] as? [Object])
+      XCTAssertEqual(rows.compactMap { $0["running"] as? Bool }, [false, true])
+      XCTAssertEqual(rows.last?["bundle"] as? String, "com.apple.TextEdit")
+      for index in [1, 2] {
+        XCTAssertEqual(try offer.authorize(reply(offer, index: index)) { _ in }, index)
+      }
+      for data in [
+        try reply(offer), try reply(offer, extra: ["launch": true, "query": "Example"]),
+        try reply(offer, index: 1, query: "Example Plus"),
+        try reply(offer, index: 2, query: "TextEdit"),
+        try reply(offer, query: "Example", extra: ["launch": false]),
+        try reply(offer, query: "Example", extra: ["launch": 1]),
+        try reply(offer, query: "Example", extra: ["query": "org.example"]),
+        try reply(offer, query: "Example", extra: ["path": "/tmp/Example.app"]),
+      ] {
+        XCTAssertThrowsError(
+          try offer.authorize(data) { _ in XCTFail("Invalid request reached trust") })
+      }
+    }
+
+    // Only read signed OS bundles. No workspace, running processes, or user applications.
+    func testSystemDiscoveryExcludesActiveAndOnlyOffersStrongInstallations() throws {
+      let apps = DesktopInstallation.discover(
+        limit: 255, active: ["com.apple.Safari"], domains: [.system])
+      XCTAssertFalse(apps.contains { $0.app.bundle == "com.apple.Safari" })
+      let editor = try XCTUnwrap(apps.first { $0.app.bundle == "com.apple.TextEdit" })
+      XCTAssertTrue(editor.app.strong)
+      XCTAssertEqual(editor.app.running, false)
+      XCTAssertEqual(editor.app.identity.count, 64)
+      XCTAssertTrue(apps.allSatisfy { $0.app.strong && $0.app.running == false })
+      XCTAssertEqual(Set(apps.map { $0.app.bundle }).count, apps.count)
+      XCTAssertFalse(
+        DesktopInstallation.discover(
+          limit: 255, active: ["com.apple.TextEdit"],
+          domains: [.system]
+        ).contains { $0.app.bundle == "com.apple.TextEdit" })
+    }
+
+    func testLaunchBindsNewKernelInstanceAndExactSignedInstallation() throws {
+      let opened = LaunchReceipt(pid: 12, started: 1234, identity: installed.identity)
+      func verify(
+        _ live: [LaunchReceipt], after: UInt64 = 1233, previous: Set<pid_t> = [],
+        expected: String? = nil
+      ) throws {
+        try opened.verify(
+          expected: expected ?? installed.identity, previous: previous,
+          dispatched: after, current: live)
+      }
+      try verify([opened])
+      XCTAssertThrowsError(try verify([opened], previous: [12]))
+      XCTAssertThrowsError(try verify([opened], after: 1235))
+      XCTAssertThrowsError(try verify([opened], expected: running.identity))
+      XCTAssertThrowsError(try verify([]))
+      XCTAssertThrowsError(try verify([opened, opened]))
+      XCTAssertThrowsError(
+        try verify([LaunchReceipt(pid: 12, started: 1235, identity: installed.identity)]))
+      XCTAssertThrowsError(
+        try verify([LaunchReceipt(pid: 13, started: 1234, identity: installed.identity)]))
+    }
+
+    func testLaunchRequiresUniqueQueryFreshOfferAndTrustedDesktop() throws {
+      let offer = try DesktopOffer(apps: [installed, running])
+      let valid = try reply(offer, query: " Example ")
+      XCTAssertEqual(
+        try offer.authorize(valid) { XCTAssertEqual($0, self.key.publicKey.rawRepresentation) }, 0)
+      XCTAssertThrowsError(try offer.authorize(valid) { _ in throw Refusal.forbidden })
+      for query in [
+        "", "   ", "other", "Exam", "/Applications/Example.app", String(repeating: "x", count: 129),
+      ] {
+        XCTAssertThrowsError(try offer.authorize(reply(offer, query: query)) { _ in })
+      }
+      let fresh = try DesktopOffer(apps: [installed])
+      XCTAssertThrowsError(try fresh.authorize(valid) { _ in })
+      let expired = try DesktopOffer(apps: [installed], deadline: .now)
+      XCTAssertThrowsError(try expired.authorize(reply(expired, query: "Example")) { _ in })
+      let duplicate = try DesktopOffer(apps: [installed, installed])
+      XCTAssertThrowsError(try duplicate.authorize(reply(duplicate, query: "org.example")) { _ in })
+      let weak = DesktopOffer.App(
+        name: "Weak", bundle: "org.weak", identity: installed.identity,
+        strong: false, running: false)
+      XCTAssertThrowsError(try DesktopOffer(apps: [weak]))
+    }
+  }
+#endif

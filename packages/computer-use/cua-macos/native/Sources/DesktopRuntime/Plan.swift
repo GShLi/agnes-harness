@@ -13,14 +13,39 @@ struct DevicePlan {
   let basis: Object
   let deadline: ContinuousClock.Instant
   let activity: Int
+  let creation: NewDocument?
+  let scroll: ScrollTarget?
+
+  func validateTarget() throws -> ElementState {
+    let el = try observation.element(request)
+    if let creation {
+      try creation.check(NewDocument(el, shortcut: action == "key"))
+    } else if let scroll {
+      try scroll.check(ScrollTarget(ScrollRequest(request), element: el))
+    } else if action == "type" && el.insertionPoint != el.control.insertionPoint {
+      throw Refusal.stale
+    }
+    return el
+  }
 }
 
 extension Desktop {
   static let writes = [
+    "key": "AXPress", "scroll": "AXValue",
     "invoke": "AXPress", "perform_action": "AXPress", "set_value": "AXValue",
     "select_text": "AXSelectedTextRange", "type": "AXSelectedText", "click": "AXPress",
   ]
+  static func requiresConfirmation(
+    action: String, role: String, ownedSample: Bool,
+    authorizedDesktop: Bool
+  ) -> Bool {
+    !ownedSample
+      && (!authorizedDesktop || action == "key"
+        || (["invoke", "click", "perform_action"].contains(action) && role != kAXCheckBoxRole))
+  }
+
   func prepare(_ p: Object, _ lease: String, _ epoch: Int, _ grant: Int) throws -> Object {
+    if let result = try prepareWindowPlan(p, lease, epoch, grant) { return result }
     let r = try p.object("request")
     let basis = try p.object("basis")
     try basis.fields(["kind", "observation", "rev", "validUntilTick"])
@@ -31,7 +56,10 @@ extension Desktop {
       basis["kind"] as? String == "observation", basis["observation"] as? String == obs.id,
       (basis["rev"] as? NSDictionary)?.isEqual(to: obs.rev) == true, desktopAvailable()
     else { throw Refusal.stale }
+    let activity = access.activity
     let el = try obs.element(r)
+    var creation: NewDocument?
+    var scroll: ScrollTarget?
     let common: Set<String> = ["action", "target", "observation", "element"]
     switch action {
     case "invoke": try r.fields(common)
@@ -41,21 +69,39 @@ extension Desktop {
         el.action == r["actionRef"] as? String && el.schema == r["schemaRevision"] as? String)
     case "click":
       try r.fields(common.union(["count", "button", "interaction"]))
-      try demand(r["button"] as? String == "left" && r["count"] as? Int == 1)
-    case "set_value": try r.fields(common.union(["textRef"]))
+      try demand(
+        r["button"] as? String == "left" && r["interaction"] as? String == "background"
+          && r.number("count") == 1)
+    case "key":
+      try NewDocument.validateShortcut(r)
+      creation = try NewDocument(el, shortcut: true)
+    case "scroll":
+      scroll = try ScrollTarget(ScrollRequest(r), element: el)
+    case "set_value":
+      try r.fields(common.union(["textRef"]))
+      _ = try r.string("textRef")
     case "type":
       try r.fields(common.union(["textRef", "interaction"]))
+      _ = try r.string("textRef")
+      try demand(r["interaction"] as? String == "background")
       try demand(el.insertionPoint != nil && el.control.insertionPoint == el.insertionPoint)
     case "select_text":
       try r.fields(common.union(["textRef", "selection"]))
       try demand(r["textRef"] as? String == el.id)
     default: throw Refusal.forbidden
     }
-    if mechanism == "AXPress" {
-      try demand(el.pressed && el.control.role == kAXCheckBoxRole && el.value != nil)
-    } else {
-      guard el.control.role == kAXTextAreaRole, el.enabled, let value = el.value,
-        value.utf8.count <= 65536, action != "set_value" || value.isEmpty
+    if ["invoke", "click", "perform_action"].contains(action) {
+      if el.control.role == kAXCheckBoxRole {
+        try demand(el.pressed && el.value != nil)
+      } else {
+        try demand(action != "perform_action")
+        creation = try NewDocument(el, shortcut: false)
+      }
+    } else if ["type", "set_value", "select_text"].contains(action) {
+      guard el.enabled, let value = el.value,
+        TextWrite.allowed(
+          role: el.control.role, subrole: try el.control.node.subrole(),
+          value: value, action: action)
       else { throw Refusal.forbidden }
     }
     plans = plans.filter { $0.value.deadline > .now }
@@ -66,7 +112,8 @@ extension Desktop {
     plans[id] = DevicePlan(
       lease: lease, epoch: epoch, operation: try p.string("operationId"), version: version,
       mechanism: mechanism, action: action, observation: obs, request: r, basis: basis,
-      deadline: min(.now + .milliseconds(duration), obs.expires), activity: access.activity)
+      deadline: min(.now + .milliseconds(duration), obs.expires), activity: activity,
+      creation: creation, scroll: scroll)
     return [
       "planId": id, "planRevision": version, "capabilityRevision": 1, "basis": basis,
       "helperBuild": build,
@@ -79,6 +126,7 @@ extension Desktop {
   func execute(_ p: Object, _ lease: String, _ connection: String, _ headerAction: String) throws
     -> Object
   {
+    if let result = try executeWindowPlan(p, lease, connection, headerAction) { return result }
     try p.fields(
       [
         "actionId", "operationId", "effectId", "subjectRevision", "cancelEpoch", "token", "planId",
@@ -94,48 +142,55 @@ extension Desktop {
       (p["basis"] as? NSDictionary)?.isEqual(to: plan.basis) == true,
       observations[plan.observation.target]?.id == plan.observation.id
     else { throw Refusal.stale }
-    let binding = [
-      "agh-execute-v1", connection, lease, id, plan.version, plan.operation, effect, actionID,
-      try p.string("subjectRevision"), String(plan.epoch), sha(Data((content ?? "").utf8)),
-    ]
-    let signed = Data(binding.joined(separator: "\u{0}").utf8)
-    guard let raw = Data(base64Encoded: try p.string("token")),
-      HMAC<SHA256>.isValidAuthenticationCode(raw, authenticating: signed, using: key)
-    else { throw Refusal.forbidden }
+    try verifyToken(
+      p, connection, lease, id, plan.version, plan.operation, effect, actionID, plan.epoch, content)
     if plan.action == "type" || plan.action == "set_value" {
-      guard let content, !content.isEmpty, content.utf8.count <= 4096 else {
-        throw Refusal.forbidden
-      }
-      if plan.action == "type" {
-        try demand(content.rangeOfCharacter(from: .controlCharacters) == nil)
-      }
+      guard let content else { throw Refusal.forbidden }
+      try TextWrite.validate(content)
     } else {
       try demand(p["content"] == nil)
     }
-    #if DEBUG
-      if !ownedSample && !authorizedDesktop {
-        try demand(LocalPairing.approve(plan, content: content))
+    var activity = plan.activity
+    #if DEBUG || AGH_RELEASE
+      let anchor = try plan.validateTarget()
+      if Self.requiresConfirmation(
+        action: plan.action, role: anchor.control.role,
+        ownedSample: ownedSample, authorizedDesktop: authorizedDesktop)
+      {
+        try access.check(lease, plan.epoch)
+        try demand(access.activity == activity && plan.deadline > .now)
+        let review =
+          plan.creation.map {
+            "即将按下 \($0.role)「\($0.label)」，在此应用中新建空白文稿或备忘录。应用可能自动保存并同步。"
+          } ?? content
+        try demand(LocalPairing.approve(plan, content: review))
+        // Count only the confirmation click. Extra input invalidates the plan.
+        activity += 1
       }
     #else
       throw Refusal.unavailable
     #endif
-    // The confirmation click is user activity. Sample the counter after approval,
-    // before revalidating the selected control and dispatching the action.
-    let activity = ownedSample ? plan.activity : access.activity
-    let el = try plan.observation.element(plan.request)
-    if plan.action == "type" && el.insertionPoint != el.control.insertionPoint {
-      throw Refusal.stale
-    }
+    try demand(access.activity == activity)
+    let el = try plan.validateTarget()
     try demand(desktopAvailable() && Permissions.probe().ready && plan.deadline > .now)
+    let dispatchActivity = activity
     let beforeSend = { [access] in
+      _ = try plan.validateTarget()
       try demand(
         desktopAvailable() && Permissions.probe().ready
           && plan.deadline > .now)
-      try access.checkDispatch(lease, epoch: plan.epoch, action: actionID, activity: activity)
+      try access.checkDispatch(
+        lease, epoch: plan.epoch, action: actionID, activity: dispatchActivity)
     }
     let send: () -> Bool = {
       do {
-        if plan.mechanism == "AXPress" {
+        if let creation = plan.creation {
+          return try creation.send(in: plan.observation, beforeSend: beforeSend)
+        }
+        if let scroll = plan.scroll {
+          return try scroll.send(beforeSend: beforeSend)
+        }
+        if el.control.role == kAXCheckBoxRole && plan.mechanism == "AXPress" {
           try el.control.invoke(beforeSend: beforeSend)
           guard let newValue = ElementState(el.control).value else { return false }
           return newValue != el.value
@@ -174,5 +229,22 @@ extension Desktop {
       "effect": confirmed ? "confirmed" : "unknown",
       "business": "not_applicable", "cleanup": "clear", "next": confirmed ? "continue" : "verify",
     ]
+  }
+}
+
+extension Desktop {
+  func verifyToken(
+    _ p: Object, _ connection: String, _ lease: String, _ id: String,
+    _ version: String, _ operation: String, _ effect: String, _ actionID: String,
+    _ epoch: Int, _ content: String?
+  ) throws {
+    let binding = [
+      "agh-execute-v1", connection, lease, id, version, operation, effect, actionID,
+      try p.string("subjectRevision"), String(epoch), sha(Data((content ?? "").utf8)),
+    ]
+    let signed = Data(binding.joined(separator: "\u{0}").utf8)
+    guard let raw = Data(base64Encoded: try p.string("token")),
+      HMAC<SHA256>.isValidAuthenticationCode(raw, authenticating: signed, using: key)
+    else { throw Refusal.forbidden }
   }
 }

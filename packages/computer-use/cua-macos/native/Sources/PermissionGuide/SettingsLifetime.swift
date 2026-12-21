@@ -1,4 +1,4 @@
-#if DEBUG
+#if DEBUG || AGH_RELEASE
   import Foundation
 
   // A minimized window or a window in another Space still has a window ID.

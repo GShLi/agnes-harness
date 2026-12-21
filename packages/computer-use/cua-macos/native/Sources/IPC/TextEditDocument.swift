@@ -1,4 +1,4 @@
-#if DEBUG
+#if DEBUG || AGH_RELEASE
   import AppKit
 
   enum TextEditDocument {
@@ -19,7 +19,8 @@
       config.promptsUserIfNeeded = false
       var opened: NSRunningApplication?
       var finished = false
-      NSWorkspace.shared.open([file], withApplicationAt: editor, configuration: config) { app, error in
+      NSWorkspace.shared.open([file], withApplicationAt: editor, configuration: config) {
+        app, error in
         DispatchQueue.main.async {
           if error == nil { opened = app }
           finished = true
@@ -37,7 +38,8 @@
         if let windows = try? process.windows(), windows.count == 1,
           let document = windows[0].ax.read(kAXDocumentAttribute) as? String,
           let url = URL(string: document), url.isFileURL,
-          url.resolvingSymlinksInPath().path == file.resolvingSymlinksInPath().path {
+          url.resolvingSymlinksInPath().path == file.resolvingSymlinksInPath().path
+        {
           return process
         }
         RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))

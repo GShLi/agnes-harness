@@ -1,4 +1,4 @@
-#if DEBUG
+#if DEBUG || AGH_RELEASE
   import AppKit
   import Darwin
   import Foundation
@@ -45,7 +45,11 @@
         "contractSha256", "secret",
       ])
       let config = try JSONDecoder().decode(Bootstrap.self, from: bytes)
-      try demand(config.secret.count == 32 && config.helperBuild.hasSuffix("+debug"))
+      #if AGH_RELEASE
+        try demand(config.secret.count == 32 && config.helperBuild.hasSuffix("+release"))
+      #else
+        try demand(config.secret.count == 32 && config.helperBuild.hasSuffix("+debug"))
+      #endif
       return config
     }
     public static func run(

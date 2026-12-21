@@ -1,11 +1,15 @@
-#if DEBUG
+#if DEBUG || AGH_RELEASE
   import Foundation
   import Security
 
   // A local guide may also be opened by Finder. The CLI checks its own receipt
   // separately. Never take an app path, identity or requirement from the caller.
   struct InstalledApp {
-    static let identifier = "ai.agnes.computer-use.debug"
+    #if AGH_RELEASE
+      static let identifier = "ai.agnes.computer-use"
+    #else
+      static let identifier = "ai.agnes.computer-use.debug"
+    #endif
     private let app: URL
     private let executable: URL
     private let bundleFile: FileID
@@ -66,7 +70,13 @@
         SecCodeCopySelf(flags, &running) == errSecSuccess, let running
       else { return false }
       let hex = hash.map { String(format: "%02x", $0) }.joined()
-      let rule = "identifier \"\(Self.identifier)\" and cdhash H\"\(hex)\""
+      #if AGH_RELEASE
+        let prefix =
+          "anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and "
+      #else
+        let prefix = ""
+      #endif
+      let rule = prefix + "identifier \"\(Self.identifier)\" and cdhash H\"\(hex)\""
       guard SecRequirementCreateWithString(rule as CFString, flags, &requirement) == errSecSuccess,
         let requirement
       else { return false }

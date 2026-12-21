@@ -1,4 +1,4 @@
-#if DEBUG
+#if DEBUG || AGH_RELEASE
   import AppKit
   import SwiftUI
 

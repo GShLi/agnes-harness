@@ -9,11 +9,25 @@ struct Frame {
   let width, height: Int
 }
 
+enum CaptureSource {
+  case sample(reveal: CGRect?)
+  case authorized(WindowIdentity, PixelInspection)
+
+  var reveal: CGRect? {
+    switch self {
+    case .sample(let reveal): return reveal
+    case .authorized(_, let inspection): return inspection.reveal
+    }
+  }
+}
+
 extension WindowRef {
-  private func resolve() async throws -> SCWindow {
+  private func resolve(_ source: CaptureSource, check: () throws -> Void) async throws -> SCWindow {
+    try check()
     guard CGPreflightScreenCaptureAccess() else { throw Refusal.forbidden }
     let content = try await SCShareableContent.excludingDesktopWindows(
       true, onScreenWindowsOnly: false)
+    try check()
     try validate()
     guard let pos = ax.read(kAXPositionAttribute), CFGetTypeID(pos) == AXValueGetTypeID(),
       let size = ax.read(kAXSizeAttribute), CFGetTypeID(size) == AXValueGetTypeID(),
@@ -31,14 +45,27 @@ extension WindowRef {
     guard candidates.count == 1, let match = candidates.first, match.isOnScreen else {
       throw Refusal.ambiguous
     }
+    if case .authorized(let identity, _) = source {
+      guard match.owningApplication?.bundleIdentifier == owner.bundle,
+        CFEqual(identity.window.ax, ax), identity.rect == match.frame,
+        identity.title == match.title, match.windowID != kCGNullWindowID
+      else { throw Refusal.stale }
+      try WindowLayer.requireVisible(id: match.windowID, pid: owner.pid, bounds: bounds)
+    }
+    try check()
     return match
   }
 
-  func capture(maxEdge: Int, reveal: CGRect?) async throws -> Frame {
+  private func capture(maxEdge: Int, policy: CaptureSource, check: () throws -> Void) async throws
+    -> Frame
+  {
     guard (8...1456).contains(maxEdge) else { throw Refusal.forbidden }
-    let source = try await resolve()
+    let source = try await resolve(policy, check: check)
     let filter = SCContentFilter(desktopIndependentWindow: source)
     let bounds = source.frame
+    guard bounds.isFiniteRect, !bounds.isEmpty, filter.pointPixelScale.isFinite,
+      filter.pointPixelScale > 0
+    else { throw Refusal.unavailable }
     let scale = min(
       CGFloat(filter.pointPixelScale), CGFloat(maxEdge) / max(bounds.width, bounds.height))
     let config = SCStreamConfiguration()
@@ -48,19 +75,30 @@ extension WindowRef {
     config.showsCursor = false
     config.capturesAudio = false
     config.ignoreShadowsSingleWindow = true
+    if case .authorized(let identity, let inspection) = policy {
+      try inspection.verify(PixelInspection(identity, check: check))
+      try WindowLayer.requireVisible(id: source.windowID, pid: owner.pid, bounds: bounds)
+    }
     try Task.checkCancellation()
+    try check()
     let start = ContinuousClock.now
     let image = try await SCScreenshotManager.captureImage(
       contentFilter: filter, configuration: config)
-    let after = try await resolve()
+    try check()
+    let after = try await resolve(policy, check: check)
     try Task.checkCancellation()
     guard after.windowID == source.windowID, after.frame == bounds, after.title == source.title,
       ContinuousClock.now < start + .seconds(3), image.width == config.width,
       image.height == config.height,
       hasContent(image)
     else { throw Refusal.unavailable }
+    if case .authorized(let identity, let inspection) = policy {
+      try inspection.verify(PixelInspection(identity, check: check))
+      try WindowLayer.requireVisible(id: source.windowID, pid: owner.pid, bounds: bounds)
+    }
+    try check()
     let safe: CGImage
-    if let reveal {
+    if let reveal = policy.reveal {
       safe = try maskedWindow(image, bounds: bounds, reveal: reveal)
     } else {
       safe = image
@@ -68,6 +106,8 @@ extension WindowRef {
     guard let png = NSBitmapImageRep(cgImage: safe).representation(using: .png, properties: [:]),
       png.count <= 4 * 1024 * 1024
     else { throw Refusal.unavailable }
+    try check()
+    guard ContinuousClock.now < start + .seconds(3) else { throw Refusal.stale }
     return Frame(
       window: source.windowID, bounds: bounds, captured: start, png: png, width: image.width,
       height: image.height)
@@ -91,20 +131,31 @@ func hasContent(_ image: CGImage) -> Bool {
 // bounded result. The independent control reader can still revoke the lease.
 extension WindowRef {
   private final class ResultBox {
-    var frame: Frame?
+    var result: Result<Frame, Error>?
     let done = DispatchSemaphore(value: 0)
   }
-  func captureBlocking(maxEdge: Int, reveal: CGRect?) throws -> Frame {
+  func captureBlocking(
+    maxEdge: Int, policy: CaptureSource, check: @escaping () throws -> Void
+  ) throws -> Frame {
     let box = ResultBox()
     let task = Task.detached {
       defer { box.done.signal() }
-      box.frame = try? await self.capture(maxEdge: maxEdge, reveal: reveal)
+      do {
+        let frame = try await self.capture(maxEdge: maxEdge, policy: policy) {
+          try Task.checkCancellation()
+          try check()
+        }
+        box.result = .success(frame)
+      } catch {
+        box.result = .failure(error)
+      }
     }
     defer { task.cancel() }
-    guard box.done.wait(timeout: .now() + 3.5) == .success, let result = box.frame else {
+    guard box.done.wait(timeout: .now() + 3.5) == .success, let result = box.result else {
       throw Refusal.unavailable
     }
-    return result
+    try check()
+    return try result.get()
   }
 }
 
@@ -124,7 +175,9 @@ func maskedWindow(_ image: CGImage, bounds: CGRect, reveal: CGRect) throws -> CG
     x: (reveal.minX - bounds.minX) * xScale, y: (bounds.maxY - reveal.maxY) * yScale,
     width: reveal.width * xScale, height: reveal.height * yScale
   ).insetBy(dx: 2, dy: 2)
-  guard !visible.isEmpty else { throw Refusal.forbidden }
+  guard visible.isFiniteRect, !visible.isEmpty, extent.contains(visible) else {
+    throw Refusal.forbidden
+  }
   canvas.setFillColor(gray: 0.2, alpha: 1)
   canvas.fill(extent)
   canvas.clip(to: visible)
