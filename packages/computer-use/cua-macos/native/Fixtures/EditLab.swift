@@ -7,7 +7,7 @@ app.setActivationPolicy(.regular)
 app.finishLaunching()
 func document(_ name: String, x: CGFloat) -> (NSWindow, NSTextView, NSTextView) {
   let window = NSWindow(
-    contentRect: NSRect(x: x, y: 200, width: 360, height: 210),
+    contentRect: NSRect(x: x, y: 200, width: 360, height: 268),
     styleMask: [.titled], backing: .buffered, defer: false)
   window.title = name
   window.isReleasedWhenClosed = false
@@ -20,6 +20,13 @@ func document(_ name: String, x: CGFloat) -> (NSWindow, NSTextView, NSTextView) 
   }
   let title = area("Heading", 110)
   let body = area("Body", 12)
+  let level = NSSlider(value: 2, minValue: 0, maxValue: 10, target: nil, action: nil)
+  level.frame = NSRect(x: 12, y: 220, width: 140, height: 30)
+  level.setAccessibilityLabel("Level")
+  let box = NSButton(checkboxWithTitle: "Option", target: nil, action: nil)
+  box.frame = NSRect(x: 180, y: 220, width: 146, height: 30)
+  window.contentView?.addSubview(level)
+  window.contentView?.addSubview(box)
   window.orderBack(nil)
   return (window, title, body)
 }

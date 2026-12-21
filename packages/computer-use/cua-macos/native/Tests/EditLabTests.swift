@@ -74,13 +74,19 @@ final class EditLabTests: XCTestCase {
       XCTAssertEqual(fields.count, 1)
       return try XCTUnwrap(fields.first)
     }
-    func prepare(_ obs: Observation, _ element: ElementState, _ action: String) throws -> Object {
+    func prepare(
+      _ obs: Observation, _ element: ElementState, _ action: String, fields: Object? = nil
+    ) throws -> Object {
       var request: Object = [
         "action": action, "target": obs.target, "observation": obs.id, "element": element.id,
         "textRef": action == "select_text" ? element.location : ref(),
       ]
       if action == "type" { request["interaction"] = "background" }
       if action == "select_text" { request["selection"] = "cursor_after" }
+      if let fields {
+        request["textRef"] = nil
+        request.merge(fields) { _, value in value }
+      }
       let basis: Object = [
         "kind": "observation", "observation": obs.id, "rev": obs.rev, "validUntilTick": 10000,
       ]
@@ -109,7 +115,45 @@ final class EditLabTests: XCTestCase {
     }
 
     let other = try capture("Other")
+    let controls = try capture("Target")
+    let level = try XCTUnwrap(controls.elements.first { $0.control.role == kAXSliderRole })
+    let box = try XCTUnwrap(controls.elements.first { $0.control.role == kAXCheckBoxRole })
+    var query: Object = [
+      "action": "list_actions", "target": controls.target, "observation": controls.id,
+      "element": box.id,
+    ]
+    let response = try desktop.observe(query, 1, ["ax"], 1, "lab")
+    let catalog = try XCTUnwrap(response.payload as? Object).object("data")
+    let entry = try XCTUnwrap((catalog["actions"] as? [Object])?.first)
+    query["action"] = "get_action_schema"
+    query["actionRef"] = try entry.string("actionRef")
+    let schema = try desktop.observe(query, 1, ["ax"], 1, "lab")
+    let revision = try XCTUnwrap(schema.payload as? Object).object("data").string("schemaRevision")
+    var params: Object = ["actionRef": try entry.string("actionRef"), "schemaRevision": revision]
+    XCTAssertThrowsError(try prepare(controls, level, "perform_action", fields: params))
+    let press = try prepare(controls, box, "perform_action", fields: params)
+    XCTAssertEqual(try execute(press).string("effect"), "confirmed")
+    let wait: Object = [
+      "action": "wait", "target": controls.target, "after": controls.id, "timeoutMs": 1500,
+    ]
+    let delta = try desktop.observe(wait, 1, ["ax"], 1, "lab")
+    XCTAssertEqual(try XCTUnwrap(delta.payload as? Object).object("data")["changed"] as? Bool, true)
+    XCTAssertThrowsError(try prepare(controls, box, "perform_action", fields: params))
+    let next = try capture("Target")
+    let current = try XCTUnwrap(next.elements.first { $0.control.role == kAXSliderRole })
+    let freshBox = try XCTUnwrap(next.elements.first { $0.control.role == kAXCheckBoxRole })
+    params["actionRef"] = freshBox.action
+    XCTAssertThrowsError(try prepare(next, freshBox, "perform_action", fields: params))
+    XCTAssertThrowsError(try prepare(next, current, "set_value", fields: ["value": 11]))
+    let adjust = try prepare(next, current, "set_value", fields: ["value": 7])
+    XCTAssertEqual(try execute(adjust).string("effect"), "confirmed")
+    let otherNow = try capture("Other")
+    XCTAssertEqual(
+      otherNow.elements.first { $0.control.role == kAXSliderRole }?.catalog.setting,
+      .range(0, 10, 2))
     let first = try capture("Target")
+    XCTAssertEqual(
+      first.elements.first { $0.control.role == kAXSliderRole }?.catalog.setting, .range(0, 10, 7))
     XCTAssertEqual(try field(first, "Heading").row["edit"] as? String, "set_value")
     XCTAssertThrowsError(try prepare(first, field(other), "set_value"))
     let stale = try prepare(first, field(first), "set_value")

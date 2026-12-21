@@ -8,7 +8,8 @@ enum MacRequest {
     let anchor: Set<String> = ["action", "target", "observation", "element"]
     func fields(_ required: Set<String>, _ optional: Set<String> = []) throws {
       try r.fields(required, optional)
-      for name in required.intersection([
+      for name in Set(r.keys).intersection([
+        "optionRef", "prefixRef", "suffixRef",
         "target", "app", "instance", "observation", "element", "textRef", "actionRef",
         "schemaRevision", "after",
       ]) {
@@ -38,7 +39,16 @@ enum MacRequest {
       let mode = try r.string("mode")
       try demand(["ax", "vision", "som"].contains(mode))
       var options: Set<String> = mode == "vision" ? [] : ["depth", "limit"]
-      if mode != "ax" { options.insert("maxEdge") }
+      if mode == "ax" {
+        options.formUnion(["includeMenu", "locate"])
+        if r["locate"] != nil { _ = try TextLocations.spans(r["locate"]) }
+        if r["includeMenu"] != nil {
+          guard let n = r["includeMenu"] as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID()
+          else { throw Refusal.forbidden }
+        }
+      } else {
+        options.insert("maxEdge")
+      }
       try fields(["action", "target", "mode"], options)
       for (key, range) in ["depth": 1...12, "limit": 1...200, "maxEdge": 8...1456]
       where r[key] != nil {
@@ -52,10 +62,17 @@ enum MacRequest {
     case ("observe", "get_action_schema"): try fields(anchor.union(["actionRef"]))
     case ("prepare", "show_window"), ("prepare", "focus_app"): try fields(["action", "target"])
     case ("prepare", "perform_action"): try fields(anchor.union(["actionRef", "schemaRevision"]))
-    case ("prepare", "set_value"): try fields(anchor.union(["textRef"]))
+    case ("prepare", "set_value"):
+      if r["value"] != nil {
+        try fields(anchor.union(["value"]))
+        guard let n = r["value"] as? NSNumber, abs(n.doubleValue) <= 9_007_199_254_740_991
+        else { throw Refusal.forbidden }
+      } else {
+        try fields(anchor.union([r["optionRef"] == nil ? "textRef" : "optionRef"]))
+      }
     case ("prepare", "type"): try fields(anchor.union(["textRef", "interaction"]))
     case ("prepare", "select_text"):
-      try fields(anchor.union(["textRef", "selection"]))
+      try fields(anchor.union(["textRef", "selection"]), ["prefixRef", "suffixRef"])
       try demand(["text", "cursor_before", "cursor_after"].contains(try r.string("selection")))
     case ("prepare", "click"):
       try fields(anchor.union(["interaction", "count", "button"]))

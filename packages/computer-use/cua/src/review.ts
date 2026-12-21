@@ -60,10 +60,17 @@ function permitted(c: Capability, f: TargetFacts) {
 function eligible(c: Capability, f: TargetFacts) {
   return permitted(c, f) && c.status === 'supported' && c.canRequest && c.canExecute
 }
+function macSetter(limits: Capability['limits'], r: Extract<Request, { action: 'set_value' }>) {
+  if (limits.booleanOnly === 1 && !('value' in r && typeof r.value === 'boolean')) return false
+  if (limits.numberOnly === 1 && !('value' in r && typeof r.value === 'number')) return false
+  if (limits.optionOnly === 1 && !('optionRef' in r)) return false
+  return 'textRef' in r ? limits.scalarOnly !== 1 : !limits.textBytes || limits.scalarOnly === 1
+}
 function match(c: Capability, r: Request, f: TargetFacts, plan?: Plan) {
   return (
     eligible(c, f) &&
     c.action === r.action &&
+    (r.action !== 'set_value' || c.backend !== 'macos' || macSetter(c.limits, r)) &&
     (c.ensureRunning === undefined || (r.action === 'get_app' && c.ensureRunning === r.ensureRunning)) &&
     c.variant === variant(r) &&
     (!c.observation ||

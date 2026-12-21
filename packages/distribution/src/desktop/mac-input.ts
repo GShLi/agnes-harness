@@ -120,6 +120,8 @@ export function macInput() {
           timer.unref()
         }
       }
+      // Scalar setters never carry content. They consume any prior draft too.
+      if (r.action === 'set_value' && !('textRef' in r)) return
       if (r.action !== 'set_value' && r.action !== 'type') return
       if (
         !previous ||

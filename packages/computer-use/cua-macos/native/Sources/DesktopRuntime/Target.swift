@@ -60,9 +60,13 @@ struct ElementState {
   let rawLabel: String?
   let value: String?
   let pressed: Bool
+  let scrollBars: [String: ScrollBar]
+  let catalog: AXCatalog
+  let optionIDs: [String]
   let frame: CGRect?
   let text: TextContext?
   let location = ref()
+  var locations = TextLocations("")
   var insertionPoint: Int? { text?.caret }
   init(_ control: Control) {
     self.control = control
@@ -75,8 +79,10 @@ struct ElementState {
       // Never infer emptiness from a failed AX read, or publish a location
       // reference for an unknown subrole or protected field.
       let plain = (try? control.plainTextField(label: rawLabel ?? "")) == true
-      value = plain ? (control.role == kAXTextAreaRole
-        ? control.textAreaValue : node.read(kAXValueAttribute) as? String) : nil
+      value =
+        plain
+        ? (control.role == kAXTextAreaRole
+          ? control.textAreaValue : node.read(kAXValueAttribute) as? String) : nil
       if enabled, let value, value.utf8.count <= 65536 {
         text = try? TextContext(control, value: value)
       } else {
@@ -88,15 +94,33 @@ struct ElementState {
       value = (raw as? String) ?? (raw as? NSNumber)?.stringValue
     }
     pressed = enabled && node.actions().contains(kAXPressAction)
+    scrollBars = ScrollBar.read(control)
+    catalog = AXCatalog(control, enabled: enabled, pressed: pressed, label: label)
+    if case .options(let options, _) = catalog.setting {
+      optionIDs = options.map { _ in ref() }
+    } else {
+      optionIDs = []
+    }
     frame = node.bounds
   }
   var row: Object {
     var result: Object = [
       "element": id, "role": control.role, "enabled": enabled, "label": label,
-      "actions": pressed ? [action] : [],
+      "actions": catalog.command == nil ? [] : [action], "depth": control.depth,
     ]
+    if [kAXCheckBoxRole, kAXRadioButtonRole].contains(control.role), let value,
+      value == "0" || value == "1"
+    {
+      result["checked"] = value == "1"
+    }
+    if let command = catalog.command, command.name != "AXPress" {
+      result["expanded"] = command.before
+    }
     if let text {
-      if control.role == kAXTextAreaRole, let value, !value.isEmpty { result["textRef"] = location }
+      if let value, !value.isEmpty {
+        result["textRef"] = location
+        if !locations.fragments.isEmpty { result["locations"] = locations.rows }
+      }
       if let purpose = text.purpose { result["edit"] = purpose }
     }
     return result
@@ -114,7 +138,7 @@ struct ElementState {
     }
     guard control.node.read(kAXRoleAttribute) as? String == control.role,
       latest.rawLabel == rawLabel, latest.enabled == enabled, latest.frame == frame,
-      latest.pressed == pressed,
+      latest.pressed == pressed, latest.catalog == catalog, latest.scrollBars == scrollBars,
       latest.value?.utf8.map({ $0 }) == value?.utf8.map({ $0 })
     else { throw Refusal.stale }
   }
@@ -131,6 +155,8 @@ struct Observation {
   let expires: ContinuousClock.Instant
   let editor: CreatedEditor?
   let restrictedWrite: Bool
+  let context: AXContext
+  let complete: Bool
   var submission: Submission?
   var rev: Object {
     var result: Object = revision
@@ -150,8 +176,15 @@ struct Observation {
       else { throw Refusal.stale }
       element = found
     }
-    let editing = ["set_value", "type", "select_text"].contains(request["action"] as? String ?? "")
+    let editing =
+      request["textRef"] != nil
+      && ["set_value", "type", "select_text"].contains(request["action"] as? String ?? "")
     try element.validate(editing: editing)
+    if element.catalog.command != nil || element.catalog.setting != nil
+      || request["action"] as? String == "scroll"
+    {
+      try context.check(window.window)
+    }
     return element
   }
 }
@@ -199,6 +232,33 @@ struct ScrollRequest {
   }
 }
 
+struct ScrollBar: Equatable {
+  let node: AXUIElement
+  let position, step: Double
+
+  static func read(_ control: Control) -> [String: Self] {
+    guard control.role == kAXScrollAreaRole else { return [:] }
+    let window = control.window
+    var bars = [String: Self]()
+    for key in [kAXHorizontalScrollBarAttribute, kAXVerticalScrollBarAttribute] {
+      guard let bar = control.node.element(key), bar.belongs(to: window.owner.pid),
+        bar.same(kAXWindowAttribute, window.ax),
+        bar.read(kAXRoleAttribute) as? String == kAXScrollBarRole,
+        bar.writable(kAXValueAttribute), let position = bar.scrollPosition
+      else { continue }
+      do {
+        // Native scrollers can expose normalized progress without a unit.
+        let raw = try bar.checkedRead(kAXValueIncrementAttribute)
+        guard let step = raw == nil ? 0.01 : AXSetting.number(raw), step > 0, step <= 1 else {
+          continue
+        }
+        bars[key] = Self(node: bar, position: position, step: step)
+      } catch { continue }
+    }
+    return bars
+  }
+}
+
 struct ScrollTarget {
   let area: AXUIElement
   let bar: AXUIElement
@@ -206,21 +266,12 @@ struct ScrollTarget {
 
   init(_ request: ScrollRequest, element: ElementState) throws {
     area = element.control.node
-    let window = element.control.window
     let attribute =
       request.horizontal ? kAXHorizontalScrollBarAttribute : kAXVerticalScrollBarAttribute
-    guard element.control.role == kAXScrollAreaRole,
-      let bar = area.element(attribute), bar.belongs(to: window.owner.pid),
-      bar.same(kAXWindowAttribute, window.ax),
-      bar.read(kAXRoleAttribute) as? String == kAXScrollBarRole,
-      let start = bar.scrollPosition
-    else { throw Refusal.forbidden }
-    self.bar = bar
-    self.start = start
-    // Use the control's own unit where available. Native scrollers without
-    // AXValueIncrement expose only normalized progress, not a pixel offset.
-    let step = (bar.read(kAXValueIncrementAttribute) as? NSNumber)?.doubleValue ?? 0.01
-    end = try request.destination(from: start, increment: step)
+    guard let observed = element.scrollBars[attribute] else { throw Refusal.forbidden }
+    bar = observed.node
+    start = observed.position
+    end = try request.destination(from: start, increment: observed.step)
   }
 
   func check(_ current: ScrollTarget) throws {
@@ -231,7 +282,11 @@ struct ScrollTarget {
 
   func send(beforeSend: () throws -> Void) throws -> Bool {
     try bar.write(kAXValueAttribute, NSNumber(value: end), beforeSend: beforeSend)
-    guard let actual = bar.scrollPosition else { return false }
+    guard let actual = bar.scrollPosition,
+      [kAXHorizontalScrollBarAttribute, kAXVerticalScrollBarAttribute].contains(where: {
+        area.same($0, bar)
+      })
+    else { return false }
     return Self.confirmed(from: start, to: end, actual: actual)
   }
 

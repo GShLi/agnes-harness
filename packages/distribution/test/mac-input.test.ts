@@ -45,6 +45,16 @@ it('issues a single-use input for one current turn, window, observation and blan
     const write = captureInput()
     expect(() => drafts.prepare('use', { ...write, ...patch }, prompt)).toThrow('NO_DRAFT')
   }
+  for (const scalar of [{ value: true }, { value: 3 }, { optionRef: 'choice' }]) {
+    const old = captureInput()
+    drafts.prepare(
+      'scalar',
+      { action: 'set_value', target: 'w', element: 'box', observation: 'o', ...scalar },
+      prompt,
+    )
+    expect(() => drafts.content('scalar', old.textRef)).toThrow('NO_DRAFT')
+    expect(() => drafts.prepare('use', old, prompt)).toThrow('NO_DRAFT')
+  }
   const old = captureInput()
   expect(() => drafts.prepare('use', old, { ...prompt, seq: 6 })).toThrow('NO_DRAFT')
   for (const target of ['other', 'unknown', undefined]) {
@@ -372,12 +382,16 @@ it('intersects live editor IDs with draft, approval, pixel consent and the unres
             canExecute: false,
             reason: 'BLOCKED',
           },
+          { ...base, action: 'set_value', elements: ['scalar'], observation: 'o', limits: { scalarOnly: 1 } },
         ],
       },
       device,
       { ...context, writesAllowed, vision },
     )
   const before = inspect()
+  expect(before.items[5]).toMatchObject({ canExecute: true, elements: ['scalar'] })
+  expect(inspect(false).items[5]).toMatchObject({ canExecute: false, reason: 'VERIFY_REQUIRED' })
+  expect(inspect(true, true).items[5]).toMatchObject({ canExecute: false, reason: 'USER_BUSY' })
   expect(before.items.slice(0, 4)).toMatchObject([
     { canExecute: false, reason: 'NO_DRAFT' },
     { canExecute: false, canRequest: true, reason: 'PIXEL_CONSENT_REQUIRED' },

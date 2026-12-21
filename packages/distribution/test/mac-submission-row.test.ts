@@ -81,6 +81,7 @@ it.each([
   ['app', 'invoke', 'partial'],
   ['step', 'invoke', 'noIntent'],
   ['step', 'invoke', 'ordinary'],
+  ['step', 'set_value', 'ordinary'],
 ] as const)(
   'runs %s %s through admission, permit and private observation (%s)',
   async (mode, action, scenario) => {
@@ -117,6 +118,7 @@ it.each([
       {
         ...base,
         action,
+        ...(action === 'set_value' ? { limits: { scalarOnly: 1, booleanOnly: 1 } } : {}),
         observation: 'obs',
         revision,
         elements: [draft.submit],
@@ -273,6 +275,7 @@ it.each([
       const request = {
         ...press,
         action,
+        ...(action === 'set_value' ? { value: true } : {}),
         ...(action === 'click'
           ? { count: 1, button: 'left', interaction: 'background' }
           : action === 'perform_action'

@@ -73,7 +73,9 @@ struct AXTreeReader<Node: Equatable> {
     }
   }
 
-  private func children(_ node: Node, room: Int, budget: AXReadBudget, required: Bool = false)
+  private func children(
+    _ node: Node, room: Int, budget: AXReadBudget, required: Bool = false, preferred: Node? = nil
+  )
     throws
     -> (nodes: [Node], total: Int)
   {
@@ -85,7 +87,11 @@ struct AXTreeReader<Node: Equatable> {
         return ([], 0)
       }
       guard let nodes = list as? [Node] else { throw BranchFailure() }
-      return (Array(nodes.prefix(room)), nodes.count)
+      var chosen = Array(nodes.prefix(room))
+      if let preferred, room > 0, !chosen.contains(preferred), nodes.contains(preferred) {
+        chosen[room - 1] = preferred
+      }
+      return (chosen, nodes.count)
     }
 
     func size() throws -> Int {
@@ -95,23 +101,51 @@ struct AXTreeReader<Node: Equatable> {
     }
     let total = try size()
     var slices = [(Range<Int>, [Node])]()
-    func collect(_ indices: Range<Int>) throws {
+    var focus: Node?
+    // A failed large range may split down to individual children. Bound the
+    // extra search and leave calls to recheck the count and each saved slice.
+    var probes = 64
+    var canProbe: Bool {
+      focus == nil && probes > 0 && budget.calls - budget.reserved >= slices.count + 3
+    }
+    func collect(_ indices: Range<Int>, searching: Bool = false) throws {
       guard !indices.isEmpty else { return }
+      if searching {
+        guard canProbe else { return }
+        probes -= 1
+      }
       try budget.spend()
       let response = range(node, indices)
       if response.0 == .failure || response.0 == .cannotComplete {
         guard indices.count > 1 else { return }
         let middle = indices.lowerBound + indices.count / 2
-        try collect(indices.lowerBound..<middle)
-        try collect(middle..<indices.upperBound)
+        try collect(indices.lowerBound..<middle, searching: searching)
+        try collect(middle..<indices.upperBound, searching: searching)
         return
       }
       guard let nodes = try value(response), nodes.count == indices.count else {
         throw BranchFailure()
       }
+      if searching {
+        guard let preferred, let match = nodes.first(where: { $0 == preferred }) else { return }
+        focus = match
+      }
       slices.append((indices, nodes))
     }
-    try collect(0..<min(total, room))
+    var next = min(total, room)
+    try collect(0..<next)
+    var chosen = slices.flatMap { $0.1 }
+    if let preferred, room > 0, !chosen.contains(preferred) {
+      while next < total && canProbe {
+        let end = next + min(64, total - next)
+        try collect(next..<end, searching: true)
+        next = end
+      }
+      if let focus {
+        if chosen.count == room { chosen.removeLast() }
+        chosen.append(focus)
+      }
+    }
     // The list may have shifted between calls, even if its length did not change.
     // Publish only actual node identities, never a saved positional reference.
     guard try size() == total else { throw BranchFailure() }
@@ -119,7 +153,7 @@ struct AXTreeReader<Node: Equatable> {
       try budget.spend()
       guard try value(range(node, indices)) == nodes else { throw BranchFailure() }
     }
-    return (slices.flatMap { $0.1 }, total)
+    return (chosen, total)
   }
 
   func windowChildren(budget: AXReadBudget) throws -> [Node] {
@@ -134,9 +168,13 @@ struct AXTreeReader<Node: Equatable> {
 
   func snapshot<Element>(
     depth: Int, limit: Int, budget: AXReadBudget = AXReadBudget(),
-    make: (Node, String, Int) -> Element
+    focusPath: [Node] = [], make: (Node, String, Int) -> Element
   ) throws -> AXSnapshot<Element> {
     guard (0...12).contains(depth), (1...500).contains(limit) else { throw Refusal.forbidden }
+    // Reserve slots only for the chain back to this root. Every edge must
+    // still occur in the actual children of a fully verified parent.
+    let path = Array(focusPath.prefix(min(depth, limit - 1)))
+    var reserved = path.count
     var queue = [(root, 0)]
     var result = AXSnapshot<Element>()
     var index = 0
@@ -161,14 +199,27 @@ struct AXTreeReader<Node: Equatable> {
           }
         }
         verifiedRole = role
-        let room = level < depth ? limit - queue.count : 0
-        let list = try children(node, room: room, budget: budget)
+        let onPath = level < path.count && (level == 0 || node == path[level - 1])
+        let preferred = onPath ? path[level] : nil
+        if onPath { reserved = path.count - level - 1 }
+        let room = level < depth ? max(0, limit - queue.count - reserved) : 0
+        let list = try children(node, room: room, budget: budget, preferred: preferred)
+        if let preferred, !list.nodes.contains(preferred) {
+          reserved = 0
+          result.hasUnreadableElements = true
+        }
         if list.total > room {
           let reason = level == depth ? "depth" : "elements"
           if !result.limits.contains(reason) { result.limits.append(reason) }
         }
         if list.nodes.count < min(room, list.total) { result.hasUnreadableElements = true }
-        queue += list.nodes.map { ($0, level + 1) }
+        for child in list.nodes {
+          if queue.contains(where: { $0.0 == child }) {
+            result.hasUnreadableElements = true
+          } else {
+            queue.append((child, level + 1))
+          }
+        }
       } catch let failure as BranchFailure {
         if level == 0 { throw failure.reason }
         result.hasUnreadableElements = true
