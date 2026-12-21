@@ -82,7 +82,7 @@ final class Desktop {
       items.append(row)
     }
     for action in ["list_apps", "find_apps", "get_app"] { add(action, "NSWorkspace") }
-    guard permissions.accessibility else { return items }
+    guard permissions.ready else { return items }
     add("list_windows", "AXWindows")
     add("capture", "AXTree", "ax")
     if ownedSample && permissions.screen {

@@ -65,7 +65,7 @@
       guard desktop() else { throw Refusal.unavailable }
       let initial = read()
       probe = initial
-      selected = .accessibility
+      selected = initial.accessibility && !initial.screen ? .screen : .accessibility
     }
 
     func stop() { active = false }

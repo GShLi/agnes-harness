@@ -10,7 +10,7 @@
       app.setActivationPolicy(.accessory)
       app.finishLaunching()
       guard Bundle.main.bundleIdentifier == "ai.agnes.computer-use.debug",
-        getppid() > 1, desktopAvailable(), AXIsProcessTrusted()
+        getppid() > 1, desktopAvailable(), Permissions.probe().ready
       else { throw Refusal.forbidden }
       let initial = FileHandle(fileDescriptor: 4)
       let bootstrap = try DiagnosticSession.readBootstrap(initial)
@@ -61,7 +61,9 @@
           selection = candidates[picker.indexOfSelectedItem - (model ? 2 : 1)]
         }
       }
-      guard getppid() == parent, desktopAvailable() else { throw Refusal.forbidden }
+      guard getppid() == parent, desktopAvailable(), Permissions.probe().ready else {
+        throw Refusal.forbidden
+      }
       let target = try selection.validate()
       let stop = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
       guard let button = stop.button else { throw Refusal.unavailable }

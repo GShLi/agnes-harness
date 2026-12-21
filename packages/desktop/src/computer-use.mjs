@@ -22,11 +22,12 @@ export function computerUseController(paths, dialog, zh, access, execute = promi
   if (!/^sha256-[a-f0-9]{64}$/.test(digest)) throw new Error('Missing bundled Computer Use digest')
   const text = (cn, en) => (zh ? cn : en)
   let busy = false
+  let guide
   async function run(...args) {
     const { stdout } = await execute(paths.node, [paths.entry, ...args], {
       cwd: paths.workspace,
       env: { ...inheritedEnvironment(), AGH_HOME: paths.home },
-      timeout: args.includes('permissions') ? 0 : 60000,
+      ...(args.includes('permissions') ? { signal: guide.signal } : { timeout: 60000 }),
       maxBuffer: 4 * 1024 * 1024,
     })
     return stdout
@@ -53,23 +54,43 @@ export function computerUseController(paths, dialog, zh, access, execute = promi
     const row = await plugin()
     const enabled = active(row)
     const update = !!row && row.integrity !== digest
-    const device = enabled
-      ? JSON.parse(
+    let device
+    if (enabled) {
+      try {
+        device = JSON.parse(
           await run('computer-use', 'status', '--json').catch((e) => {
             if (e.code === 1 && e.stdout) return e.stdout
-            return '{"installed":false}'
+            throw e
           }),
         )
-      : undefined
+      } catch {
+        // A failed probe cannot establish a missing helper or a denied permission.
+      }
+    }
     const permissions = {}
-    for (const key of Object.keys(panes)) permissions[key] = device?.permissions?.[key] === true
+    for (const key of Object.keys(panes)) {
+      const value = device?.permissions?.[key]
+      permissions[key] = typeof value === 'boolean' ? value : null
+    }
+    const probeFailed =
+      enabled &&
+      device?.installed !== false &&
+      (device?.installed !== true || Object.values(permissions).includes(null))
     return {
       enabled,
       update,
       installed: !!row,
       requested: row?.desired === 'enabled',
       helper: device?.installed === true,
-      ready: enabled && device?.ready === true && device.available === true,
+      probeFailed,
+      guiding: guide?.permission,
+      ready:
+        enabled &&
+        device?.installed === true &&
+        device.ready === true &&
+        device.available === true &&
+        permissions.accessibility === true &&
+        permissions.screenRecording === true,
       available: device?.available === true,
       permissions,
       ...access.snapshot(),
@@ -147,13 +168,23 @@ export function computerUseController(paths, dialog, zh, access, execute = promi
         access.mode(value)
       return
     }
-    if (action === 'permissions' && Object.hasOwn(panes, value) && active(await plugin())) {
+    if ((action === 'permissions' || action === 'settings') && Object.hasOwn(panes, value)) {
       const device = await status()
-      if (device.permissions[value]) return access.settings(panes[value])
+      if (!device.enabled || !device.helper || device.probeFailed) throw Error('Cannot verify access')
+      if (action === 'settings') {
+        if (device.permissions[value] === true) await access.settings(panes[value])
+        return
+      }
+      if (device.permissions[value] === true) return
+      if (device.permissions[value] !== false || !device.available) throw Error('Guide unavailable')
+      const controller = new AbortController()
+      guide = { permission: value, signal: controller.signal, cancel: () => controller.abort() }
       try {
         await run('computer-use', 'permissions', value)
       } catch (e) {
         if (e.code !== 1) throw e
+      } finally {
+        guide = undefined
       }
       return
     }
@@ -161,6 +192,7 @@ export function computerUseController(paths, dialog, zh, access, execute = promi
   }
   return {
     defaults,
+    cancelGuide: () => guide?.cancel(),
     status,
     enabled: async () => active(await plugin()),
     async handle(action, value) {

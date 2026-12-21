@@ -19,6 +19,7 @@ import type { ChannelGroup, ManagedInstance } from '../src/pages/channel-types.j
 import type { HomePageData } from '../src/pages/host.js'
 import type { PluginView } from '../src/pages/plugins/admin-view.js'
 import { compareSemver, resolveCommunityInstallState } from '../src/pages/plugins/community-install-state.js'
+import { ComputerPage, ComputerRow } from '../src/pages/plugins/computer-control.js'
 import { ExternalOperationResult } from '../src/pages/plugins/external-operation-result.js'
 import { MarketTab } from '../src/pages/plugins/market-tab.js'
 import { pluginsPageCatalog } from '../src/pages/plugins/page-locale.js'
@@ -1207,6 +1208,72 @@ describe('skill detail', () => {
   })
 })
 
+it('offers only missing Mac grants and manages approved permissions without another request', async () => {
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const view = {
+    state: { inventoryAuthoritative: true },
+    can: () => true,
+    canEffect: () => true,
+  } as unknown as PluginView
+  const permissions = { accessibility: true, screenRecording: false }
+  const settings = vi.fn(async (action: string, value?: string) => {
+    if (action === 'permissions' && value === 'screenRecording') permissions.screenRecording = true
+    return {
+      enabled: true,
+      installed: true,
+      requested: true,
+      helper: true,
+      available: true,
+      ready: permissions.accessibility && permissions.screenRecording,
+      permissions: { ...permissions },
+      mode: 'app',
+      grants: [],
+    }
+  })
+  Object.defineProperty(window, 'aghComputerUse', { configurable: true, value: { settings } })
+  try {
+    await act(async () =>
+      root.render(
+        createElement(
+          PushStack,
+          { rootTitle: 'Plugins' },
+          createElement(ComputerRow, { view }),
+          createElement(ComputerPage, { view }),
+        ),
+      ),
+    )
+    await act(async () => host.querySelector<HTMLButtonElement>('.plugin-details-button')!.click())
+    const panel = host.querySelector('[data-testid=computer-control-settings]')!
+    const grants = () => panel.querySelectorAll('[data-tone=ok]')
+    const request = () =>
+      Array.from(panel.querySelectorAll('button')).filter((b) =>
+        /申请权限|Request access/.test(b.textContent ?? ''),
+      )
+    expect(grants()).toHaveLength(1)
+    expect(request()).toHaveLength(1)
+    await act(async () => request()[0]!.click())
+    expect(settings).toHaveBeenCalledWith('permissions', 'screenRecording')
+    expect(request()).toHaveLength(0)
+    expect(grants()).toHaveLength(2)
+    await act(async () =>
+      panel
+        .querySelector<HTMLButtonElement>('button[aria-label^="Manage"],button[aria-label^="管理"]')!
+        .click(),
+    )
+    expect(settings).toHaveBeenCalledWith('settings', 'accessibility')
+    permissions.accessibility = false
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'))
+    })
+    expect(request()).toHaveLength(1)
+    expect(grants()).toHaveLength(1)
+  } finally {
+    await act(async () => root.unmount())
+    Reflect.deleteProperty(window, 'aghComputerUse')
+  }
+})
+
 it('keeps all plugins in a single list with the bundled helper enable toggle', () => {
   const row = (id: string, category: string, exampleOf?: string) => ({
     id,
@@ -1350,6 +1417,9 @@ it('keeps all plugins in a single list with the bundled helper enable toggle', (
           .querySelector('[data-testid="computer-control-row"] [role="switch"]')
           ?.getAttribute('aria-checked'),
       ).toBe('false')
+      const computer = host.querySelector('[data-testid=computer-control-row]')!
+      expect(computer.querySelector('[aria-haspopup="menu"]')).not.toBeNull()
+      expect(computer.textContent).not.toMatch(/官方|Official/)
       expect(pluginPageTab(pluginPage('computer-control')!)).toBe('plugins')
       rows.pop()
     } finally {

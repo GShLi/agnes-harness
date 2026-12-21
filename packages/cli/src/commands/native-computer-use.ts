@@ -13,7 +13,7 @@ const messages: Record<string, string> = {
   UNTRUSTED_DISTRIBUTION: '构建制品未通过签名验证，请重新构建本机开发版。',
   HELPER_RUNNING: '应用正在使用，请先结束配对并关闭权限窗口。',
   DESKTOP_UNAVAILABLE: '无法验证当前桌面或引导程序。请解锁屏幕并关闭其他配对和引导窗口。',
-  PERMISSIONS_REQUIRED: '请运行 agh computer-use permissions，允许辅助功能。',
+  PERMISSIONS_REQUIRED: '请运行 agh computer-use permissions，分别允许辅助功能和屏幕录制。',
   TTY_REQUIRED: '请在本机交互式终端中运行。',
   PAIRING_REQUIRED: '未完成本机配对。',
   CANCELLED: '本次操作已停止。若正在写入，请手动核对结果。',

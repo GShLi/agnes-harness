@@ -29,12 +29,12 @@ function explain(status: Awaited<ReturnType<typeof probe>>) {
   const flag = (value: boolean) => (value ? '已允许' : '未检测到')
   return [
     `已验证 ${status.app} (${status.helperBuild})`,
-    '辅助功能 ' + flag(p.accessibility) + ' · 屏幕录制（可选）' + flag(p.screenRecording),
+    '辅助功能 ' + flag(p.accessibility) + ' · 屏幕录制' + flag(p.screenRecording),
     !status.available
       ? '请解锁桌面并关闭其他配对或权限窗口后重试。'
       : status.ready
         ? '可运行 agh computer-use demo 自检，或用 agh computer-use start 配对应用。'
-        : p.accessibility
+        : p.accessibility && p.screenRecording
           ? '配套应用已获授权，但当前执行进程无法使用权限。请重新启动 AGH 并检查状态。'
           : '运行 agh computer-use permissions 打开权限引导，按系统提示重启后重新检查。',
   ].join('\n')
@@ -96,12 +96,20 @@ async function perform(command: Command, payload: MacPayload, io: IO, json: bool
       return 1
     }
     let status = await probe(verified)
-    if (command.startsWith('permissions')) {
+    const selected =
+      command === 'permissions screenRecording'
+        ? 'screenRecording'
+        : command === 'permissions accessibility'
+          ? 'accessibility'
+          : status.permissions.accessibility
+            ? 'screenRecording'
+            : 'accessibility'
+    if (command.startsWith('permissions') && !status.permissions[selected]) {
       if (!status.available) throw new Error('DESKTOP_UNAVAILABLE')
       print('请在系统设置中开启对应权限，生效后引导将自动关闭。')
       await promisify(execFile)(
         '/usr/bin/open',
-        ['-n', '-W', verified.app, '--args', '--permissions', ...command.split(' ').slice(1)],
+        ['-n', '-W', verified.app, '--args', '--permissions', selected, '--owner', String(process.pid)],
         {
           signal,
           env: {},

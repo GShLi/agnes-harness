@@ -2,7 +2,10 @@ import {
   Badge,
   Button,
   Icon,
+  IconButton,
   ListRow,
+  Menu,
+  MetaText,
   PushPage,
   SettingsGroup,
   SettingsItem,
@@ -25,11 +28,13 @@ type State = {
   helper: boolean
   ready: boolean
   available: boolean
-  permissions: Record<Permission, boolean>
+  permissions: Record<Permission, boolean | null>
+  probeFailed: boolean
+  guiding?: Permission
   mode: 'app' | 'step'
   grants: { id: string; name: string; bundle: string }[]
 }
-type Operation = 'status' | 'enable' | 'disable' | 'permissions' | 'mode' | 'revoke'
+type Operation = 'status' | 'enable' | 'disable' | 'permissions' | 'settings' | 'mode' | 'revoke'
 type Bridge = { settings(action: Operation, value?: string): Promise<State> }
 function bridge() {
   return (window as Window & { aghComputerUse?: Bridge }).aghComputerUse
@@ -42,6 +47,7 @@ const changed = 'agh-control-changed'
 function useControl(view: PluginView | undefined) {
   const [state, set] = useState<State>()
   const [busy, pending] = useState<Operation>()
+  const [requested, request] = useState<string>()
   const [failed, fail] = useState(false)
   const working = useRef(false)
   const zh = useDocumentLanguage() === 'zh-CN'
@@ -52,6 +58,7 @@ function useControl(view: PluginView | undefined) {
     const port = bridge()
     if (!port || working.current) return
     working.current = true
+    request(action === 'permissions' ? value : undefined)
     pending(action)
     fail(false)
     try {
@@ -65,6 +72,7 @@ function useControl(view: PluginView | undefined) {
     } catch {
       fail(true)
     } finally {
+      request(undefined)
       pending(undefined)
       working.current = false
     }
@@ -82,13 +90,13 @@ function useControl(view: PluginView | undefined) {
   // The permission command holds a lease until the native guide exits.
   // Keep showing current OS grants without enabling another concurrent guide.
   useEffect(() => {
-    if (busy !== 'permissions') return
+    if (busy !== 'permissions' && !state?.guiding) return
     let active = true
     let timer: ReturnType<typeof setTimeout>
     async function poll() {
       try {
         const next = await bridge()?.settings('status')
-        if (active && next) set(next)
+        if (active && next && (working.current || !busy)) set(next)
       } catch {
         // The original request reports errors and takes a final snapshot.
       }
@@ -99,10 +107,11 @@ function useControl(view: PluginView | undefined) {
       active = false
       clearTimeout(timer)
     }
-  }, [busy])
+  }, [busy, state?.guiding])
   const disabled =
     !view?.canEffect('packages.activate') || !view.state.inventoryAuthoritative || !view.can('packages.trust')
   const name = t('电脑控制', 'Computer Use')
+  const guiding = requested ?? state?.guiding
   const status = failed
     ? t('操作未完成，请检查组件版本并重试', 'Setup failed. Check component versions and try again.')
     : !state
@@ -115,27 +124,29 @@ function useControl(view: PluginView | undefined) {
             ? state.requested
               ? t('启动失败', 'Startup failed')
               : t('未启用', 'Disabled')
-            : !state.helper
-              ? t('需要安装或更新本机组件', 'Install or update the helper')
-              : state.ready
-                ? t('已就绪', 'Ready')
-                : busy === 'permissions'
-                  ? t('正在等待系统授权', 'Waiting for system access')
-                  : !state.available
-                    ? t(
-                        '请解锁 Mac，关闭其他权限窗口后重试',
-                        'Unlock the Mac and close other permission windows',
-                      )
-                    : state.permissions.accessibility
-                      ? t('请重启 Desktop 后检查权限', 'Restart Desktop to check access')
-                      : t('需要配置权限', 'Permissions required')
+            : state.probeFailed
+              ? t('权限检测失败', 'Permission check failed')
+              : !state.helper
+                ? t('需要安装或更新本机组件', 'Install or update the helper')
+                : state.ready
+                  ? t('已就绪', 'Ready')
+                  : guiding
+                    ? t('正在等待系统授权', 'Waiting for system access')
+                    : !state.available
+                      ? t(
+                          '请解锁 Mac，关闭其他权限窗口后重试',
+                          'Unlock the Mac and close other permission windows',
+                        )
+                      : state.permissions.accessibility && state.permissions.screenRecording
+                        ? t('请重启 Desktop 后检查权限', 'Restart Desktop to check access')
+                        : t('需要配置权限', 'Permissions required')
   const pages = usePushStack()
   const toggle = (
     <StateSwitch
       label={name}
       checked={!!state?.requested && !state.update}
       busy={(!!busy && !state) || (!!busy && busy !== 'status')}
-      disabled={disabled || !state || !!busy}
+      disabled={disabled || !state || !!busy || !!guiding}
       onToggle={async (next) => {
         const result = await run(next ? 'enable' : 'disable')
         if (next && result?.enabled && !pages.stack.includes('computer-control'))
@@ -143,63 +154,99 @@ function useControl(view: PluginView | undefined) {
       }}
     />
   )
-  return { name, status, toggle, busy, disabled: disabled || !!busy, run, t, state, failed }
+  return {
+    name,
+    status,
+    toggle,
+    busy,
+    disabled: disabled || !!busy || !!guiding,
+    run,
+    t,
+    state,
+    failed,
+    guiding,
+  }
 }
 
 export function ComputerRow({ view }: { view: PluginView }) {
   const pages = usePushStack()
-  const { name, status, toggle, t } = useControl(view)
+  const { name, status, toggle, t, state, disabled, run } = useControl(view)
+  const label = t('插件操作', 'Plugin actions')
+  const open = () => pages.open('computer-control')
+  const enabled = !!state?.requested && !state.update
   return (
     <ListRow
-      className="plugin-row plugins-page-capability"
+      className="plugin-row"
       data-testid="computer-control-row"
       data-tab="installed"
       data-plugin-id={desktopPackage}
-      icon={<Icon name="monitor" size={18} />}
+      icon={<Icon name="monitor" size={20} />}
       iconTone="indigo"
       titleClassName="plugin-details-button"
       title={name}
       description={t('操作已授权的桌面应用。', 'Control approved desktop applications.')}
+      meta={
+        <MetaText>{t('包含：工具 · 1 个界面 · 服务', 'Includes tools · 1 interface · services')}</MetaText>
+      }
       status={
         <>
-          <Badge>{t('官方', 'Official')}</Badge> <span className="plugins-capability-status">{status}</span>
+          <Badge className="agnes-plugin-source-badge agnes-plugin-source-badge--builtin">
+            {t('内置', 'Built in')}
+          </Badge>
+          <span className="plugins-capability-status">· {status}</span>
         </>
       }
-      onOpen={() => pages.open('computer-control')}
+      onOpen={open}
       actions={
-        <div className="plugin-row-actions">
-          {toggle}
-          <Icon name="chevron-right" size={16} />
-        </div>
+        <>
+          <div className="plugin-row-actions">{toggle}</div>
+          <Menu
+            label={label}
+            trigger={<IconButton name="ellipsis" label={label} />}
+            items={[
+              { id: 'settings', label: t('设置', 'Settings'), onSelect: open },
+              {
+                id: 'refresh',
+                label: t('重新检查', 'Check again'),
+                disabled,
+                onSelect: () => void run('status'),
+              },
+              {
+                id: 'toggle',
+                label: enabled ? t('停用', 'Disable') : t('启用', 'Enable'),
+                disabled: disabled || !state,
+                onSelect: async () => {
+                  const result = await run(enabled ? 'disable' : 'enable')
+                  if (!enabled && result?.enabled) open()
+                },
+              },
+            ]}
+          />
+        </>
       }
     />
   )
 }
 
 export function ComputerPage({ view }: { view: PluginView | undefined }) {
-  const { name, status, toggle, t, run, busy, disabled, state, failed } = useControl(view)
+  const { name, status, toggle, t, run, busy, disabled, state, failed, guiding } = useControl(view)
   const permissions: [Permission, string, string][] = [
     [
       'accessibility',
-      t('辅助功能', 'Accessibility'),
+      t('辅助功能（必需）', 'Accessibility (required)'),
       t('读取界面控件，执行点击和文字输入。', 'Read controls, click and enter text.'),
     ],
     [
       'screenRecording',
-      t('屏幕录制（可选）', 'Screen Recording (optional)'),
-      t('用于窗口截图，读取控件无需此权限。', 'Needed for screenshots only, not for reading controls.'),
+      t('屏幕录制（必需）', 'Screen Recording (required)'),
+      t(
+        '允许获取应用窗口画面。两项权限均开启后才能使用电脑控制。',
+        'Allow window capture. Both permissions are required to use Computer Use.',
+      ),
     ],
   ]
   return (
-    <PushPage
-      id="computer-control"
-      title={name}
-      description={
-        <>
-          <Badge>{t('官方', 'Official')}</Badge> {status}
-        </>
-      }
-    >
+    <PushPage id="computer-control" title={name} description={status}>
       <div className="agnes-settings-stack" data-testid="computer-control-settings">
         <SettingsGroup>
           <SettingsItem
@@ -212,17 +259,27 @@ export function ComputerPage({ view }: { view: PluginView | undefined }) {
           >
             {toggle}
           </SettingsItem>
-          <SettingsItem label={t('本机组件', 'Local helper')} description={status}>
-            {state?.update || (state?.enabled && !state.helper) ? (
-              <Button disabled={disabled} onClick={() => void run('enable')}>
-                {t('更新并启用', 'Update and enable')}
-              </Button>
-            ) : (
-              <Button disabled={!!busy} onClick={() => void run('status')}>
-                {t('重新检查', 'Check again')}
-              </Button>
-            )}
-          </SettingsItem>
+          {(failed ||
+            state?.update ||
+            (state?.enabled &&
+              (state.probeFailed ||
+                !state.helper ||
+                (!guiding &&
+                  !state.ready &&
+                  (!state.available ||
+                    (state.permissions.accessibility && state.permissions.screenRecording)))))) && (
+            <SettingsItem label={t('本机组件', 'Local helper')} description={status}>
+              {state?.update || (state?.enabled && !state.probeFailed && !state.helper) ? (
+                <Button disabled={disabled} onClick={() => void run('enable')}>
+                  {t('更新并启用', 'Update and enable')}
+                </Button>
+              ) : (
+                <Button disabled={!!busy} onClick={() => void run('status')}>
+                  {t('重新检查', 'Check again')}
+                </Button>
+              )}
+            </SettingsItem>
+          )}
         </SettingsGroup>
         {(failed || (busy && busy !== 'status')) && (
           <SettingsState tone={failed ? 'error' : 'loading'}>
@@ -256,14 +313,40 @@ export function ComputerPage({ view }: { view: PluginView | undefined }) {
                 </>
               }
             >
-              <Button
-                disabled={disabled || !state?.enabled || !state.helper}
-                onClick={() => void run('permissions', key)}
-              >
-                {state?.permissions[key]
-                  ? t('已允许 · 设置', 'Allowed · Settings')
-                  : t('申请权限', 'Request access')}
-              </Button>
+              {!failed && state?.permissions[key] === true ? (
+                <>
+                  <Badge tone="ok">
+                    <Icon name="check" size={16} /> {t('已允许', 'Allowed')}
+                  </Badge>
+                  <IconButton
+                    name="settings"
+                    label={t('管理', 'Manage ') + label}
+                    disabled={disabled}
+                    onClick={() => void run('settings', key)}
+                  />
+                </>
+              ) : guiding === key ? (
+                <span role="status">{t('等待授权', 'Waiting for access')}</span>
+              ) : !state || (busy === 'status' && !state.helper) ? (
+                <span role="status">{t('检测中…', 'Checking…')}</span>
+              ) : state.probeFailed || failed ? (
+                <Button disabled={!!busy} onClick={() => void run('status')}>
+                  {t('重新检测', 'Retry check')}
+                </Button>
+              ) : (
+                <Button
+                  disabled={
+                    disabled ||
+                    !state.enabled ||
+                    !state.helper ||
+                    !state.available ||
+                    state.permissions[key] !== false
+                  }
+                  onClick={() => void run('permissions', key)}
+                >
+                  {t('申请权限', 'Request access')}
+                </Button>
+              )}
             </SettingsItem>
           ))}
         </SettingsGroup>

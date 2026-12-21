@@ -17,7 +17,12 @@
         probe = Permissions(accessibility: true, screen: false)
         state.refresh()
         XCTAssertTrue(state.completed)
-        XCTAssertFalse(state.probe.screen)
+        XCTAssertFalse(state.probe.ready)
+        XCTAssertTrue(Permissions(accessibility: true, screen: true).ready)
+        let second = try PermissionState(
+          verify: { URL(fileURLWithPath: "/fixture.app") }, desktop: { true }, read: { probe })
+        XCTAssertEqual(second.selected, .screen)
+        XCTAssertFalse(second.completed)
         state.select(.screen)
         XCTAssertFalse(state.completed)
         state.request(.screen) { XCTAssertEqual($0, .screen) }
@@ -26,6 +31,7 @@
         probe = Permissions(accessibility: false, screen: true)
         state.refresh()
         XCTAssertTrue(state.completed)
+        XCTAssertFalse(state.probe.ready)
         let reopened = try PermissionState(
           verify: { URL(fileURLWithPath: "/fixture.app") }, desktop: { true }, read: { probe })
         reopened.select(.screen)
@@ -48,6 +54,23 @@
       state.showHelp = true
       let expanded = NSHostingView(rootView: PermissionGuideView(state: state, width: 580))
       XCTAssertGreaterThan(expanded.intrinsicContentSize.height, small.height)
+    }
+
+    func testSettingsWindowMovementMinimizeRestoreAndClose() {
+      var tracking = SettingsLifetime()
+      let now = ContinuousClock.now
+      let frame = CGRect(x: 400, y: 200, width: 720, height: 630)
+      let moved = frame.offsetBy(dx: 20, dy: 30)
+      XCTAssertEqual(tracking.update(.missing, now: now), .hide)
+      XCTAssertEqual(tracking.update(.missing, now: now + .seconds(1)), .hide)
+      XCTAssertEqual(tracking.update(.visible(frame), now: now + .seconds(2)), .show(frame))
+      XCTAssertEqual(tracking.update(.visible(moved), now: now + .seconds(3)), .show(moved))
+      XCTAssertEqual(tracking.update(.hidden, now: now + .seconds(4)), .hide)
+      XCTAssertEqual(tracking.update(.hidden, now: now + .seconds(40)), .hide)
+      XCTAssertEqual(tracking.update(.visible(frame), now: now + .seconds(41)), .show(frame))
+      XCTAssertEqual(tracking.update(.missing, now: now + .seconds(42)), .hide)
+      XCTAssertEqual(tracking.update(.missing, now: now + .seconds(43)), .close)
+      XCTAssertEqual(tracking.update(.terminated, now: now + .seconds(44)), .close)
     }
 
     @MainActor func testGuidePrefersBelowThenSideAndStaysOnScreen() {

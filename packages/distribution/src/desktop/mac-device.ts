@@ -90,7 +90,7 @@ export async function probe(install: VerifiedMac) {
     helperBuild: install.helperBuild,
     available,
     permissions: { accessibility, screenRecording: screen },
-    ready: available && accessibility && child.accessibility,
+    ready: available && accessibility && screen && child.accessibility && child.screen,
   }
 }
 

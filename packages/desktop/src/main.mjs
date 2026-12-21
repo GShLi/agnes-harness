@@ -408,7 +408,15 @@ async function installComputerAccess(paths, origin) {
   const controller = computerUseController(paths, dialog, app.getLocale().startsWith('zh'), access)
   await controller.defaults().catch(() => console.warn('Could not stage Computer Use. Retry from Plugins.'))
   const close = access.listen(controller.enabled)
-  app.once('will-quit', close)
+  app.on('browser-window-created', (_event, window) => {
+    window.once('closed', () => {
+      if (!mainWindow || mainWindow === window) controller.cancelGuide()
+    })
+  })
+  app.once('will-quit', () => {
+    controller.cancelGuide()
+    close()
+  })
   ipcMain.handle('agh:control:settings', async (event, action, value) => {
     if (!local(event) || typeof action !== 'string' || (value !== undefined && typeof value !== 'string'))
       throw Error('Not available')

@@ -126,10 +126,10 @@ extension Desktop {
     if plan.action == "type" && el.insertionPoint != el.control.insertionPoint {
       throw Refusal.stale
     }
-    try demand(desktopAvailable() && AXIsProcessTrusted() && plan.deadline > .now)
+    try demand(desktopAvailable() && Permissions.probe().ready && plan.deadline > .now)
     let beforeSend = { [access] in
       try demand(
-        desktopAvailable() && AXIsProcessTrusted()
+        desktopAvailable() && Permissions.probe().ready
           && plan.deadline > .now)
       try access.checkDispatch(lease, epoch: plan.epoch, action: actionID, activity: activity)
     }

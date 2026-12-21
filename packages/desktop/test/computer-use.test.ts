@@ -13,6 +13,8 @@ it.each([
   'locked',
   'permissions',
   'child-blocked',
+  'probe-error',
+  'screen-missing',
   'disable',
   'disable-cancel',
   'wrong-build',
@@ -45,7 +47,11 @@ it.each([
     paths,
     dialog,
     true,
-    { snapshot: () => ({ mode: 'app', grants: [] }), stop: () => {} },
+    {
+      snapshot: () => ({ mode: 'app', grants: [] }),
+      stop: () => {},
+      settings: (pane: string) => commands.push('open ' + pane),
+    },
     async (_node: string, [entry, ...args]: string[], options: { env: NodeJS.ProcessEnv }) => {
       expect(entry).toBe(paths.entry)
       expect(options.env.AGH_HOME).toBe(dir)
@@ -84,6 +90,16 @@ it.each([
             ],
           }),
         }
+      if (args[1] === 'status' && mode === 'probe-error') throw new Error('Probe unavailable')
+      if (args[1] === 'status' && mode === 'screen-missing')
+        return {
+          stdout: JSON.stringify({
+            installed: true,
+            available: true,
+            ready: true,
+            permissions: { accessibility: true, screenRecording: false },
+          }),
+        }
       if (args[1] === 'status' && mode === 'locked')
         throw Object.assign(new Error(), {
           code: 1,
@@ -118,7 +134,24 @@ it.each([
   }
   await controller.defaults()
   expect(commands).not.toContain('package add file:./bundled-plugins/computer-use --yes')
-  if (mode === 'locked' || mode === 'child-blocked') {
+  if (mode === 'screen-missing') {
+    expect(await controller.status()).toMatchObject({
+      ready: false,
+      permissions: { accessibility: true, screenRecording: false },
+    })
+    await controller.handle('permissions', 'accessibility')
+    expect(commands).not.toContain('computer-use permissions accessibility')
+    expect(commands).not.toContain('open Accessibility')
+    await controller.handle('settings', 'accessibility')
+    expect(commands).toContain('open Accessibility')
+  } else if (mode === 'probe-error') {
+    expect(await controller.status()).toMatchObject({
+      ready: false,
+      permissions: { accessibility: null, screenRecording: null },
+    })
+    await expect(controller.handle('permissions', 'screenRecording')).rejects.toThrow()
+    expect(commands).not.toContain('computer-use permissions screenRecording')
+  } else if (mode === 'locked' || mode === 'child-blocked') {
     expect(await controller.status()).toMatchObject({
       ready: false,
       available: mode !== 'locked',

@@ -186,7 +186,7 @@
               try p.fields([], ["target"])
               result["payload"] = try desktops[id]?.probe(p["target"] as? String) ?? [Object]()
             } else {
-              guard let desktop = desktops[id], desktopAvailable() else {
+              guard let desktop = desktops[id], desktopAvailable(), Permissions.probe().ready else {
                 throw Refusal.unavailable
               }
               let epoch = try p.number("cancelEpoch")

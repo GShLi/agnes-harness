@@ -50,22 +50,15 @@
         }
         .buttonStyle(.plain).help("其他添加方式").accessibilityLabel("其他添加方式")
       }
-      HStack(spacing: 12) {
-        Button(action: state.dismiss) {
-          Image(systemName: "chevron.left.circle.fill")
-            .symbolRenderingMode(.hierarchical).font(.title2)
-        }.buttonStyle(.plain).keyboardShortcut(.cancelAction)
-          .accessibilityLabel("返回电脑控制").help("稍后设置")
-        HStack(spacing: 10) {
-          Image(nsImage: NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath))
-            .resizable().frame(width: 32, height: 32)
-          Text("AGH Computer Use.app").font(.system(size: 15, weight: .medium))
-          Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 12).padding(.vertical, 6)
-        .background(.background, in: RoundedRectangle(cornerRadius: 10))
-        .overlay { DragSource(state: state) }
+      HStack(spacing: 10) {
+        Image(nsImage: NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath))
+          .resizable().frame(width: 32, height: 32)
+        Text("AGH Computer Use.app").font(.system(size: 15, weight: .medium))
+        Spacer(minLength: 0)
       }
+      .padding(.horizontal, 12).padding(.vertical, 6)
+      .background(.background, in: RoundedRectangle(cornerRadius: 10))
+      .overlay { DragSource(state: state) }
       if state.showHelp {
         VStack(alignment: .leading, spacing: 8) {
           Text("系统设置 → 隐私与安全性 → \(kind == .screen ? "录屏与系统录音" : kind.name)")

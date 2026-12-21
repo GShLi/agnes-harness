@@ -10,6 +10,8 @@ public struct Permissions: Codable {
       accessibility: AXIsProcessTrusted(), screen: CGPreflightScreenCaptureAccess())
   }
 
+  var ready: Bool { accessibility && screen }
+
   public var allowed: [String] {
     var names = [String]()
     if accessibility { names.append("ax") }

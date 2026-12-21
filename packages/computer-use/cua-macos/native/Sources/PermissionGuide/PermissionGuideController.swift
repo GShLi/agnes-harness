@@ -16,10 +16,15 @@
       backing: .buffered, defer: false)
     private let state: PermissionState
     private var timer: Timer?
-    private var placed: NSRect?
+    private var tracking: Timer?
+    private var owner: pid_t?
+    private var settings: NSRunningApplication?
+    private var windowID = kCGNullWindowID
+    private var lifetime = SettingsLifetime()
+    private var fastUntil = ContinuousClock.now
+    private var ended = false
     private var host: NSHostingView<PermissionGuideView>?
     private var lastSettings: NSRect?
-    private var userMoved = false
     private var initialScreen: NSScreen?
 
     // No application object, TCC requests, or event monitoring for --guide-check.
@@ -30,7 +35,7 @@
       guard desktopAvailable() else { throw Refusal.unavailable }
     }
 
-    public static func run(selection: String? = nil) throws {
+    public static func run(selection: String? = nil, owner: pid_t? = nil) throws {
       let lock = try LoginLock()
       defer { withExtendedLifetime(lock) {} }
       let install = try InstalledApp()
@@ -47,6 +52,7 @@
       let app = NSApplication.shared
       app.setActivationPolicy(.accessory)
       let controller = PermissionGuideController(state: state)
+      controller.owner = owner
       app.delegate = controller
       withExtendedLifetime(controller) { app.run() }
     }
@@ -79,7 +85,7 @@
       panel.isOpaque = false
       panel.hasShadow = true
       panel.becomesKeyOnlyIfNeeded = true
-      panel.isMovableByWindowBackground = true
+      panel.isMovable = false
       panel.isExcludedFromWindowsMenu = true
       initialScreen =
         NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
@@ -96,33 +102,78 @@
       host = view
       panel.contentView = view
       state.openSettings(state.selected)
-      layout()
-      panel.orderFrontRegardless()
-      updateTimer()
+      follow()
+      let poller = Timer(
+        timeInterval: 0.75, target: self, selector: #selector(poll), userInfo: nil, repeats: true)
+      timer = poller
+      RunLoop.main.add(poller, forMode: .common)
     }
 
-    // Use only the public bounds of the Settings process. Never read window
-    // titles or pixels, ask for access to position the card, or move Settings.
-    private func settingsBounds() -> NSRect? {
-      guard
-        let pid = NSRunningApplication.runningApplications(
-          withBundleIdentifier: "com.apple.systempreferences"
-        ).first?.processIdentifier,
-        let primary = NSScreen.screens.first,
-        let rows = CGWindowListCopyWindowInfo(
-          [.optionOnScreenOnly, .excludeDesktopElements],
-          kCGNullWindowID) as? [[String: Any]]
-      else { return nil }
-      for row in rows where row[kCGWindowOwnerPID as String] as? Int32 == pid {
-        guard row[kCGWindowLayer as String] as? Int == 0,
-          let bounds = row[kCGWindowBounds as String] as? [String: Any],
-          let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary),
-          rect.width > 420, rect.height > 300
-        else { continue }
-        return NSRect(
-          x: rect.minX, y: primary.frame.maxY - rect.maxY, width: rect.width, height: rect.height)
+    // Bind to the first visible main Settings window. Subsequent updates query
+    // only that window's public geometry, even before either permission is granted.
+    private func settingsWindow() -> SettingsLifetime.Observation {
+      if settings == nil {
+        settings =
+          NSRunningApplication.runningApplications(
+            withBundleIdentifier: "com.apple.systempreferences"
+          ).first
       }
-      return nil
+      guard let settings else { return .missing }
+      if settings.isTerminated { return .terminated }
+      let options: CGWindowListOption =
+        windowID == kCGNullWindowID
+        ? [.optionOnScreenOnly, .excludeDesktopElements] : [.optionIncludingWindow]
+      guard let primary = NSScreen.screens.first,
+        let rows = CGWindowListCopyWindowInfo(options, windowID) as? [[String: Any]]
+      else { return .missing }
+      for row in rows where row[kCGWindowOwnerPID as String] as? Int32 == settings.processIdentifier
+      {
+        guard let id = row[kCGWindowNumber as String] as? CGWindowID,
+          row[kCGWindowLayer as String] as? Int == 0,
+          let bounds = row[kCGWindowBounds as String] as? [String: Any],
+          let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary)
+        else { continue }
+        if windowID == kCGNullWindowID {
+          guard rect.width > 420, rect.height > 300 else { continue }
+          windowID = id
+        }
+        guard id == windowID else { continue }
+        guard row[kCGWindowIsOnscreen as String] as? Bool == true,
+          !settings.isHidden, !rect.isEmpty
+        else { return .hidden }
+        return .visible(
+          NSRect(
+            x: rect.minX, y: primary.frame.maxY - rect.maxY,
+            width: rect.width, height: rect.height))
+      }
+      return .missing
+    }
+
+    @objc private func follow() {
+      guard !ended else { return }
+      let observation = settingsWindow()
+      let now = ContinuousClock.now
+      switch lifetime.update(observation, now: now) {
+      case .close:
+        panel.close()
+        return
+      case .hide:
+        if panel.isVisible { panel.orderOut(nil) }
+        lastSettings = nil
+      case .show(let frame):
+        if frame != lastSettings {
+          lastSettings = frame
+          fastUntil = now + .milliseconds(350)
+          layout()
+        }
+        if !panel.isVisible { panel.orderFrontRegardless() }
+      }
+      let interval = lastSettings == nil ? 0.12 : (now < fastUntil ? 1.0 / 45 : 0.075)
+      let next = Timer(
+        timeInterval: interval, target: self, selector: #selector(follow), userInfo: nil,
+        repeats: false)
+      tracking = next
+      RunLoop.main.add(next, forMode: .common)
     }
 
     static func position(size: NSSize, on frame: NSRect, beside target: NSRect?) -> NSRect {
@@ -145,50 +196,30 @@
     }
 
     private func layout() {
-      guard let host else { return }
-      let size = host.intrinsicContentSize
-      if let placed, panel.frame.origin != placed.origin { userMoved = true }
-      let target = userMoved ? nil : settingsBounds()
+      guard !ended, let host, let target = lastSettings else { return }
       let screen =
-        target.flatMap { rect in
-          NSScreen.screens.first { $0.frame.contains(NSPoint(x: rect.midX, y: rect.midY)) }
-        } ?? (userMoved ? panel.screen : initialScreen) ?? NSScreen.main
+        NSScreen.screens.max { a, b in
+          func area(_ frame: CGRect) -> CGFloat {
+            let overlap = frame.intersection(target)
+            return overlap.isNull ? 0 : overlap.width * overlap.height
+          }
+          return area(a.frame) < area(b.frame)
+        } ?? initialScreen
       guard let frame = screen?.visibleFrame else { return }
-      if size == panel.frame.size && lastSettings == target && frame.contains(panel.frame) {
-        return
+      let next = Self.position(size: host.intrinsicContentSize, on: frame, beside: target)
+      if next != panel.frame {
+        panel.setFrame(next, display: true)
+        panel.invalidateShadow()
       }
-      lastSettings = target
-      var next = Self.position(size: size, on: frame, beside: target)
-      if userMoved {
-        next.origin = NSPoint(x: panel.frame.minX, y: panel.frame.maxY - size.height)
-        next = panel.constrainFrameRect(next, to: screen)
-      }
-      panel.setFrame(next, display: true)
-      placed = panel.frame
-      panel.invalidateShadow()
-    }
-
-    public func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool)
-      -> Bool
-    {
-      if state.current() != nil {
-        if panel.isMiniaturized { panel.deminiaturize(nil) }
-        panel.orderFrontRegardless()
-      }
-      return false
     }
 
     public func windowDidBecomeKey(_ notification: Notification) { state.refresh() }
-    public func windowDidChangeOcclusionState(_ notification: Notification) { updateTimer() }
-
-    private func updateTimer() {
-      timer?.invalidate()
-      guard panel.isVisible, !state.damaged else { return }
-      timer = Timer.scheduledTimer(
-        timeInterval: 1, target: self, selector: #selector(poll), userInfo: nil, repeats: true)
-    }
 
     @objc private func poll() {
+      if let owner, kill(owner, 0) != 0 {
+        panel.close()
+        return
+      }
       state.refresh()
       layout()
       if state.damaged { timer?.invalidate() }
@@ -197,6 +228,8 @@
     @objc private func endGuide(_ notification: Notification) { panel.close() }
 
     public func windowWillClose(_ notification: Notification) {
+      ended = true
+      tracking?.invalidate()
       state.stop()
       timer?.invalidate()
       NSWorkspace.shared.notificationCenter.removeObserver(self)

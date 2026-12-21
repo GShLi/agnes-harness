@@ -15,6 +15,13 @@ case ["--self-test"]:
     do {
       try MainActor.assumeIsolated { try PermissionGuideController.run(selection: args[1]) }
     } catch { exit(77) }
+  case let args where args.count == 4 && args[0] == "--permissions" && args[2] == "--owner":
+    guard let owner = pid_t(args[3]), owner > 1 else { exit(77) }
+    do {
+      try MainActor.assumeIsolated {
+        try PermissionGuideController.run(selection: args[1], owner: owner)
+      }
+    } catch { exit(77) }
   case ["--guide-check"]:
     do {
       try PermissionGuideController.check()
