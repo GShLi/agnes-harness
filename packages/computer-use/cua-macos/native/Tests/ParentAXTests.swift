@@ -4,6 +4,14 @@ import XCTest
 @testable import DesktopRuntime
 
 final class ParentAXTests: XCTestCase {
+  func testOnlyNewDocumentKeyAllowsReviewClick() {
+    for key in ["a", "ArrowLeft", "ArrowRight", "n"] {
+      let modifiers = key.hasPrefix("Arrow") ? ["shift"] : ["meta"]
+      let request: Object = ["action": "key", "key": key, "modifiers": modifiers]
+      XCTAssertEqual(DevicePlan.permitsReviewClick(request), key == "n")
+    }
+  }
+
   private func reader(fallback: Bool = true, foreign: Int? = nil) -> AXTreeReader<Int> {
     let children = [0: [1], 1: [2, 3, 4, 5], 5: [6]]
     return AXTreeReader<Int>(

@@ -67,7 +67,7 @@ struct ProcessRef {
   let pid: pid_t
   // NSRunningApplication.launchDate is nil for some non-LaunchServices starts.
   // Always bind the kernel process start time and uid, including for those apps.
-  private static func started(_ pid: pid_t) -> UInt64? {
+  static func started(_ pid: pid_t) -> UInt64? {
     var info = proc_bsdinfo()
     let size = Int32(MemoryLayout.size(ofValue: info))
     guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size, info.pbi_uid == getuid(),
@@ -92,6 +92,7 @@ struct ProcessRef {
   static func running() -> [ProcessRef] {
     NSWorkspace.shared.runningApplications.compactMap(ProcessRef.init)
   }
+  var isCurrent: Bool { Self.started(pid) == launched }
   func validate() throws -> NSRunningApplication {
     guard let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated,
       Self.started(pid) == launched, app.bundleIdentifier == bundle,
@@ -272,15 +273,14 @@ extension Control {
     throws
   {
     let result = try TextWrite.inserting(text, into: expected, at: location)
+    let prior = try TextContext(self, value: expected)
     guard role == kAXTextAreaRole || expected.isEmpty,
       TextWrite.matches(try editableValue(), expected), insertionPoint == location
     else { throw Refusal.stale }
     try node.write(kAXSelectedTextAttribute, text as CFString, beforeSend: beforeSend)
-    guard let actual = try? editableValue(), TextWrite.matches(actual, result),
-      AXUIElementCreateApplication(window.owner.pid).same(kAXFocusedUIElementAttribute, node)
-    else {
-      throw Refusal.unconfirmed
-    }
+    let latest = try readEditor(
+      expected: result, selection: NSRange(location: location + text.utf16.count, length: 0))
+    guard latest.document == prior.document else { throw Refusal.unconfirmed }
   }
 }
 
@@ -333,6 +333,9 @@ enum TextWrite {
   static func inserting(_ text: String, into expected: String, at offset: Int) throws -> String {
     try validate(text, multiline: false)
     let location = try range(CFRange(location: offset, length: 0), in: expected)
-    return (expected as NSString).replacingCharacters(in: location, with: text)
+    let result = (expected as NSString).replacingCharacters(in: location, with: text)
+    try demand(result.utf8.count <= 65536)
+    _ = try range(CFRange(location: offset + text.utf16.count, length: 0), in: result)
+    return result
   }
 }

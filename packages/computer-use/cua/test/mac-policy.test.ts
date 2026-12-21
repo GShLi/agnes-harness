@@ -291,3 +291,35 @@ it('separates scalar and draft capabilities and never executes after losing the 
     await second.runtime.close()
   }
 })
+
+it('binds directed keys to the exact focused control, direction, modifier and hold limit', async () => {
+  const r = parseMacRequest({
+    ...inputs.key,
+    action: 'key',
+    interaction: 'focus',
+    key: 'ArrowLeft',
+    modifiers: ['shift'],
+    holdMs: 250,
+  })
+  const { runtime, state, options, cap, call, frames } = await scenario(world, 'text', r)
+  try {
+    for (const patch of [
+      { elements: ['other'] },
+      { observation: 'other' },
+      { way: 'background' as const },
+      { mechanism: 'AXPress' },
+      { limits: { ...cap.limits, ArrowLeft: 0 } },
+      { limits: { ...cap.limits, shift: 0 } },
+      { limits: { ...cap.limits, holdMs: 249 } },
+    ]) {
+      options.caps = [{ ...cap, ...patch }]
+      expect(await runtime.prepare(call, r, signal)).toEqual({ kind: 'deny', code: 'UNSUPPORTED' })
+    }
+    options.caps = [cap]
+    state.facts = { ...state.facts, maxWay: 'background' }
+    expect(await runtime.prepare(call, r, signal)).toEqual({ kind: 'deny', code: 'UNSUPPORTED' })
+    expect(frames.some((f) => f.header.method === 'prepare' || f.header.method === 'execute')).toBe(false)
+  } finally {
+    await runtime.close()
+  }
+})

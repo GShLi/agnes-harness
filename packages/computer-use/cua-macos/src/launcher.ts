@@ -123,6 +123,7 @@ export function macDevelopmentDial(
     const bootstrap = child.stdio[4] as Duplex
     const confirmation = child.stdio.at(5) as Duplex | null | undefined
     const card = child.stdio.at(6) as Duplex | undefined
+    let connected = false
     let closed = false
     function close() {
       if (closed) return
@@ -134,7 +135,18 @@ export function macDevelopmentDial(
       card?.destroy()
       bootstrap?.destroy()
       control?.destroy()
-      if (child.exitCode === null) child.kill()
+      // Control EOF wakes the independent release lane. Killing a connected
+      // helper here could strand a down event before its matching up.
+      if (child.exitCode === null && child.signalCode === null) {
+        if (!connected) child.kill()
+        else {
+          const timeout = setTimeout(() => {
+            if (child.exitCode === null && child.signalCode === null) child.kill()
+          }, 1500)
+          timeout.unref()
+          child.once('exit', () => clearTimeout(timeout))
+        }
+      }
     }
     child.once('error', close)
     child.once('exit', close)
@@ -208,6 +220,7 @@ export function macDevelopmentDial(
         grantCurrent: (lease, revision) => install.grantCurrent(lease, revision),
         close,
       }))(spec, signal)
+      connected = true
       return {
         ...connection,
         async execute(lease, op, abort) {

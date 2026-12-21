@@ -178,7 +178,7 @@ extension Desktop {
         check: {
           try arbiter.check()
           if let plan {
-            try arbiter.tracker.check(plan.observation.window, focusing: false)
+            try arbiter.tracker.check(plan.observation.window, focusing: plan.way == "focus")
           } else if let window, let identity = self.windows[window.target] {
             try arbiter.tracker.check(identity, focusing: true)
           } else {

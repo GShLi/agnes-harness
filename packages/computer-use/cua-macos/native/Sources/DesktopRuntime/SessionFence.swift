@@ -13,9 +13,27 @@ final class SessionFence {
   }
   private let lock = NSLock()
   private var lease: Lease?
+  let keys = KeyGuardian()
+  let watchLauncher: () -> Process
+  private(set) var pressMarker: ResumeMarker?
+  func protectKeys(_ marker: ResumeMarker) throws {
+    _ = try marker.snapshot()
+    pressMarker = marker
+  }
+
+  // Independent of the work lane's potentially blocking AX input guard.
+  func holding(_ owner: KeyGuardian.Owner, activity: Int) -> Bool {
+    guard readActivity() == activity else { takeover(); return false }
+    return lock.withLock {
+      current && !takenOver && lease?.id == owner.lease && lease?.epoch == owner.epoch
+        && lease?.action == owner.action && lease?.baseline == activity && lease?.closed == false
+    }
+  }
+
   private var live = true
   private var minimumEpoch = 0
-  private var ping = ContinuousClock.now
+  private var ping: ContinuousClock.Instant
+  private let now: () -> ContinuousClock.Instant
   private let readActivity: () -> Int
   private var knownActions = Set<String>()
   // Connection scope. Neither a recapture nor a new lease on the same
@@ -49,6 +67,7 @@ final class SessionFence {
   }
 
   func requireControl() throws {
+    guard !keys.blocked else { throw Refusal.unavailable }
     try lock.withLock {
       guard !takenOver else { throw UserBusy() }
     }
@@ -56,6 +75,7 @@ final class SessionFence {
 
   func takeover() {
     lock.withLock { takenOver = true }
+    keys.cancel()
   }
 
   func acceptReview(_ original: Int, current count: Int, allowed: Bool) throws {
@@ -68,11 +88,16 @@ final class SessionFence {
     }
   }
 
-  init(activity: @escaping () -> Int = ActivityTracker.count) {
+  init(watchLauncher: @escaping () -> Process = KeyWatch.helper,
+       activity: @escaping () -> Int = ActivityTracker.count,
+       now: @escaping () -> ContinuousClock.Instant = { .now }) {
+    self.watchLauncher = watchLauncher
     readActivity = activity
+    self.now = now
+    ping = now()
   }
 
-  private var current: Bool { live && ping + .seconds(15) > .now }
+  private var current: Bool { live && ping + .seconds(15) > now() }
 
   func open(_ id: String, _ epoch: Int) throws {
     try lock.withLock {
@@ -85,7 +110,7 @@ final class SessionFence {
   func heartbeat() throws {
     try lock.withLock {
       try demand(current)
-      ping = .now
+      ping = now()
     }
   }
   func check(_ id: String, _ epoch: Int? = nil) throws {
@@ -118,11 +143,12 @@ final class SessionFence {
       lease = s
       return s
     }
+    if let action = stopped.action { keys.cancel(action) }
     if epoch == nil {
       // The closed lease excludes another open until the marker is settled.
       // A cancel or revoke never waits for system counters or disk I/O.
       defer { lock.withLock { lease = nil } }
-      let count = lock.withLock { observed != nil } ? readActivity() : nil
+      let count = lock.withLock { live && observed != nil } ? readActivity() : nil
       let clean: ResumeMarker? = lock.withLock {
         if let observed, observed != count { takenOver = true }
         guard current && !takenOver && observed != nil else { return nil }
@@ -133,10 +159,13 @@ final class SessionFence {
     }
     let pending = stopped.action.map { [$0] } ?? []
     return [
-      "epoch": stopped.epoch, "cleanup": pending.isEmpty ? "clear" : "unknown", "inFlight": pending,
+      "epoch": stopped.epoch, "cleanup": pending.isEmpty && !keys.blocked ? "clear" : "unknown", "inFlight": pending,
     ]
   }
-  func invalidate() { lock.withLock { live = false } }
+  func invalidate() {
+    lock.withLock { live = false }
+    keys.cancel()
+  }
   var activity: Int { readActivity() }
 
   // Work lane only. Keep the reviewed target live through every final AX check.
@@ -217,6 +246,7 @@ struct ResumeMarker {
     guard pwrite(fd, &id, 16, 0) == 16 else { throw Refusal.unavailable }
   }
   func clear() throws {
+    _ = try snapshot()
     guard ftruncate(fd, 0) == 0 else { throw Refusal.unavailable }
   }
 }
@@ -280,6 +310,7 @@ final class InputArbiter {
     self.fence = fence
     loginLock = try lock ?? LoginLock()
     guard loginLock.current else { throw Refusal.unavailable }
+    try fence.protectKeys(loginLock.marker)
     for name in [
       NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.willSleepNotification,
       NSWorkspace.screensDidSleepNotification, NSWorkspace.activeSpaceDidChangeNotification,

@@ -1,0 +1,181 @@
+import AppKit
+import Carbon
+
+// No fallback to the last ASCII layout while an input method is composing.
+// TIS must be sampled on the main thread. Keep the layout local to the plan.
+struct KeyboardLayout: Equatable {
+  let id: String
+  let data: Data
+  let keyboard: UInt32
+
+  static func current() throws -> Self {
+    if !Thread.isMainThread { return try DispatchQueue.main.sync { try current() } }
+    guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
+      let kind = TISGetInputSourceProperty(source, kTISPropertyInputSourceType),
+      Unmanaged<CFString>.fromOpaque(kind).takeUnretainedValue() as String
+        == kTISTypeKeyboardLayout as String,
+      let name = TISGetInputSourceProperty(source, kTISPropertyInputSourceID),
+      let raw = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData)
+    else { throw Refusal.unavailable }
+    let data = Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue() as Data
+    guard data.count >= MemoryLayout<UCKeyboardLayout>.size else { throw Refusal.unavailable }
+    return Self(
+      id: Unmanaged<CFString>.fromOpaque(name).takeUnretainedValue() as String,
+      data: data, keyboard: UInt32(LMGetKbdType()))
+  }
+
+  func commandCode(_ letter: String) throws -> CGKeyCode {
+    try demand(letter.utf16.count == 1 && data.count >= MemoryLayout<UCKeyboardLayout>.size)
+    return try data.withUnsafeBytes { bytes in
+      let layout = bytes.baseAddress!.assumingMemoryBound(to: UCKeyboardLayout.self)
+      var codes = [CGKeyCode]()
+      for code in UInt16(0)...127 {
+        var dead: UInt32 = 0
+        var length = 0
+        var output = [UniChar](repeating: 0, count: 4)
+        let status = UCKeyTranslate(
+          layout, code, UInt16(kUCKeyActionDown),
+          UInt32(cmdKey >> 8), keyboard, 0, &dead, output.count, &length, &output)
+        if status == noErr && dead == 0 && length == 1 && output[0] == letter.utf16.first {
+          codes.append(code)
+        }
+      }
+      guard codes.count == 1 else { throw Refusal.forbidden }
+      return codes[0]
+    }
+  }
+}
+
+enum Shortcut: Equatable {
+  case newDocument, selectAll
+  case move(right: Bool, shift: Bool, hold: Int)
+
+  init(_ r: Object) throws {
+    try r.fields(
+      ["action", "target", "observation", "element", "key", "modifiers", "interaction"],
+      ["holdMs"])
+    try demand(r["action"] as? String == "key")
+    let key = try r.string("key")
+    let mods = r["modifiers"] as? [String]
+    switch try r.string("interaction") {
+    case "background":
+      try demand(mods == ["meta"] && r["holdMs"] == nil && ["a", "n"].contains(key))
+      self = key == "a" ? .selectAll : .newDocument
+    case "focus":
+      try demand(["ArrowLeft", "ArrowRight"].contains(key) && (mods == [] || mods == ["shift"]))
+      let hold = try r["holdMs"] == nil ? 1 : r.number("holdMs")
+      try demand((1...1000).contains(hold))
+      self = .move(right: key == "ArrowRight", shift: mods == ["shift"], hold: hold)
+    default: throw Refusal.forbidden
+    }
+  }
+
+  var mechanism: String {
+    switch self {
+    case .newDocument: return "AXPress"
+    case .selectAll: return "AXSelectedTextRange"
+    case .move: return "CGEventToPid"
+    }
+  }
+
+  // Predict one grapheme, never split a surrogate, combining sequence or ZWJ.
+  func selection(_ value: String, caret: Int) throws -> NSRange {
+    let start = try TextWrite.range(CFRange(location: caret, length: 0), in: value)
+    guard case .move(let right, let shift, _) = self,
+      let index = Range(start, in: value)?.lowerBound,
+      right ? index != value.endIndex : index != value.startIndex
+    else { throw Refusal.stale }
+    let next = value.index(index, offsetBy: right ? 1 : -1).utf16Offset(in: value)
+    return shift
+      ? NSRange(location: min(caret, next), length: abs(caret - next))
+      : NSRange(location: next, length: 0)
+  }
+}
+
+extension AXUIElement {
+  func safeKeyboardLabels() throws -> Bool {
+    for attr in [kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute] {
+      if let raw = try checkedRead(attr) {
+        guard let value = raw as? String, !KeyboardPlan.sensitive(value) else { return false }
+      }
+    }
+    return true
+  }
+}
+
+struct KeyboardPlan {
+  let layout: KeyboardLayout
+  let shortcut: Shortcut?
+  let code: CGKeyCode?
+  let expected: NSRange?
+
+  init(_ key: Shortcut?, _ el: ElementState, _ obs: Observation) throws {
+    let layout = try KeyboardLayout.current()
+    guard layout == obs.inputLayout else { throw Refusal.stale }
+    self.layout = layout
+    shortcut = key
+    if key != .newDocument {
+      try el.validate(editing: true)
+      try demand(el.text?.caret != nil && el.control.node.safeKeyboardLabels())
+    }
+    let control = el.control
+    let owner = control.window.owner
+    guard !Self.sensitive(obs.window.title), !Self.sensitive(el.rawLabel ?? ""),
+      desktopAvailable() else {
+      throw Refusal.forbidden
+    }
+    switch key {
+    case .newDocument:
+      code = try layout.commandCode("n")
+      expected = nil
+    case .selectAll:
+      guard !obs.restrictedWrite, el.selectable, el.insertionPoint != nil else {
+        throw Refusal.stale
+      }
+      code = try layout.commandCode("a")
+      expected = nil
+    case .move(let right, _, _):
+      guard !obs.restrictedWrite, el.selectable, el.text?.purpose == "type",
+        let value = el.value, let caret = el.insertionPoint, let key,
+        control.node.read(kAXFocusedAttribute) as? Bool == true,
+        try owner.validate().isActive,
+        NSWorkspace.shared.frontmostApplication?.processIdentifier == owner.pid,
+        try WindowLayer.visibility(WindowLayer.current(), pid: owner.pid, bounds: obs.window.rect)
+          == .visible,
+        CGPreflightPostEventAccess(), CGPreflightListenEventAccess()
+      else { throw Refusal.unavailable }
+      code = CGKeyCode(right ? kVK_RightArrow : kVK_LeftArrow)
+      expected = try key.selection(value, caret: caret)
+    case nil:
+      code = nil
+      expected = nil
+    }
+    try Self.released(code)
+  }
+
+  static func sensitive(_ label: String) -> Bool {
+    let normalized = label.lowercased().filter { $0.isLetter || $0.isNumber }
+    return PixelControl.sensitive(label) || ["secret", "token", "apikey", "密钥"].contains {
+      normalized.contains($0)
+    }
+  }
+
+  static func released(_ code: CGKeyCode?) throws {
+    for state in [CGEventSourceStateID.hidSystemState, .combinedSessionState] {
+      let flags = CGEventSource.flagsState(state)
+      guard
+        flags.intersection([
+          .maskCommand, .maskControl, .maskAlternate, .maskShift,
+          .maskSecondaryFn, .maskAlphaShift,
+        ]).isEmpty,
+        code.map({ !CGEventSource.keyState(state, key: $0) }) ?? true
+      else { throw UserBusy() }
+    }
+  }
+
+  func check(_ el: ElementState, _ obs: Observation) throws {
+    let current = try Self(shortcut, el, obs)
+    guard current.layout == layout, current.code == code, expected == current.expected
+    else { throw Refusal.stale }
+  }
+}

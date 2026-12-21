@@ -340,7 +340,11 @@ it('matches the shared Swift capability limits', async () => {
   const { macInput } = await import('../src/desktop/mac-input.js')
   const data = JSON.parse(
     readFileSync(new URL('../../computer-use/cua-macos/test/mac-contract.json', import.meta.url), 'utf8'),
-  ) as [string, { action: import('@agnes/cua-contract').Action; mode?: string }, Record<string, number>?][]
+  ) as [
+    string,
+    { action: import('@agnes/cua-contract').Action; mode?: string; key?: string },
+    Record<string, number>?,
+  ][]
   const actions = new Set(data.filter(([route]) => route !== 'deny').map(([, r]) => r.action))
   expect(actions.size).toBe(20)
   expect(new Set(data.map(([, r]) => r.action)).size).toBe(24)
@@ -370,7 +374,15 @@ it('matches the shared Swift capability limits', async () => {
     if (limits)
       expect(
         summary.items.find(
-          (c) => c.action === request.action && (!request.mode || c.variant === request.mode),
+          (c) =>
+            c.action === request.action &&
+            (!request.mode || c.variant === request.mode) &&
+            (!request.key ||
+              (request.key === 'n'
+                ? c.limits.metaNOnly
+                : request.key === 'a'
+                  ? c.limits.metaAOnly
+                  : c.limits[request.key])),
         )?.limits,
       ).toEqual(limits)
   }

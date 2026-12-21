@@ -29,6 +29,8 @@ case ["--self-test"]:
       try PermissionGuideController.check()
       print("agh-cu-guide-v1")
     } catch { exit(77) }
+  case ["--key-watch"]:
+    do { try KeyWatch.run() } catch { exit(77) }
   case ["--desktop-session"]:
     do { try LocalPairing.start(model: true, desktop: true) } catch { exit(77) }
 #endif

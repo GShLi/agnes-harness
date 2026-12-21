@@ -204,14 +204,22 @@ export async function scenario(
   const call = { ...syntheticCall, toolUseId: randomUUID() }
   const { ports, state } = syntheticDesktop(call)
   const basis = basisFor(request, world.observation)
+  const arrows = request.action === 'key' && request.interaction === 'focus'
+  const all = request.action === 'key' && request.key === 'a'
   const way = satisfied
     ? 'background'
     : action === 'show_window'
       ? 'restore'
-      : action === 'focus_app'
+      : action === 'focus_app' || arrows
         ? 'focus'
         : 'background'
-  const mechanism = satisfied ? 'already_satisfied' : (mechanisms[action] ?? 'fixture')
+  const mechanism = arrows
+    ? 'CGEventToPid'
+    : all
+      ? 'AXSelectedTextRange'
+      : satisfied
+        ? 'already_satisfied'
+        : (mechanisms[action] ?? 'fixture')
   const cap = {
     action,
     ...(variant ? { variant } : {}),
@@ -221,7 +229,13 @@ export async function scenario(
     status: 'supported',
     canRequest: true,
     canExecute: true,
-    limits: {},
+    limits: arrows
+      ? { ArrowLeft: 1, ArrowRight: 1, shift: 1, holdMs: 1000 }
+      : all
+        ? { metaAOnly: 1 }
+        : action === 'key'
+          ? { metaNOnly: 1 }
+          : {},
   } as Capability
   const effects = [action]
   const scopes =
