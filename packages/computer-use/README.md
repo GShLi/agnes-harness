@@ -185,6 +185,17 @@ history consent. A remembered app grant alone cannot enable capture.
   on selection changes, expiry or unmount. This entry stays out of the ordinary
   plugin bundle.
 
+For the local macOS Desktop launcher, the main frame can select a completed
+call by sequence at `POST /api/desktop-evidence`. Electron binds the selection
+to the visible session with a one-use proof. The launcher checks the owner
+socket, local session ownership and original main-lane call against a private
+encrypted index of native results. Existing records without this binding cannot
+be projected. The browser cannot supply a principal, path or database handle.
+The viewer clears on stream loss and draws verified SOM labels on a temporary
+detail copy only. The running launcher sweeps expired and withdrawn images
+and removes deleted chats every ten seconds. This does not remove separately
+approved conversation attachments.
+
 The acceptance command exercises real window capture and optional before/after
 retention with synthetic consent. Separate tests cover reopening a private
 database, one-time delivery, revoked reads, stale records and viewer cleanup.
@@ -198,6 +209,6 @@ daemon endpoint.
 | Host and daemon | Bind the verified installer, live identity and subject resolvers, policy and grant authority, management RPC, wake handling and a trusted platform launcher to production storage. |
 | macOS | Verify Developer ID signing, notarization, clean-install permission attribution, upgrades, the interactive permission guide and takeover. Expand hardware, OS, display and app coverage. |
 | Windows and Linux | Build and test the native candidates on their target systems. Verify UI Automation and desktop integrity, AT-SPI and X11, and Wayland portal and source binding separately. |
-| Evidence and user control | Connect the Host ledger resolver, session consent UI, authenticated same-origin transfer, revocation notifications and viewer. Verify masking outside the sample, retention cleanup and manual takeover. |
+| Evidence and user control | Verify the local ledger and viewer in a signed installation, masking outside the sample, retention cleanup and manual takeover. |
 | Distribution and migration | Pair release-signed packages and helpers, validate upgrades and removal, validate cleanup of existing installations and confirm no legacy grant transfers. |
 | Acceptance | Use isolated homes with real release artifacts. Record platform, app version, mechanism and evidence for each action, including unregistered apps, multiple desktops and the WeChat scenarios. Keep every unverified action disabled. |

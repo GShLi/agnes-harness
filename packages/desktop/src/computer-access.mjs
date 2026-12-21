@@ -29,6 +29,10 @@ export function computerAccess(home, storage, settings, ask, visible) {
   const history = new Map()
   // Settings can revoke a grant without receiving the private receipt.
   const revokeRef = (id) => hash('history-revoke|' + id)
+  const declined = new Set()
+  let lastRevision = 0
+  const views = new Map()
+  const retiredChats = new Map()
   const receipts = join(home, 'desktop-history.json')
   function historyEpoch(owner, create) {
     check(typeof owner === 'string' && /^[a-f0-9]{64}$/.test(owner))
@@ -85,8 +89,11 @@ export function computerAccess(home, storage, settings, ask, visible) {
   }
   function stop() {
     generation++
+    views.clear()
+    retiredChats.clear()
     sample = undefined
     sessions.clear()
+    declined.clear()
     cancelled.clear()
     for (const client of connections) client.destroy()
   }
@@ -162,11 +169,21 @@ export function computerAccess(home, storage, settings, ask, visible) {
     const only = choices.length === 1 ? choices[0] : undefined
     // After native takeover, only a fresh, visible decision can create
     // another execution context. Leave the saved permission itself intact.
+    const principal = request.history === true ? JSON.parse(actor)[1] : undefined
+    if (request.history === true) check(typeof principal === 'string' && principal.length > 0)
+    const scopeFor = (id) => hash(JSON.stringify([request.historyOwner, principal, session, id]))
+    // Remembering application access cannot silently grant or permanently suppress history consent.
     const remembered =
       !resume &&
       only &&
       needle &&
+      (!request.history ||
+        declined.has(scopeFor(only.id)) ||
+        activeReceipts().some((r) => r.scope === scopeFor(only.id) && history.get(r.scope) === r.id)) &&
       (sessions.has(session + '|' + only.id) || (only.strong && read().grants.some((g) => g.id === only.id)))
+    const chat = request.history === true ? hash(JSON.stringify([request.historyOwner, session])) : undefined
+    const chatRevision = retiredChats.get(chat)
+    const rememberedReceipt = remembered && chat ? history.get(scopeFor(only.id)) : undefined
     const card = new AbortController()
     const choice = remembered
       ? { index: only.index, term: 'session' }
@@ -195,10 +212,8 @@ export function computerAccess(home, storage, settings, ask, visible) {
     check(selected && (choice.term === 'session' || (choice.term === 'persistent' && selected.strong)))
     const { index, id, name, bundle } = selected
     // Host supplies the authenticated [org, actor, integrity] in the selection.
-    // Include the principal separately for offline checks against the ledger.
-    const principal = request.history === true ? JSON.parse(actor)[1] : undefined
-    if (request.history === true) check(typeof principal === 'string' && principal.length > 0)
-    const historyScope = hash(JSON.stringify([request.historyOwner, principal, session, id]))
+    const historyScope = scopeFor(id)
+    let issued
     const installed = !selected.running
     const subject = [hash(offer), index, mode].join('|')
     const signed = (message) => sign(null, Buffer.from(message), privateKey).toString('base64')
@@ -266,15 +281,28 @@ export function computerAccess(home, storage, settings, ask, visible) {
         }
       },
       historyReceipt() {
-        if (request.history !== true || !committed) return
-        const token = history.get(historyScope)
-        if (token && activeReceipts().some((row) => row.id === token)) return token
+        if (!issued) return
+        if (
+          signal.aborted ||
+          generation !== revision ||
+          !visible(session) ||
+          retiredChats.get(chat) !== chatRevision
+        ) {
+          issued = undefined
+          return
+        }
+        if (
+          history.get(historyScope) === issued &&
+          activeReceipts().some((row) => row.scope === historyScope && row.id === issued)
+        )
+          return issued
       },
       commit() {
         check(!committed)
         committed = true
         card.abort()
         check(generation === revision && !signal.aborted && visible(session))
+        check(retiredChats.get(chat) === chatRevision)
         if (request.history === true && !remembered) {
           const rows = activeReceipts()
           const keep = rows.filter((r) => r.scope !== historyScope)
@@ -282,25 +310,30 @@ export function computerAccess(home, storage, settings, ask, visible) {
           if (choice.readPixels === true && [1, 24].includes(choice.historyHours)) {
             check(keep.length < 128)
             const token = randomBytes(32).toString('hex')
-            const revision = Math.max(Date.now(), ...rows.map((r) => r.revision + 1))
+            const revision = Math.max(Date.now(), lastRevision + 1, ...rows.map((r) => r.revision + 1))
+            lastRevision = revision
             const duration = choice.historyHours * 3600000
             keep.push({
               id: token,
               app: id,
               scope: historyScope,
+              chat,
               owner: request.historyOwner,
               epoch: historyEpoch(request.historyOwner, true),
               revision,
               duration,
               until: Date.now() + duration,
             })
-            history.set(historyScope, token)
-          }
+            declined.delete(historyScope)
+          } else declined.add(historyScope)
           if (rows.length || keep.length) updateReceipts(keep)
+          const row = keep.find((r) => r.scope === historyScope)
+          if (row) history.set(historyScope, row.id)
         }
         if (choice.term === 'persistent') {
           write({ ...read(), grants: [...read().grants.filter((g) => g.id !== id), { id, name, bundle }] })
         } else sessions.add(session + '|' + id)
+        if (request.history === true) issued = remembered ? rememberedReceipt : history.get(historyScope)
       },
     }
   }
@@ -405,7 +438,34 @@ export function computerAccess(home, storage, settings, ask, visible) {
             client.end('1')
             return
           }
-          check(req.token === token && typeof enabled === 'function' && (await enabled()))
+          check(req.token === token)
+          if (typeof req.viewer === 'string') {
+            const view = views.get(req.viewer)
+            views.delete(req.viewer)
+            check(
+              view && view.until > Date.now() && view.selection === req.selection && visible(view.session),
+            )
+            client.setTimeout(0)
+            const timer = setInterval(() => {
+              if (!visible(view.session)) client.destroy()
+            }, 250)
+            client.once('close', () => clearInterval(timer))
+            client.write(JSON.stringify({ session: view.session, until: view.until }) + '\n')
+            return
+          }
+          if (req.deletedChat) {
+            const rows = activeReceipts()
+            const keep = rows.filter((r) => r.chat !== req.deletedChat)
+            if (keep.length !== rows.length) {
+              updateReceipts(keep)
+              // Do not stop another chat's active execution during idle cleanup.
+              for (const row of rows) if (row.chat === req.deletedChat) history.delete(row.scope)
+              retiredChats.set(req.deletedChat, Symbol())
+            }
+            client.end('1')
+            return
+          }
+          check(typeof enabled === 'function' && (await enabled()))
           lifetime.signal.throwIfAborted()
           if (req.sample === true) {
             const { session } = req
@@ -481,6 +541,22 @@ export function computerAccess(home, storage, settings, ask, visible) {
     settings,
     authorize,
     listen,
+    // Sent by Electron on the wire only. The page cannot choose the chat or read this proof.
+    viewerProof(session, selection) {
+      check(
+        typeof session === 'string' &&
+          session &&
+          visible(session) &&
+          typeof selection === 'string' &&
+          selection.length <= 256,
+      )
+      const now = Date.now()
+      for (const [key, v] of views) if (v.until <= now) views.delete(key)
+      check(views.size < 2048)
+      const proof = randomUUID()
+      views.set(proof, { session, selection, until: now + 5000 })
+      return proof
+    },
     sampleClick(session, id) {
       if (
         sample &&
@@ -516,4 +592,31 @@ export function computerAccess(home, storage, settings, ask, visible) {
       write({ ...read(), grants: read().grants.filter((g) => g.id !== id) })
     },
   }
+}
+
+export function bindHistoryRequests(requests, origin, current, access) {
+  requests.onBeforeSendHeaders({ urls: [origin + '/api/desktop-evidence'] }, (details, finish) => {
+    const contents = current()
+    try {
+      if (
+        !contents ||
+        contents.isDestroyed() ||
+        details.webContentsId !== contents.id ||
+        details.frame !== contents.mainFrame ||
+        details.initiatorOrigin !== origin ||
+        details.method !== 'POST' ||
+        details.url !== origin + '/api/desktop-evidence'
+      )
+        return finish({ cancel: true })
+      const headers = details.requestHeaders
+      const selection = Object.keys(headers).find((name) => name.toLowerCase() === 'x-agh-selection')
+      if (!selection || Object.keys(headers).some((name) => name.toLowerCase() === 'x-agh-view'))
+        return finish({ cancel: true })
+      const chat = new URL(contents.getURL()).searchParams.get('session')
+      headers['X-AGH-View'] = access.viewerProof(chat, headers[selection])
+      finish({ requestHeaders: headers })
+    } catch {
+      finish({ cancel: true })
+    }
+  })
 }
