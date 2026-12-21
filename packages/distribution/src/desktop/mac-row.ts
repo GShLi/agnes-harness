@@ -14,6 +14,7 @@ import { acquireMacDevice } from './mac-device.js'
 import { createMacHandoffs } from './mac-handoff.js'
 import { macInput, macWriteGuard } from './mac-input.js'
 import { type MacPayload, macArchitecture } from './mac-install.js'
+import { macOutbox } from './mac-outbox.js'
 
 type Authority = { integrity: string; current(): boolean }
 type Lifecycle = NonNullable<ProfileManagedInit['nativeActionLifecycle']>
@@ -201,6 +202,7 @@ function createRow(
             return { kind: 'deny', code: 'ACCESS_CANCELLED' }
         }
         try {
+          active.outbox.prepare(id.toolUseId, source)
           active.drafts.prepare(id.toolUseId, r, source)
         } catch (error) {
           if (error instanceof Error && error.message === 'NO_DRAFT')
@@ -260,6 +262,7 @@ function createRow(
               result.phase === 'write' &&
               result.receipt.dispatch !== 'not_sent'
             ) {
+              session.outbox.clear()
               if (!result.ok) session.invalidateWindows()
               drafts.clear()
             }
@@ -371,6 +374,19 @@ async function connect(scope: Scope, signal: AbortSignal) {
     image = undefined
   }
   const pixels = (call: Call) => current() && !!desktop && imageOwner === call.toolUseId
+  // Only the helper-owned sample positively identifies a local toggle.
+  // An arbitrary application's checkbox role is not evidence of its effect.
+  const toggles = new Map<string, { observation: string; ids: string[] }>()
+  function localToggle(action: string, target?: string, observation?: string, ids?: readonly string[]) {
+    const row = target ? toggles.get(target) : undefined
+    return (
+      !!row &&
+      row.observation === observation &&
+      !!ids?.length &&
+      ['invoke', 'perform_action', 'click'].includes(action) &&
+      ids.every((id) => row.ids.includes(id))
+    )
+  }
   const critical = (action: string) =>
     ['invoke', 'perform_action', 'click', 'key', 'show_window', 'focus_app'].includes(action)
   const bindings = createDesktopBindings({
@@ -386,11 +402,10 @@ async function connect(scope: Scope, signal: AbortSignal) {
       image = part
     },
     owner,
-    ...(desktop
-      ? {
-          critical: (r: { action: string }) => critical(r.action),
-        }
-      : { requireHumanReview: true as const }),
+    critical: (r) =>
+      desktop
+        ? critical(r.action)
+        : !('element' in r && localToggle(r.action, r.target, r.observation, [r.element])),
     helperBuild: verified.helperBuild,
     allowedActions,
     installation,
@@ -475,9 +490,20 @@ async function connect(scope: Scope, signal: AbortSignal) {
           signal,
         )
     let lane: Lease | undefined
+    const outbox = macOutbox(
+      conn,
+      () => lane,
+      () => app,
+      current,
+      () => {
+        if (!current()) return false
+        const state = inspect()
+        return !state.locked && state.accessibility && state.screen
+      },
+    )
     const runtime = createRuntime(
       {
-        ...bindings.ports,
+        ...outbox.wrap(bindings.ports),
         async publish(...args) {
           const data = await bindings.ports.publish(...args)
           if ('items' in data) {
@@ -489,12 +515,25 @@ async function connect(scope: Scope, signal: AbortSignal) {
               desktop: !!desktop,
               generation,
               drafts,
-              requiresReview: (action) =>
+              requiresReview: (action, cap) =>
                 owner.permissionMode === 'step' &&
-                (desktop ? critical(action) : controls.some((c) => c === action)),
+                (desktop
+                  ? critical(action)
+                  : controls.some((c) => c === action) &&
+                    !localToggle(action, query.target, cap.observation, cap.elements)),
               writesAllowed: scope.writes.allowed(owner.session, query.seq),
             })
           }
+          if ('windows' in data) toggles.clear()
+          if (scope.sample && 'mode' in data) {
+            toggles.delete(data.target)
+            if (data.mode === 'ax' && data.integrity === 'complete')
+              toggles.set(data.target, {
+                observation: data.observation,
+                ids: data.elements.filter((e) => e.enabled && e.role === 'AXCheckBox').map((e) => e.element),
+              })
+          }
+          outbox.observe(args[1])
           const editor = args[1].privateEditor
           if (editor !== undefined && 'mode' in data && data.mode === 'ax')
             drafts.bindEditor(args[0].toolUseId, data, editor)
@@ -624,25 +663,28 @@ async function connect(scope: Scope, signal: AbortSignal) {
       current: bindings.current,
       issue: bindings.issue,
       requestAccess: async () => false,
-      summary: (_, r) =>
-        desktop
-          ? 'Mac · ' +
-            (r.plan.mechanism === 'already_satisfied'
-              ? '仅复核当前窗口状态，不执行恢复或激活'
-              : r.subject.effects.includes('get_app')
-                ? '打开已选择的应用'
-                : r.subject.effects.includes('show_window')
-                  ? '在后台恢复选中窗口'
-                  : r.subject.effects.includes('focus_app')
-                    ? '将选中窗口切换到前台'
-                    : r.subject.effects.includes('key')
-                      ? '在选中窗口新建文档'
-                      : '操作选中窗口的控件，可能新建文档或切换选项') +
-            '，仅此次操作。'
-          : `Mac · ${r.subject.effects.join(' ')} · 仅允许本次操作。请在本机确认目标与内容。`,
+      summary: (call, r) =>
+        r.subject.risk === 'outward'
+          ? outbox.summary(call, r)
+          : desktop
+            ? 'Mac · ' +
+              (r.plan.mechanism === 'already_satisfied'
+                ? '仅复核当前窗口状态，不执行恢复或激活'
+                : r.subject.effects.includes('get_app')
+                  ? '打开已选择的应用'
+                  : r.subject.effects.includes('show_window')
+                    ? '在后台恢复选中窗口'
+                    : r.subject.effects.includes('focus_app')
+                      ? '将选中窗口切换到前台'
+                      : r.subject.effects.includes('key')
+                        ? '在选中窗口新建文档'
+                        : '操作选中窗口的控件，可能新建文档或切换选项') +
+              '，仅此次操作。'
+            : `Mac · ${r.subject.effects.join(' ')} · 仅允许本次操作。请在本机确认目标与内容。`,
     })
     return {
       review,
+      outbox,
       summary: scope.summary,
       describe(call: ActionReviewCall, target: string | undefined, seq: number) {
         if (queries.size >= 512) queries.delete(queries.keys().next().value ?? '')
@@ -671,6 +713,8 @@ async function connect(scope: Scope, signal: AbortSignal) {
         const db = store()
         const record = await db.loadHandoff(owner, key)
         bindings.invalidateWindows()
+        outbox.clear()
+        toggles.clear()
         drafts.clear()
         let approved = false
         try {
@@ -698,6 +742,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
       async close() {
         live = false
         clearImage()
+        outbox.close()
         handoffs?.close()
         drafts.clear()
         try {

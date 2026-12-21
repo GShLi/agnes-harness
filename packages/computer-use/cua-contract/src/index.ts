@@ -253,7 +253,30 @@ export type Bound<T> = Readonly<{
   (T extends WriteOp ? { basis: Basis } : { basis?: Basis })
 export type Json = null | boolean | string | number | Json[] | { [key: string]: Json }
 export type Data = Payload<Action>
+// Authenticated, provider-only AX evidence. Never included in tool data.
+export type SubmissionDraft = {
+  submit: Ref
+  nonce: Ref
+  account: Ref
+  recipient: Ref
+  recipientKind: 'person' | 'group'
+  content: string
+  contentRevision: number
+  focusRevision: number
+  baseline: number
+  attachments: 0
+}
+export type SubmissionRecord = SubmissionDraft & {
+  seq: number
+  actionId: Ref
+  effectId: Ref
+  operationId: Ref
+  proof: 'accepted' | 'local_echo' | 'final_rejection'
+  mayStillSend: boolean
+}
 export type ReadResult = {
+  privateSubmission?: SubmissionDraft
+  privateRecord?: SubmissionRecord
   data: Data
   rev?: Rev
   privateImage?: Uint8Array

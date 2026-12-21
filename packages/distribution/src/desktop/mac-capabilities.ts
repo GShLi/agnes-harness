@@ -131,7 +131,7 @@ export function macCapabilities(
     vision: boolean
     desktop: boolean
     writesAllowed: boolean
-    requiresReview(action: Action): boolean
+    requiresReview(action: Action, capability: Capability): boolean
     drafts: ReturnType<typeof macInput>
     generation: string
   },
@@ -162,7 +162,7 @@ export function macCapabilities(
       if (!elements.length) return blocked({ ...c, elements }, 'NO_DRAFT')
       c = { ...c, elements }
     }
-    if (context.requiresReview(c.action)) return blocked(c, 'APPROVAL_REQUIRED')
+    if (context.requiresReview(c.action, c)) return blocked(c, 'APPROVAL_REQUIRED')
     return c
   })
   const revision = Number.parseInt(

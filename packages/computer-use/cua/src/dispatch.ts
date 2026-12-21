@@ -194,6 +194,37 @@ export async function write(
       next,
     }
   }
+  async function checkSubmission() {
+    if (subject.risk !== 'outward' || !ports.verifySubmission) return 'uncertain'
+    signal.throwIfAborted()
+    const facts = await ports.verifySubmission(call, subject.evidence, Object.freeze({ ...receipt }), signal)
+    signal.throwIfAborted()
+    return verifySend(facts)
+  }
+  // Losing a reply does not settle the business outcome or clear cleanup.
+  // Only the original, still-authorized observer may add evidence.
+  async function uncertainWrite(code: Failure = 'UNKNOWN_OUTCOME'): Promise<Result> {
+    if (subject.risk === 'outward' && receipt.dispatch !== 'not_sent' && ports.verifySubmission) {
+      try {
+        const permitted = async () => {
+          signal.throwIfAborted()
+          const grant = await ports.readGrant(call, subject.appIdentity, signal)
+          check(
+            accessFor(call.permissionMode, subject.appIdentity, grant, call.session) === 'granted' &&
+              grant.revision === subject.grantRevision,
+          )
+          signal.throwIfAborted()
+        }
+        await permitted()
+        const business = await checkSubmission()
+        await permitted()
+        if (business !== 'uncertain') receipt.business = business
+      } catch {
+        receipt.business = 'unverified'
+      }
+    }
+    return failure(code)
+  }
   try {
     const r = await conn.execute(
       lease,
@@ -221,10 +252,12 @@ export async function write(
     receipt = { ...r }
     if (subject.risk === 'outward') {
       // A device receipt alone cannot attest to acceptance by an external party.
-      receipt.business = r.business === 'local_echo' ? 'local_echo' : 'unverified'
+      receipt.business = 'unverified'
       receipt.next = 'verify'
     }
     if (r.cleanup !== 'clear') return failure('CLEANUP_FAILED')
+    if (r.code === 'UNKNOWN_OUTCOME' || r.code === 'PARTIAL' || r.code === 'READBACK_FAILED')
+      return uncertainWrite(r.code)
     if (
       r.code !== 'OK' &&
       r.code !== 'ALREADY_ACTIVE' &&
@@ -254,9 +287,9 @@ export async function write(
       (r.code === 'OK' && r.dispatch !== 'sent') ||
       (windowPlan && r.code !== 'OK')
     )
-      return failure('UNKNOWN_OUTCOME')
+      return uncertainWrite()
   } catch {
-    return failure('UNKNOWN_OUTCOME')
+    return uncertainWrite()
   }
   try {
     signal.throwIfAborted()
@@ -280,16 +313,7 @@ export async function write(
             : data.verification === 'confirmed' ||
               (!windowPlan && data.verification === 'already_satisfied')),
       )
-    let verified: ReturnType<typeof verifySend> = 'uncertain'
-    if (subject.risk === 'outward' && ports.verifySubmission) {
-      const evidence = await ports.verifySubmission(
-        call,
-        subject.evidence,
-        Object.freeze({ ...receipt }),
-        signal,
-      )
-      verified = verifySend(evidence)
-    }
+    const verified = await checkSubmission()
     await retain(p, commit, conn, ports, 'after', signal)
     const latest = await ports.readGrant(call, subject.appIdentity, signal)
     check(

@@ -115,6 +115,75 @@ describe('native IPC v1', () => {
       ),
     ).toThrow()
   })
+  it('limits private submission fields to one complete AX observation and its own control', () => {
+    const request = { action: 'capture', mode: 'ax', target: 'w' } as const
+    const rev = {
+      bindingId: 'w',
+      desktopEpoch: 1,
+      controlEpoch: 1,
+      grantRevision: 1,
+      targetRevision: 1,
+      geometryRevision: 1,
+      fenceEpoch: 1,
+      observationSeq: 1,
+      routeRevision: 1,
+    }
+    const button = { element: 'e', role: 'AXButton', enabled: true, label: '', actions: ['act'] }
+    const data = {
+      ...request,
+      observation: 'obs',
+      integrity: 'complete',
+      validForMs: 1000,
+      truncated: false,
+      limits: [],
+      hasUnreadableElements: false,
+      elements: [button],
+    }
+    const { action: _, ...tree } = data
+    const draft = {
+      submit: 'e',
+      nonce: 'n',
+      account: 'a',
+      recipient: 'u',
+      recipientKind: 'person',
+      content: 'x',
+      contentRevision: 1,
+      focusRevision: 1,
+      baseline: 2,
+      attachments: 0,
+    }
+    const raw = { rev, data: tree, privateSubmission: draft }
+    const frame = { kind: 'response', seq: 1, requestId: 'r', ok: true, payload: raw }
+    assertReadResult(request, raw)
+    assertWireFrame(frame, 'observe')
+    expect(() => assertWireFrame(frame, 'discover')).toThrow()
+    for (const bad of [
+      { ...raw, data: { ...tree, elements: [button, button] } },
+      { ...raw, data: { ...tree, integrity: 'partial', hasUnreadableElements: true } },
+      { ...raw, privateSubmission: { ...draft, attachments: 1 } },
+      { ...raw, privateSubmission: { ...draft, submit: 'other' } },
+      { ...raw, privateEditor: null },
+      { rev, data: { ...tree, privateSubmission: draft } },
+    ])
+      expect(() => assertReadResult(request, bad)).toThrow()
+    const proof = {
+      data: { actions: [] },
+      privateRecord: {
+        ...draft,
+        seq: 3,
+        actionId: 'a',
+        operationId: 'o',
+        effectId: 'e',
+        proof: 'accepted',
+        mayStillSend: false,
+      },
+    }
+    const read = { action: 'list_actions', target: 'w', observation: 'obs', element: 'e' } as const
+    assertReadResult(read, proof)
+    assertWireFrame({ ...frame, payload: proof }, 'observe')
+    expect(() => assertReadResult({ ...read, element: 'another' }, proof)).toThrow()
+    expect(() => assertReadResult(request, proof)).toThrow()
+  })
   it('binds a private editor to exactly one enabled, unclaimed AX text area in the observed window', () => {
     const request = { action: 'capture', mode: 'ax', target: 'window' } as const
     const rev = {

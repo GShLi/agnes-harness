@@ -54,6 +54,7 @@ final class Desktop {
   var plans = [String: DevicePlan]()
   var createdEditor: CreatedEditor?
   var needsCreatedEditor = false
+  var submitted: Submitted?
   var sequence = 0
   var captures = [ContinuousClock.Instant]()
   init(
@@ -84,7 +85,8 @@ final class Desktop {
     switch action {
     case "list_apps", "find_apps":
       try r.fields(action == "find_apps" ? ["action", "query"] : ["action"])
-      var strength = "weak"
+      // The debug child is pinned by its process reference, never persisted.
+      var strength = ownedSample ? "strong" : "weak"
       #if DEBUG || AGH_RELEASE
         if authorizedDesktop && DesktopApproval.identity(process).strong { strength = "strong" }
       #endif
@@ -144,6 +146,7 @@ final class Desktop {
       var row: Object = [
         "actionRef": el.action, "name": "AXPress", "schemaRevision": el.schema, "risk": "unknown",
       ]
+      if obs.submission?.element.id == el.id { row["risk"] = "outward" }
       if action == "list_actions" {
         try r.fields(["action", "target", "observation", "element"])
         return Reply(payload: ["data": ["actions": el.pressed ? [row] : []]])
@@ -254,10 +257,13 @@ final class Desktop {
     let editor = mode == "ax" ? createdEditor : nil
     let candidates = nodes.filter { editor?.matches($0, rev) == true }
     let verified = candidates.count == 1 && editor?.current(access.activity) == true
-    let obs = Observation(
+    var obs = Observation(
       target: target, window: identity, elements: nodes, depth: depth, limit: limit, revision: rev,
       expires: .now + .milliseconds(duration), editor: verified ? editor : nil,
       restrictedWrite: !complete || needsCreatedEditor)
+    if mode == "ax" && !obs.restrictedWrite {
+      obs.submission = Submission.capture(nodes, owned: ownedSample, revision: sequence)
+    }
     if !history { observations[target] = obs }
     var result: Object = [
       "mode": mode, "target": target, "observation": obs.id, "validForMs": duration,
@@ -277,6 +283,7 @@ final class Desktop {
       result["redacted"] = true
     }
     var payload: Object = ["data": result, "rev": obs.rev]
+    if let submission = obs.submission { payload["privateSubmission"] = submission.draft }
     if mode == "ax" && needsCreatedEditor {
       payload["privateEditor"] = verified ? candidates[0].id as Any : NSNull()
     }

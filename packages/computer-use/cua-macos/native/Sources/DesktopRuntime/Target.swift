@@ -131,6 +131,7 @@ struct Observation {
   let expires: ContinuousClock.Instant
   let editor: CreatedEditor?
   let restrictedWrite: Bool
+  var submission: Submission?
   var rev: Object {
     var result: Object = revision
     result["bindingId"] = target

@@ -17,8 +17,16 @@ struct DevicePlan {
   let creation: NewDocument?
   let scroll: ScrollTarget?
 
+  var submission: Submission? {
+    guard let draft = observation.submission, draft.element.id == request["element"] as? String,
+      ["invoke", "perform_action", "click"].contains(action)
+    else { return nil }
+    return draft
+  }
+
   func validateTarget(approvalClick: Bool = false) throws -> ElementState {
     let el = try observation.element(request)
+    try submission?.check()
     if observation.restrictedWrite && (action == "set_value" || action == "type") {
       guard let editor = observation.editor, editor.matches(el, observation.revision),
         editor.current(fence.activity, approvalClick: approvalClick)
@@ -102,7 +110,10 @@ extension Desktop {
     default: throw Refusal.forbidden
     }
     if ["invoke", "click", "perform_action"].contains(action) {
-      if el.control.role == kAXCheckBoxRole {
+      if let submission = obs.submission, submission.element.id == el.id {
+        try demand(ownedSample)
+        try submission.check()
+      } else if el.control.role == kAXCheckBoxRole {
         try demand(el.pressed && el.value != nil)
       } else {
         try demand(action != "perform_action")
@@ -134,7 +145,7 @@ extension Desktop {
     return [
       "planId": id, "planRevision": version, "capabilityRevision": capabilityEpoch.revision, "basis": basis,
       "helperBuild": build,
-      "way": "background", "mechanism": mechanism, "effects": [action],
+      "way": "background", "mechanism": mechanism, "effects": prepared.submission == nil ? [action] : [action, "outward"],
       "targetDigest": try p.string("targetDigest"),
       "argumentDigest": try p.string("argumentDigest"), "expiresInMs": duration,
     ]
@@ -239,6 +250,13 @@ extension Desktop {
     }
     let send: () -> Bool = {
       do {
+        if plan.submission != nil {
+          try el.control.invoke {
+            try beforeSend()
+            self.submitted = Submitted(plan: plan, action: actionID, effect: effect)
+          }
+          return true
+        }
         if let creation = plan.creation {
           self.createdEditor = try creation.send(
             in: plan.observation, activity: dispatchActivity, beforeSend: beforeSend,

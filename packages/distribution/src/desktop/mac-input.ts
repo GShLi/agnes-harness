@@ -46,6 +46,25 @@ function body(input: Input) {
     return { value, sourceSeq: source.seq }
 }
 
+// A submission needs an independently specified destination and version.
+// Never interpret a tool argument, UI text or model draft as permission to send.
+export function submissionIntent(input: Input) {
+  if (!input || secret.test(input.text)) return
+  const match = /^账号「([^「」]+)」向(个人|群聊)「([^「」]+)」发送「([^「」]+)」版本([1-9]\d*)$/u.exec(
+    input.text,
+  )
+  if (!match || input.draft) return
+  const [, account, kind, recipient, content, version] = match
+  if (!account || !recipient || !content) return
+  return {
+    account,
+    recipient,
+    content,
+    contentRevision: Number(version),
+    recipientKind: kind === '个人' ? ('person' as const) : ('group' as const),
+  }
+}
+
 export function macInput() {
   let draft: (Source & { observation: string; offers: Offer[] }) | undefined
   let pending: (Source & { id: string }) | undefined

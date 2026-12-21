@@ -399,6 +399,53 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
             'overwrite',
           ),
         ).rejects.toThrow('DENIED')
+        // Only the debug child owns this single-use, in-memory receiver.
+        const shot = await read({ action: 'capture', mode: 'ax', target: other })
+        if (!shot.privateSubmission || !shot.rev || !('elements' in shot.data))
+          throw Error('Missing submission')
+        const element = shot.privateSubmission.submit
+        const observation = shot.data.observation
+        const basis = basisFor({ ...shot.data, rev: shot.rev })
+        const operationId = randomUUID()
+        const plan = await prepare(
+          { action: 'invoke', target: other, element, observation },
+          basis,
+          operationId,
+        )
+        expect(plan.effects).toEqual(['invoke', 'outward'])
+        const actionId = randomUUID()
+        const effectId = randomUUID()
+        const op = {
+          basis,
+          operationId,
+          actionId,
+          effectId,
+          planId: plan.planId,
+          planRevision: plan.planRevision,
+          token: ticket,
+          subjectRevision: 'review',
+          cancelEpoch: 0,
+        }
+        expect(await conn.execute(lease, op, signal)).toMatchObject({ dispatch: 'sent' })
+        const proof = await conn.read(
+          {
+            ...bound,
+            basis,
+            operationId,
+            request: { action: 'list_actions', target: other, element, observation },
+          },
+          signal,
+        )
+        expect(proof.privateRecord).toEqual({
+          ...shot.privateSubmission,
+          actionId,
+          effectId,
+          operationId,
+          seq: 1,
+          proof: 'accepted',
+          mayStillSend: false,
+        })
+        await expect(conn.execute(lease, op, signal)).rejects.toThrow('INVALID_REQUEST')
         const image = await read({ action: 'capture', mode: 'som', target, maxEdge: 640 }, [
           'som',
           'readPixels',

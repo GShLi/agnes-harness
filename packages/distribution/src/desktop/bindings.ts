@@ -51,6 +51,7 @@ export function createDesktopBindings(options: Authority) {
   const owner = lane(options.owner)
   const salt = randomBytes(32)
   const references = new Map<string, string>()
+  const strong = new Set<string>()
   const windows = new Map<string, number>()
   const observations = new Map<string, Observation>()
   const requests = new Map<string, { request: Request; facts: TargetFacts; revision: number }>()
@@ -112,7 +113,7 @@ export function createDesktopBindings(options: Authority) {
     return {
       ...(identity ? { identity } : {}),
       ...(basis ? { basis } : {}),
-      strong: false,
+      strong: !!identity && strong.has(identity),
       mayPersist: false,
       targetDigest,
       argumentDigest,
@@ -201,7 +202,15 @@ export function createDesktopBindings(options: Authority) {
       check(revision === expected)
       if (raw.privateImage) check(f.view === 'vision')
       const { data, rev } = raw
-      if ('apps' in data) for (const row of data.apps) references.set(row.app, row.app)
+      if ('apps' in data)
+        for (const row of data.apps) {
+          if (references.has(row.app) && strong.has(row.app) !== (row.identityStrength === 'strong')) {
+            closed = true
+            throw Error('STALE_TARGET')
+          }
+          if (row.identityStrength === 'strong') strong.add(row.app)
+          references.set(row.app, row.app)
+        }
       if ('instance' in data && f.identity) references.set(data.instance, f.identity)
       if ('windows' in data && f.identity) {
         invalidateWindows()
@@ -392,6 +401,7 @@ export function createDesktopBindings(options: Authority) {
     },
     close() {
       closed = true
+      strong.clear()
       references.clear()
       observations.clear()
       requests.clear()
