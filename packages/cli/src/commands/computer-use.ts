@@ -3,6 +3,7 @@ import { UsageError } from '../errors.js'
 
 const localCommands = [
   'status',
+  'stop-all',
   'install',
   'uninstall',
   'permissions',
@@ -28,7 +29,7 @@ export function validateNativeCommand(parsed: ParsedArgs) {
     (parsed.json && (command.startsWith('permissions') || ['start', 'uninstall'].includes(command)))
   )
     throw new UsageError(
-      'agh computer-use [native] install | status | permissions | start | demo | uninstall',
+      'agh computer-use [native] install | status | stop-all | permissions | start | demo | uninstall',
     )
   return command
 }

@@ -126,8 +126,8 @@
           lease, epoch: ready.epoch, action: action, activity: activity
         ) {
           try installation.open(deadline: end, onDispatch: { dispatched = true }) {
-            try fence.checkDispatch(lease, epoch: ready.epoch, action: action, activity: activity)
             try demand(.now < end && desktopAvailable() && Permissions.probe().ready)
+            try fence.checkDispatch(lease, epoch: ready.epoch, action: action, activity: activity)
           }
         }
       } catch {

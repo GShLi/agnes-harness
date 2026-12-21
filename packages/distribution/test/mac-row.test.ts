@@ -8,10 +8,14 @@ vi.mock('@agnes/cua-macos', async (load) => ({
   ...(await load<typeof import('@agnes/cua-macos')>()),
   macDevelopmentDial: vi.fn(),
 }))
-const fake = vi.hoisted(() => ({ screen: false, release: vi.fn(), consume: vi.fn() }))
+const fake = vi.hoisted(() => ({ epoch: 0, screen: false, release: vi.fn(), consume: vi.fn() }))
 vi.mock('../src/desktop/mac-device.js', () => ({
   acquireMacDevice: async () => ({
-    verified: { helperBuild: 'fixture', manifestDigest: 'a'.repeat(64) },
+    verified: {
+      helperBuild: 'fixture',
+      manifestDigest: 'a'.repeat(64),
+      desktopControl: { instance: '1.2.3.4', controlEpoch: fake.epoch },
+    },
     inspect: () => ({ locked: false, screen: fake.screen, accessibility: true, helperBuild: 'fixture' }),
     release: fake.release,
   }),
@@ -49,6 +53,11 @@ it.each(['exited', 'delayed', 'unconfirmed', 'release failed', 'write attempted'
     vi.mocked(macDevelopmentDial).mockImplementation((install, target) => async () => {
       attempt = () => install.consume({} as never, {} as never)
       const { helper } = syntheticDesktop()
+      const open = helper.open
+      helper.open = async (call, signal) => {
+        if (call.cancelEpoch !== install.desktopControl?.controlEpoch) throw Error('STALE_TARGET')
+        return { ...(await open(call, signal)), epoch: call.cancelEpoch }
+      }
       helper.probe = async () => [
         {
           backend: 'macos',
@@ -77,8 +86,9 @@ it.each(['exited', 'delayed', 'unconfirmed', 'release failed', 'write attempted'
         { text: 'find sample', seq: 1 },
       )
     try {
+      fake.epoch = 7
       const initial = await find('first')
-      expect(initial).toMatchObject({ kind: 'read' })
+      expect(initial).toMatchObject({ kind: 'read', cancelEpoch: 7 })
       expect(await find('second')).toEqual({ kind: 'deny', code: 'SESSION_BUSY' })
       for (const other of [{ lane: 'other' }, { actor: 'other' }]) {
         const denied = await review.prepare(
@@ -100,12 +110,14 @@ it.each(['exited', 'delayed', 'unconfirmed', 'release failed', 'write attempted'
       if (state === 'delayed') setTimeout(() => exit?.(), 120050)
       await vi.advanceTimersByTimeAsync(121001)
       if (state === 'unconfirmed') expect(lifecycle.snapshot()).toMatchObject({ cleanup: 'unknown' })
+      fake.epoch++
       expect(await find('second')).toMatchObject(
         state === 'exited' || state === 'delayed'
-          ? { kind: 'read' }
+          ? { kind: 'read', cancelEpoch: 8 }
           : { kind: 'deny', code: 'RESOURCE_RETIRED' },
       )
     } finally {
+      fake.epoch = 0
       exit?.()
       const stopped = lifecycle.close('exit')
       await vi.advanceTimersByTimeAsync(1001)

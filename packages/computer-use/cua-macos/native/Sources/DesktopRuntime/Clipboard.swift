@@ -110,7 +110,7 @@ final class Clipboard {
       throw Refusal.unconfirmed
     }
     generation = count
-    guard board.changeCount == count, board.writeObjects([item])
+    guard valid(), board.changeCount == count, board.writeObjects([item])
     else { throw Refusal.unconfirmed }
     published = bytes
     guard owns else { throw Refusal.unconfirmed }

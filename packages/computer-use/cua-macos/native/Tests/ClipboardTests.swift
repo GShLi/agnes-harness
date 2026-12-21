@@ -204,7 +204,7 @@ final class ClipboardTests: XCTestCase {
     let server = try WatchLink(pair[1])
     XCTAssertTrue(client.send(Data([9, 0])))
     XCTAssertThrowsError(
-      try ClipboardWatch.serve(server) {
+      try ClipboardWatch.serve(server, current: { true }) {
         reads += 1
         return try Clipboard(board)
       })
@@ -302,7 +302,7 @@ final class ClipboardTests: XCTestCase {
       guard name != NSPasteboard.Name.general.rawValue else { throw Refusal.forbidden }
       let link = try ClipboardWatch.receive()
       do {
-        try ClipboardWatch.serve(link) { try Clipboard(NSPasteboard(name: .init(name))) }
+        try ClipboardWatch.serve(link, current: { true }) { try Clipboard(NSPasteboard(name: .init(name))) }
       } catch Refusal.stale { return }
       return
     }
