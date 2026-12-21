@@ -15,7 +15,7 @@
 
     var purpose: String {
       switch self {
-      case .accessibility: return "读取控件并操作你授权的应用。每次写入仍需单独确认。"
+      case .accessibility: return "读取界面控件并操作你在对话中授权的应用。"
       case .listen: return "配对时检测键鼠活动，以便你接管控制。按 Esc 可停止控制。"
       case .screen: return "仅窗口截图需要。当前本机配对不共享屏幕，也不采集音频。"
       }

@@ -10,7 +10,16 @@ import { type VerifiedMac, withMacSession } from './mac-session.js'
 
 export type { MacPayload }
 
-type Command = 'install' | 'uninstall' | 'demo' | 'start' | 'permissions' | 'status'
+type Command =
+  | 'install'
+  | 'uninstall'
+  | 'demo'
+  | 'start'
+  | 'permissions'
+  | 'permissions accessibility'
+  | 'permissions inputMonitoring'
+  | 'permissions screenRecording'
+  | 'status'
 type IO = {
   stdin: NodeJS.ReadableStream & { isTTY?: boolean }
   stdout: NodeJS.WritableStream & { isTTY?: boolean }
@@ -93,14 +102,18 @@ async function perform(command: Command, payload: MacPayload, io: IO, json: bool
       return 1
     }
     let status = await probe(verified)
-    if (command === 'permissions') {
+    if (command.startsWith('permissions')) {
       if (!status.available) throw new Error('DESKTOP_UNAVAILABLE')
       print('请在 AGH Computer Use 中设置权限，关闭引导窗口后将重新检测。')
-      await promisify(execFile)('/usr/bin/open', ['-n', '-W', verified.app, '--args', '--permissions'], {
-        signal,
-        env: {},
-        maxBuffer: 4096,
-      })
+      await promisify(execFile)(
+        '/usr/bin/open',
+        ['-n', '-W', verified.app, '--args', '--permissions', ...command.split(' ').slice(1)],
+        {
+          signal,
+          env: {},
+          maxBuffer: 4096,
+        },
+      )
       status = await probe(installer.verify())
     }
     if (command !== 'demo' && command !== 'start') {

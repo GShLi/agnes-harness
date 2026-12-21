@@ -1,8 +1,10 @@
+import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync } from 'node:fs'
 import { isAbsolute, parse } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { app, BrowserWindow, dialog, ipcMain, Menu, shell, systemPreferences } from 'electron'
-import { computerUseMenu } from './computer-use.mjs'
+import { app, BrowserWindow, dialog, ipcMain, Menu, safeStorage, shell, systemPreferences } from 'electron'
+import { computerAccess } from './computer-access.mjs'
+import { computerUseController } from './computer-use.mjs'
 import { prepareWorkbench, rememberPort, startWorkbench, workbenchPaths, workbenchPort } from './runtime.mjs'
 
 const APP_NAME = 'Agnes Harness'
@@ -251,7 +253,10 @@ function focusWorkbench() {
       webviewTag: false,
       devTools: !app.isPackaged,
       preload: CAPTION_PRELOAD,
-      additionalArguments: [`--agh-desktop-origin=${origin}`],
+      additionalArguments: [
+        `--agh-desktop-origin=${origin}`,
+        ...(windowConfig.control ? ['--agh-control'] : []),
+      ],
     },
   })
   mainWindow = window
@@ -281,7 +286,7 @@ function focusWorkbench() {
     })
 }
 
-function installMenu(paths) {
+function installMenu() {
   const zh = app.getLocale().startsWith('zh')
   const file = {
     id: 'file',
@@ -332,12 +337,94 @@ function installMenu(paths) {
     ...(macOS ? [{ role: 'appMenu' }] : [file]),
     edit,
     view,
-    ...(macOS && paths.macDevelopment ? [computerUseMenu(paths, dialog, zh)] : []),
     ...(macOS ? [{ role: 'windowMenu' }] : []),
     help,
   ]
   Menu.setApplicationMenu(Menu.buildFromTemplate(template))
   ipcMain.on(CAPTION_CHANNEL, receiveCaptionAction)
+}
+
+async function installComputerAccess(paths, origin) {
+  const css = readFileSync(new URL('./computer-card.css', import.meta.url), 'utf8')
+  function local(event) {
+    const contents = mainWindow?.webContents
+    return (
+      contents &&
+      !contents.isDestroyed() &&
+      event.sender === contents &&
+      event.senderFrame === contents.mainFrame &&
+      workbenchUrl(parsedUrl(event.senderFrame.url), origin)
+    )
+  }
+  function visible(session) {
+    const url = parsedUrl(mainWindow?.webContents.getURL())
+    return (
+      workbenchUrl(url, origin) &&
+      !url.searchParams.has('remote') &&
+      !url.searchParams.has('page') &&
+      !url.searchParams.has('settings') &&
+      url.searchParams.get('session') === session
+    )
+  }
+  let pending
+  function ask(card, signal) {
+    if (pending || signal.aborted || !visible(card.session)) throw Error('Not current')
+    return new Promise((resolve) => {
+      const id = randomUUID()
+      const close = (choice) => {
+        if (pending?.id !== id) return
+        pending = undefined
+        signal.removeEventListener('abort', cancel)
+        const dismiss = () => mainWindow?.webContents.send('agh:control:card', { id, closed: true })
+        if (!choice || choice.term === 'cancel') dismiss()
+        else {
+          signal.addEventListener('abort', dismiss, { once: true })
+          mainWindow?.webContents.send('agh:control:card', { id, verifying: true })
+        }
+        resolve(choice)
+      }
+      const cancel = () => close(null)
+      pending = { id, close, session: card.session }
+      signal.addEventListener('abort', cancel, { once: true })
+      mainWindow.webContents.send('agh:control:card', { ...card, id, css })
+    })
+  }
+  ipcMain.on('agh:control:answer', (event, answer) => {
+    if (
+      local(event) &&
+      pending &&
+      pending.id === answer?.id &&
+      (answer.term === 'cancel' || (visible(pending.session) && mainWindow.isFocused()))
+    )
+      pending.close(answer)
+  })
+  const access = computerAccess(
+    paths.home,
+    safeStorage,
+    (pane) => shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_' + pane),
+    ask,
+    visible,
+  )
+  const controller = computerUseController(paths, dialog, app.getLocale().startsWith('zh'), access)
+  await controller.defaults().catch(() => console.warn('Could not stage Computer Use. Retry from Plugins.'))
+  const close = access.listen(controller.enabled)
+  app.once('will-quit', close)
+  ipcMain.handle('agh:control:settings', async (event, action, value) => {
+    if (!local(event) || typeof action !== 'string' || (value !== undefined && typeof value !== 'string'))
+      throw Error('Not available')
+    if (
+      action !== 'status' &&
+      (!mainWindow.isFocused() ||
+        new URL(event.senderFrame.url).searchParams.has('remote') ||
+        new URL(event.senderFrame.url).searchParams.get('page') !== 'plugins')
+    )
+      throw Error('Open Plugins')
+    try {
+      return await controller.handle(action, value)
+    } catch {
+      throw Error('Computer Use setup failed')
+    }
+  })
 }
 
 async function launch() {
@@ -356,7 +443,7 @@ async function launch() {
   const { url, cloudFrameOrigin } = await workbench.ready
   if (shuttingDown) return
 
-  installMenu(paths)
+  installMenu()
   void workbench.ended.then(({ code, signal }) => {
     fail(new Error(`The local Harness runtime stopped (${code ?? signal ?? 'unknown'})`))
   })
@@ -369,7 +456,11 @@ async function launch() {
     portFile: paths.portFile,
     port,
   }
-  focusWorkbench()
+  if (macOS && paths.macDevelopment) {
+    windowConfig.control = true
+    await installComputerAccess(paths, origin)
+  }
+  if (!shuttingDown) focusWorkbench()
 }
 
 function startApplication() {

@@ -117,7 +117,9 @@ extension Desktop {
     // The exact target and field are validated on both sides of that dialog.
     let activity = model && !ownedSample ? access.activity : plan.activity
     #if DEBUG
-      if !ownedSample { try demand(LocalPairing.approve(plan, content: content)) }
+      if !ownedSample && !authorizedDesktop {
+        try demand(LocalPairing.approve(plan, content: content))
+      }
     #else
       throw Refusal.unavailable
     #endif

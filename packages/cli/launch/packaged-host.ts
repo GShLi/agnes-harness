@@ -356,7 +356,11 @@ export async function createPackagedHost(
     !profile.explicitComputerUsePolicy &&
     profile.computerUse.appAccess === 'allowlist' &&
     profile.computerUse.appAllowlist.length === 0
-      ? (await import('@agnes/distribution/desktop/mac')).macNativeAction(__AGH_MAC_PAYLOAD__, profile.name)
+      ? (await import('@agnes/distribution/desktop/mac')).macNativeAction(
+          __AGH_MAC_PAYLOAD__,
+          profile.name,
+          home,
+        )
       : undefined
   return createHost(profile, {
     ...(nativeAction ? { nativeAction } : {}),

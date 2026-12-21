@@ -39,6 +39,7 @@ final class Desktop {
   let label: String
   let ownedSample: Bool
   let model: Bool
+  let authorizedDesktop: Bool
   let build: String
   let access: SessionFence
   let key: SymmetricKey
@@ -49,7 +50,7 @@ final class Desktop {
   var captures = [ContinuousClock.Instant]()
   init(
     process: ProcessRef, ownedSample: Bool, build: String, access: SessionFence, key: SymmetricKey,
-    model: Bool = false
+    model: Bool = false, authorizedDesktop: Bool = false
   )
     throws
   {
@@ -57,6 +58,7 @@ final class Desktop {
     self.label = short(try process.validate().localizedName ?? process.bundle)
     self.ownedSample = ownedSample
     self.model = model
+    self.authorizedDesktop = authorizedDesktop
     self.build = build
     self.access = access
     self.key = key
@@ -104,7 +106,8 @@ final class Desktop {
       try r.fields(action == "find_apps" ? ["action", "query"] : ["action"])
       let row: Object = ["app": app, "label": label, "running": true, "identityStrength": "weak"]
       let match =
-        action == "list_apps" ? true : label.localizedCaseInsensitiveContains(try r.string("query"))
+        action == "list_apps" || authorizedDesktop
+        ? true : label.localizedCaseInsensitiveContains(try r.string("query"))
       return ["apps": match ? [row] : []]
     case "get_app":
       try r.fields(["action", "app", "ensureRunning", "interaction"])

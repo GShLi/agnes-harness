@@ -63,6 +63,11 @@ function executable(install: MacInstallation, spec: LaunchSpec) {
 // The pairing secret travels in a private, one-use descriptor.
 export type DevelopmentTarget =
   | { kind: 'sample'; onExit?: () => void }
+  | {
+      kind: 'desktop'
+      onExit: () => void
+      approve(pipe: Duplex, signal: AbortSignal): Promise<() => Promise<void>>
+    }
   | { kind: 'model'; onExit: () => void }
   | { kind: 'local-user'; showPairingCode: (code: string) => void; onExit?: () => void }
 
@@ -77,9 +82,25 @@ export function macDevelopmentDial(
     const secret = randomBytes(32)
     const child = spawn(
       bin,
-      [target.kind === 'model' ? '--model-session' : interactive ? '--pair-session' : '--sample-session'],
+      [
+        target.kind === 'desktop'
+          ? '--desktop-session'
+          : target.kind === 'model'
+            ? '--model-session'
+            : interactive
+              ? '--pair-session'
+              : '--sample-session',
+      ],
       {
-        stdio: ['pipe', 'pipe', 'ignore', 'pipe', 'pipe', interactive ? 'pipe' : 'ignore'],
+        stdio: [
+          'pipe',
+          'pipe',
+          'ignore',
+          'pipe',
+          'pipe',
+          interactive ? 'pipe' : 'ignore',
+          target.kind === 'desktop' ? 'pipe' : 'ignore',
+        ],
         env: {},
       },
     )
@@ -87,6 +108,7 @@ export function macDevelopmentDial(
     const control = child.stdio[3] as Duplex
     const bootstrap = child.stdio[4] as Duplex
     const confirmation = child.stdio.at(5) as Duplex | null | undefined
+    const card = child.stdio.at(6) as Duplex | undefined
     let closed = false
     function close() {
       if (closed) return
@@ -95,6 +117,7 @@ export function macDevelopmentDial(
       stdin?.destroy()
       stdout?.destroy()
       confirmation?.destroy()
+      card?.destroy()
       bootstrap?.destroy()
       control?.destroy()
       if (child.exitCode === null) child.kill()
@@ -129,10 +152,20 @@ export function macDevelopmentDial(
         confirmation.once('error', end)
         try {
           if (target.kind === 'local-user') target.showPairingCode(sha(secret).slice(0, 8))
-          const [ack] = await once(confirmation, 'data', {
-            signal: AbortSignal.any([timeout, signal, lost.signal]),
-          })
+          const wait = AbortSignal.any([timeout, signal, lost.signal])
+          card?.on('error', close)
+          const [commit, [ack]] = await Promise.all([
+            target.kind === 'desktop' && card ? target.approve(card, wait) : undefined,
+            once(confirmation, 'data', { signal: wait }),
+          ])
           if (!Buffer.isBuffer(ack) || ack.length !== 1 || ack[0] !== 1) throw new Error('PAIRING_REQUIRED')
+          confirmation.off('end', end)
+          confirmation.off('close', end)
+          confirmation.off('error', end)
+          if (target.kind === 'desktop') {
+            if (!commit) throw Error('PAIRING_REQUIRED')
+            await commit()
+          }
         } finally {
           confirmation.off('end', end)
           confirmation.off('close', end)

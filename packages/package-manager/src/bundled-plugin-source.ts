@@ -76,7 +76,7 @@ export const OPTIONAL_BUNDLED_PACKAGES: readonly BundledPackage[] = Object.freez
   {
     name: 'computer-use',
     id: '@agnes/computer-use',
-    version: '1.2.1',
+    version: '1.3.0',
     license: 'Apache-2.0',
     ref: 'file:./bundled-plugins/computer-use',
     sourcePath: 'package-manager/bundled-plugins/computer-use',

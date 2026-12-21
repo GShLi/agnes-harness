@@ -3,6 +3,7 @@ import { usePushStack } from '@agnes/web-ui'
 import { useEffect } from 'react'
 import type { PluginView } from './admin-view.js'
 import { CapabilityDetail } from './capabilities.js'
+import { ComputerPage, hasComputerControl } from './computer-control.js'
 import { ExternalLifecyclePage } from './external-lifecycle.js'
 import { ExternalPackagePages } from './external-packages.js'
 import { InstallReviewPage } from './install-page.js'
@@ -77,7 +78,7 @@ export function PluginsPushPages({
     }
   }, [selectTab, listed, wanted])
   useEffect(() => {
-    if (top && !topPage) leave()
+    if (top && (!topPage || (topPage.kind === 'computer-control' && !hasComputerControl()))) leave()
     else if (topTab && topTab !== route.tab) {
       const url = new URL(location.href)
       url.searchParams.set('tab', topTab)
@@ -96,6 +97,7 @@ export function PluginsPushPages({
           summary={summaries[capability]}
         />
       ))}
+      {pages.stack.includes('computer-control') && hasComputerControl() && <ComputerPage view={view} />}
       <PluginPages view={view} />
       {skillMarket && onInstallSkill && (
         <SkillMarketPages skillMarket={skillMarket} view={view} t={t} onInstall={onInstallSkill} />

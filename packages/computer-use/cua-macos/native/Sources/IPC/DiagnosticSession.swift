@@ -50,7 +50,7 @@
     }
     public static func run(
       target: NSRunningApplication? = nil, sample: Bool = false, bootstrap: Bootstrap? = nil,
-      model: Bool = false
+      model: Bool = false, authorizedDesktop: Bool = false
     ) throws {
       let control = FileHandle(fileDescriptor: 3)
       let config = try bootstrap ?? readBootstrap(FileHandle(fileDescriptor: 4))
@@ -175,7 +175,7 @@
             if let selected {
               desktops[id] = try Desktop(
                 process: selected, ownedSample: sample, build: config.helperBuild, access: fence,
-                key: pairing.key, model: model)
+                key: pairing.key, model: model, authorizedDesktop: authorizedDesktop)
             }
             result["payload"] = lease
           } else {

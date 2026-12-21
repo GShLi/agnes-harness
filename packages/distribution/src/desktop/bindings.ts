@@ -24,6 +24,7 @@ type Authority = {
   current(call: Call): boolean
   revision(identity: string): number
   content(call: Call, ref: string): string
+  critical?(request: Request): boolean
   requireHumanReview?: true
   // This decision must be based on trusted application semantics, never AX labels.
   ordinary(call: Call, request: Request, identity: string): boolean
@@ -134,7 +135,7 @@ export function createDesktopBindings(options: Authority) {
           appIdentity: f.identity,
           mode: call.permissionMode,
           scopeDigest: digest([owner, f.identity, revision, f.readModes, f.destinations]),
-          risk: options.requireHumanReview ? 'critical' : 'ordinary',
+          risk: options.requireHumanReview || options.critical?.(r) ? 'critical' : 'ordinary',
           policyVersion,
           operationId: f.operationId,
           maxWay: f.maxWay,

@@ -1278,6 +1278,7 @@ it('keeps all plugins in a single list with the bundled helper enable toggle', (
   const root = createRoot(host)
   try {
     flushSync(() => root.render(createElement(PluginsTab, { view, t: (key) => key, summaries: {} })))
+    expect(host.querySelector('[data-testid="computer-control-row"]')).toBeNull()
     const builtin = host.querySelector('[data-testid="plugin-browser"]')!
     expect(host.querySelector('[data-testid="plugin-builtin"]')).toBeNull()
     expect(builtin.textContent).toContain('@agnes/plugin-helper')
@@ -1335,6 +1336,25 @@ it('keeps all plugins in a single list with the bundled helper enable toggle', (
     expect(enable.disabled).toBe(false)
     enable.click()
     expect(toggle).toHaveBeenCalledWith(expect.objectContaining({ id: '@agnes/plugin-helper' }))
+    Object.defineProperty(window, 'aghComputerUse', {
+      configurable: true,
+      value: { settings: async () => ({ mode: 'app', enabled: false, installed: true, grants: [] }) },
+    })
+    try {
+      rows.push(row('@agnes/computer-use', 'developer'))
+      view.query = 'computer use'
+      flushSync(() => root.render(createElement(PluginsTab, { view, t: (key) => key, summaries: {} })))
+      expect(host.querySelectorAll('[data-plugin-id="@agnes/computer-use"]')).toHaveLength(1)
+      expect(
+        host
+          .querySelector('[data-testid="computer-control-row"] [role="switch"]')
+          ?.getAttribute('aria-checked'),
+      ).toBe('false')
+      expect(pluginPageTab(pluginPage('computer-control')!)).toBe('plugins')
+      rows.pop()
+    } finally {
+      Reflect.deleteProperty(window, 'aghComputerUse')
+    }
     view.query = 'companion'
     flushSync(() => root.render(createElement(PluginsTab, { view, t: (key) => key, summaries: {} })))
     expect(host.querySelector('[data-testid="external-plugin-row"]')).not.toBeNull()

@@ -1,0 +1,67 @@
+@layer app {
+  .agh-access-card {
+    width: min(440px, 80vw);
+    margin: auto;
+    padding: 24px;
+    color: var(--agnes-text-primary, CanvasText);
+    background: var(--agnes-bg-app, Canvas);
+    border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+    border-radius: 18px;
+    box-shadow: var(--shadow-elevation-soft);
+    font: 14px / 1.6 var(--font-sans, system-ui);
+    overflow-wrap: anywhere;
+  }
+  .agh-access-card::backdrop {
+    background: color-mix(in srgb, CanvasText 22%, transparent);
+  }
+  .agh-access-card h2 {
+    font-size: 19px;
+    line-height: 1.4;
+    margin: 10px 0 2px;
+  }
+  .agh-access-card small {
+    color: var(--agnes-text-secondary, GrayText);
+    font-size: 13px;
+  }
+  .agh-access-card select {
+    width: 100%;
+    margin-top: 12px;
+  }
+  .agh-access-card footer {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 22px;
+  }
+  .agh-access-card button,
+  .agh-access-card select {
+    border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+    color: inherit;
+    background: transparent;
+    padding: 6px 14px;
+    font: inherit;
+    border-radius: 9px;
+    cursor: pointer;
+  }
+  .agh-access-card button:first-child {
+    margin-right: auto;
+  }
+  .agh-access-card button:last-child {
+    color: var(--agnes-bg-app, Canvas);
+    background: var(--agnes-text-primary, CanvasText);
+  }
+  .agh-access-card button:hover:enabled {
+    box-shadow: 0 0 0 2px color-mix(in srgb, currentColor 22%, transparent);
+  }
+  .agh-access-card button:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+
+  .agh-access-card * {
+    box-sizing: border-box;
+  }
+  .agh-access-card select[hidden] {
+    display: none;
+  }
+}

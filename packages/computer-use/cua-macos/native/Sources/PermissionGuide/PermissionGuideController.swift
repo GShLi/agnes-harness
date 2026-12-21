@@ -21,12 +21,20 @@
       guard desktopAvailable() else { throw Refusal.unavailable }
     }
 
-    public static func run() throws {
+    public static func run(selection: String? = nil) throws {
       let lock = try LoginLock()
       defer { withExtendedLifetime(lock) {} }
       let install = try InstalledApp()
       let state = try PermissionState(
         verify: install.current, desktop: desktopAvailable, read: Permissions.probe)
+      if let selection {
+        switch selection {
+        case "accessibility": state.select(.accessibility)
+        case "inputMonitoring": state.select(.listen)
+        case "screenRecording": state.select(.screen)
+        default: throw Refusal.forbidden
+        }
+      }
       let app = NSApplication.shared
       app.setActivationPolicy(.accessory)
       let controller = PermissionGuideController(state: state)

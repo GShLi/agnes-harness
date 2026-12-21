@@ -11,11 +11,17 @@ case ["--self-test"]:
 #if DEBUG
   case [], ["--permissions"]:
     do { try MainActor.assumeIsolated { try PermissionGuideController.run() } } catch { exit(77) }
+  case let args where args.count == 2 && args[0] == "--permissions":
+    do {
+      try MainActor.assumeIsolated { try PermissionGuideController.run(selection: args[1]) }
+    } catch { exit(77) }
   case ["--guide-check"]:
     do {
       try PermissionGuideController.check()
       print("agh-cu-guide-v1")
     } catch { exit(77) }
+  case ["--desktop-session"]:
+    do { try LocalPairing.start(model: true, desktop: true) } catch { exit(77) }
   case ["--model-session"]:
     do { try LocalPairing.start(model: true) } catch { exit(77) }
   case ["--pair-session"]:

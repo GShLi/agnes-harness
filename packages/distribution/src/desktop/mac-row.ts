@@ -8,6 +8,7 @@ import type { ProfileManagedInit } from '@agnes/extension-api'
 import type { RowOrigin } from '@agnes/plugin-runtime/host'
 import { createDesktopAdmission } from './admission.js'
 import { createDesktopBindings } from './bindings.js'
+import { macApproval } from './mac-approval.js'
 import { acquireMacDevice } from './mac-device.js'
 import { macInput } from './mac-input.js'
 import { type MacPayload, macArchitecture } from './mac-install.js'
@@ -34,7 +35,7 @@ async function unavailable(): Promise<never> {
 
 // One managed resource per verified executable mount. The Host supplies both
 // the package digest and a live grant check, never the optional plugin.
-export function macNativeAction(payload: MacPayload, profile: string) {
+export function macNativeAction(payload: MacPayload, profile: string, home: string) {
   const rows = new Map<string, ReturnType<typeof createRow>>()
   return (origin: RowOrigin, authority: Authority) => {
     if (
@@ -52,7 +53,7 @@ export function macNativeAction(payload: MacPayload, profile: string) {
     const key = digest([origin.snapshotId, origin.rowRevision, origin.mountIdentity, authority.integrity])
     let row = rows.get(key)
     if (!row) {
-      row = createRow(payload, profile, origin, authority, key, () => rows.delete(key))
+      row = createRow(home, payload, profile, origin, authority, key, () => rows.delete(key))
       rows.set(key, row)
     }
     return row
@@ -60,6 +61,7 @@ export function macNativeAction(payload: MacPayload, profile: string) {
 }
 
 function createRow(
+  home: string,
   payload: MacPayload,
   profile: string,
   origin: RowOrigin,
@@ -137,6 +139,15 @@ function createRow(
       busy = true
       try {
         const r = parseMacRequest(input)
+        if (
+          active &&
+          (r.action === 'list_apps' || r.action === 'find_apps') &&
+          active.desktop &&
+          (r.action === 'list_apps' || r.query !== active.query)
+        ) {
+          await drain()
+          check(current())
+        }
         if (!active) {
           if (r.action !== 'list_apps' && r.action !== 'find_apps')
             return { kind: 'deny', code: 'PAIRING_REQUIRED' }
@@ -150,6 +161,8 @@ function createRow(
               identity,
               id,
               sample,
+              home,
+              query: r.action === 'find_apps' ? r.query : '',
               current,
               stop: () => {
                 if (serial === connection) void drain()
@@ -162,6 +175,8 @@ function createRow(
             active = await start
           } catch (error) {
             signal.throwIfAborted()
+            if (error instanceof Error && ['APP_NOT_RUNNING', 'ACCESS_CANCELLED'].includes(error.message))
+              return { kind: 'deny', code: error.message }
             if (error instanceof Error && error.message === 'DESKTOP_UNAVAILABLE')
               return { kind: 'deny', code: 'DEVICE_UNAVAILABLE' }
             return { kind: 'deny', code: 'PAIRING_INCOMPLETE' }
@@ -226,6 +241,8 @@ type Scope = {
   origin: RowOrigin
   identity: Pick<ActionReviewPort, 'generation' | 'instanceId' | 'integrity'>
   id: ActionReviewCall
+  home: string
+  query: string
   sample: boolean
   current(): boolean
   stop(): void
@@ -235,6 +252,9 @@ async function connect(scope: Scope, signal: AbortSignal) {
   const { id, profile, origin, identity } = scope
   const { generation, instanceId } = identity
   check(origin.mountIdentity)
+  const desktop = scope.sample
+    ? undefined
+    : macApproval(scope.home, id, scope.query, identity.integrity, scope.stop)
   const { verified, release } = await acquireMacDevice(scope.payload, signal)
   const owner: Call = {
     actor: id.actor,
@@ -248,16 +268,18 @@ async function connect(scope: Scope, signal: AbortSignal) {
     rootId: randomUUID(),
     toolUseId: id.toolUseId,
     cancelEpoch: 0,
-    permissionMode: 'step',
+    permissionMode: desktop?.mode ?? 'step',
   }
   let live = true
   let app: string | undefined
-  const current = () => live && scope.current()
+  const current = () => live && scope.current() && (!desktop || desktop.current())
   const allowed = (value: string) => current() && app === value
   const drafts = macInput()
   const bindings = createDesktopBindings({
     owner,
-    requireHumanReview: true,
+    ...(desktop
+      ? { critical: (r: { action: string }) => r.action === 'invoke' }
+      : { requireHumanReview: true as const }),
     helperBuild: verified.helperBuild,
     allowedActions,
     current,
@@ -272,7 +294,10 @@ async function connect(scope: Scope, signal: AbortSignal) {
           identity,
           revision: 1,
           term: { lifetime: 'session', session: owner.session },
-          scope: { mode: 'step', operations: 'ordinary', readModes: ['ax'], destinations: ['model'] },
+          scope:
+            owner.permissionMode === 'app'
+              ? { mode: 'app', operations: 'all', readModes: ['ax'], destinations: ['model'] }
+              : { mode: 'step', operations: 'ordinary', readModes: ['ax'], destinations: ['model'] },
         }
       },
       advance: unavailable,
@@ -292,7 +317,11 @@ async function connect(scope: Scope, signal: AbortSignal) {
           consume: bindings.consume,
           grantCurrent: (_, revision) => current() && !!app && revision === 1,
         },
-        scope.sample ? { kind: 'sample', onExit: scope.stop } : { kind: 'model', onExit: scope.stop },
+        desktop
+          ? { kind: 'desktop', approve: desktop.approve, onExit: scope.stop }
+          : scope.sample
+            ? { kind: 'sample', onExit: scope.stop }
+            : { kind: 'model', onExit: scope.stop },
       ),
     )
     const conn = await provider.connect(
@@ -366,11 +395,15 @@ async function connect(scope: Scope, signal: AbortSignal) {
       issue: bindings.issue,
       requestAccess: async () => false,
       summary: (_, r) =>
-        'Mac · ' + r.subject.effects.join(' ') + ' · 仅允许本次操作。请在本机确认目标与内容。',
+        desktop
+          ? 'Mac · 切换已选应用的复选框，仅此次操作。'
+          : 'Mac · ' + r.subject.effects.join(' ') + ' · 仅允许本次操作。请在本机确认目标与内容。',
     })
     return {
       review,
       drafts,
+      desktop: !!desktop,
+      query: scope.query,
       owns: (next: ActionReviewCall) =>
         next.session === id.session &&
         next.lane === id.lane &&
@@ -383,12 +416,14 @@ async function connect(scope: Scope, signal: AbortSignal) {
         try {
           await service.close()
         } finally {
+          desktop?.close()
           bindings.close()
           release()
         }
       },
     }
   } catch (error) {
+    desktop?.close()
     bindings.close()
     release()
     throw error

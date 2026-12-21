@@ -2,9 +2,11 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished } from 'vitest'
-import { computerUseMenu } from '../src/computer-use.mjs'
+import { computerAccess } from '../src/computer-access.mjs'
+import { computerUseController } from '../src/computer-use.mjs'
 
 it.each([
+  'first-install',
   'cancel',
   'mismatch',
   'enable',
@@ -15,7 +17,7 @@ it.each([
   'disable-cancel',
   'wrong-build',
 ])('gates the Mac permission guide on explicit trust and the running paired plugin (%s)', async (mode) => {
-  const dir = mkdtempSync(join(tmpdir(), 'agh-mac-menu-'))
+  const dir = mkdtempSync(join(tmpdir(), 'agh-control-'))
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
   const digest = 'sha256-' + 'a'.repeat(64)
   writeFileSync(
@@ -39,14 +41,33 @@ it.each([
     },
   }
   const commands: string[] = []
-  const menu = computerUseMenu(
+  const controller = computerUseController(
     paths,
     dialog,
     true,
+    { snapshot: () => ({ mode: 'app', grants: [] }), stop: () => {} },
     async (_node: string, [entry, ...args]: string[], options: { env: NodeJS.ProcessEnv }) => {
       expect(entry).toBe(paths.entry)
       expect(options.env.AGH_HOME).toBe(dir)
       commands.push(args.join(' '))
+      if (mode === 'first-install') {
+        const added = commands.includes('package add file:./bundled-plugins/computer-use --yes')
+        return {
+          stdout: JSON.stringify({
+            packages: added
+              ? [
+                  {
+                    id: '@agnes/computer-use',
+                    actual: 'not-running',
+                    desired: 'installed-disabled',
+                    trusted: false,
+                    integrity: digest,
+                  },
+                ]
+              : [],
+          }),
+        }
+      }
       if (args[0] === 'package')
         return {
           stdout: JSON.stringify({
@@ -87,33 +108,93 @@ it.each([
       return { stdout: '{"installed":true,"available":true,"ready":true}' }
     },
   )
-  if (mode === 'locked') {
-    await menu.submenu[2].click()
-    expect(details.at(-1)).toContain('解锁')
-    expect(messages.at(-1)).toBe('尚未就绪')
-    expect(commands).not.toContain('computer-use permissions')
+  if (mode === 'first-install') {
+    await controller.defaults()
+    expect(await controller.status()).toMatchObject({ installed: true, enabled: false, requested: false })
+    expect(commands).not.toContain('plugins add file:./bundled-plugins/computer-use --yes')
+    expect(commands.some((c) => c.startsWith('computer-use'))).toBe(false)
+    expect(messages).toEqual([])
     return
   }
-  if (mode.startsWith('disable') || mode === 'wrong-build') {
-    await menu.submenu.find((i: { label: string }) => i.label === '停用本机插件…').click()
-    expect(commands.includes('package disable @agnes/computer-use')).toBe(mode === 'disable')
-    if (mode === 'disable') expect(messages.at(-1)).toBe('插件已停用')
-    return
+  await controller.defaults()
+  expect(commands).not.toContain('package add file:./bundled-plugins/computer-use --yes')
+  if (mode === 'locked' || mode === 'child-blocked') {
+    expect(await controller.status()).toMatchObject({
+      ready: false,
+      available: mode !== 'locked',
+      permissions: { accessibility: true, inputMonitoring: true },
+    })
+  } else if (mode.startsWith('disable')) {
+    const state = await controller.handle('disable')
+    expect(state.enabled).toBe(mode === 'disable-cancel')
+  } else if (mode === 'wrong-build') {
+    expect(await controller.status()).toMatchObject({ enabled: false, update: true })
+    await expect(controller.handle('permissions', 'accessibility')).rejects.toThrow()
+  } else if (mode === 'permissions') {
+    await expect(controller.handle('permissions', 'unknown')).rejects.toThrow()
+    expect(await controller.handle('permissions', 'accessibility')).toMatchObject({
+      ready: false,
+      permissions: { accessibility: false, inputMonitoring: true },
+    })
+    expect(commands).toContain('computer-use permissions accessibility')
+  } else {
+    if (mode === 'mismatch') await expect(controller.handle('enable')).rejects.toThrow()
+    else await controller.handle('enable')
+    expect(commands.includes('plugins add file:./bundled-plugins/computer-use --yes')).toBe(mode !== 'cancel')
+    expect(commands.includes('computer-use install --json')).toBe(mode !== 'cancel')
+    expect(details[0]).toContain(digest)
   }
-  await menu.submenu[0].click()
-  if (mode === 'child-blocked') {
-    expect(messages.at(-1)).toBe('尚未就绪')
-    expect(details.at(-1)).toContain('执行进程')
-    return
+})
+
+it('binds saved approvals to verified identities, mode and actor, and rejects late or cancelled choices', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agh-control-grant-'))
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
+  const storage = {
+    isEncryptionAvailable: () => true,
+    encryptString: (s: string) => Buffer.from(s),
+    decryptString: (b: Buffer) => b.toString(),
   }
-  if (mode === 'permissions') {
-    expect(messages.at(-1)).toBe('尚未就绪')
-    expect(details.at(-1)).toContain('辅助功能')
-    expect(details.at(-1)).not.toContain('输入监控')
-    return
-  }
-  if (mode === 'cancel') expect(commands).toEqual([])
-  else expect(commands).toContain('plugins add file:./bundled-plugins/computer-use --yes')
-  expect(commands.includes('computer-use permissions')).toBe(mode === 'enable')
-  if (mode === 'enable') expect(messages.at(-1)).toBe('可以开始配对')
+  let term = 'session'
+  const open = () =>
+    computerAccess(
+      dir,
+      storage,
+      () => {},
+      async () => ({ index: 0, term }),
+      () => true,
+    )
+  const request = (session = 'one', strong = true, actor = 'owner') => ({
+    session,
+    actor,
+    query: 'Example',
+    offer: JSON.stringify({
+      challenge: '1'.repeat(64),
+      apps: [{ name: 'Example', bundle: 'org.example', identity: '0'.repeat(64), strong }],
+    }),
+  })
+  const signal = new AbortController().signal
+  const first = open()
+  expect(first.snapshot().mode).toBe('app')
+  const pending = await first.authorize(request(), signal)
+  term = 'cancel'
+  expect(await first.authorize(request(), signal)).toEqual({ error: 'ACCESS_CANCELLED' })
+  pending.commit()
+  expect(await first.authorize(request(), signal)).toHaveProperty('signature')
+  expect(await first.authorize(request('other'), signal)).toHaveProperty('error')
+  term = 'persistent'
+  await expect(first.authorize(request('other', false), signal)).rejects.toThrow()
+  const saved = await first.authorize(request('other'), signal)
+  saved.commit()
+  term = 'cancel'
+  const reopened = open()
+  expect(await reopened.authorize(request('new'), signal)).toHaveProperty('signature')
+  expect(await reopened.authorize(request('new', true, 'other'), signal)).toHaveProperty('error')
+  const [grant] = reopened.snapshot().grants
+  reopened.revoke(grant.id)
+  expect(await reopened.authorize(request('new'), signal)).toHaveProperty('error')
+  term = 'persistent'
+  const late = await reopened.authorize(request(), signal)
+  reopened.mode('step')
+  expect(() => late.commit()).toThrow()
+  expect(open().snapshot()).toEqual({ mode: 'step', grants: [] })
 })

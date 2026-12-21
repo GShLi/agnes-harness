@@ -28,6 +28,7 @@ import { type ComponentProps, type ReactNode, useId, useState } from 'react'
 import { isBusinessAgent as sharedBusinessAgent } from '../business-agents.js'
 import type { HomePageData } from '../host.js'
 import type { PluginView } from './admin-view.js'
+import { ComputerRow, desktopPackage, hasComputerControl } from './computer-control.js'
 import { ExternalPackageRows, filteredExternalPackages } from './external-packages.js'
 import { pluginsPageCatalog } from './page-locale.js'
 import { CAPABILITIES, type Capability, openPlugins, pluginPageId } from './route.js'
@@ -295,13 +296,25 @@ export function PluginsTab({
   const externalRows = filteredExternalPackages(view, source)
   const nameOf = (item: PackageInstalledDescriptor) =>
     resolvePluginMetadata(item.metadata, locale)?.displayName ?? item.id
+  const local = hasComputerControl()
+  const showComputer =
+    local &&
+    (!source || source === 'official') &&
+    (!view.kind || ['tool', 'ui', 'service'].includes(view.kind)) &&
+    '电脑控制 computer use 操作已授权的桌面应用 control approved desktop applications'.includes(
+      view.query.toLowerCase().trim(),
+    )
   const rows = orderInstalled(
-    view.filteredInstalled().filter((item) => matchesPluginFilters(item, source, view.kind)),
+    view
+      .filteredInstalled()
+      .filter(
+        (item) => (!local || item.id !== desktopPackage) && matchesPluginFilters(item, source, view.kind),
+      ),
     nameOf,
     locale,
   )
   const leading =
-    capabilityRows.length > 0 || externalRows.length > 0 ? (
+    showComputer || capabilityRows.length > 0 || externalRows.length > 0 ? (
       <>
         {capabilityRows.map((id) => {
           const summary = summaries[id]
@@ -347,6 +360,7 @@ export function PluginsTab({
             />
           )
         })}
+        {showComputer && <ComputerRow view={view} />}
         {externalRows.length > 0 && <ExternalPackageRows rows={externalRows} t={t} view={view} />}
       </>
     ) : undefined

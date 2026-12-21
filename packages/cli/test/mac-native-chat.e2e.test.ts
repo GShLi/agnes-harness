@@ -163,7 +163,7 @@ it.skipIf(process.env.AGH_CUA_MACOS_CHAT !== '1')(
     const upstream = await chatProvider()
     let client: ReturnType<typeof createClient> | undefined
     try {
-      // Use the same single opt-in as the Desktop menu, without a second trust command.
+      // Use the same single opt-in as Desktop plugin settings, without a second trust command.
       await run('plugins', 'add', 'file:./bundled-plugins/computer-use', '--yes')
       const pluginStatus = async () => JSON.parse(await run('package', 'status', '--json')).packages
       expect(await pluginStatus()).toContainEqual(

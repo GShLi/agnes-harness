@@ -9,6 +9,8 @@ describe('computer-use CLI status', () => {
     expect(command('native', 'status', '--json')).toBe('status')
     expect(command('install')).toBe('install')
     expect(command('permissions')).toBe('permissions')
+    for (const pane of ['accessibility', 'inputMonitoring', 'screenRecording'])
+      expect(command('permissions', pane)).toBe('permissions ' + pane)
     for (const args of [
       ['native', 'start', '--connect', 'other'],
       ['demo', 'unexpected'],

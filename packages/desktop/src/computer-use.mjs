@@ -7,9 +7,15 @@ import { inheritedEnvironment } from './runtime.mjs'
 
 const source = 'bundled-plugins/computer-use'
 const packageId = '@agnes/computer-use'
+const panes = {
+  accessibility: 'Accessibility',
+  inputMonitoring: 'ListenEvent',
+  screenRecording: 'ScreenCapture',
+}
 
-// Native menu only. No renderer-provided command, package source or home.
-export function computerUseMenu(paths, dialog, zh, execute = promisify(execFile)) {
+// Only the local Desktop main frame has this bridge. No command line, app path,
+// package identity or home can be supplied by the renderer.
+export function computerUseController(paths, dialog, zh, access, execute = promisify(execFile)) {
   if (!paths.macDevelopment) throw new Error('Requires the paired development build')
   const digest = JSON.parse(readFileSync(join(dirname(paths.entry), 'bundled-plugin-digests.json'), 'utf8'))[
     source
@@ -26,173 +32,148 @@ export function computerUseMenu(paths, dialog, zh, execute = promisify(execFile)
     })
     return stdout
   }
-  async function installedPlugin() {
-    const result = JSON.parse(await run('package', 'status', '--json'))
-    return result.packages.find((row) => row.id === packageId)
+  async function plugin() {
+    return JSON.parse(await run('package', 'status', '--json')).packages.find((row) => row.id === packageId)
   }
-  async function enabled() {
-    for (let attempt = 0; attempt < 5; attempt++) {
-      const plugin = await installedPlugin()
-      if (plugin?.integrity !== digest || plugin.trusted !== true) return false
-      if (plugin.actual !== 'starting') return plugin.actual === 'running'
-      await delay(400)
-    }
-    return false
-  }
-  const show = (message, detail) => dialog.showMessageBox({ type: 'info', message, detail })
-  function deviceMessage(device) {
-    if (device?.installed === false)
-      return text(
-        '尚未安装配套应用，请选择“启用并设置权限…”。',
-        'Choose Enable and Set Up Permissions… to install the helper.',
-      )
-    if (!device?.installed)
-      return text(
-        '无法验证本机配套应用，请检查安装版本。',
-        'Could not verify the installed helper. Check its version.',
-      )
-    if (!device.available)
-      return text(
-        '请解锁 Mac，退出安全输入，并关闭其他配对或权限窗口，然后重新检查。',
-        'Unlock your Mac, leave secure input, close other sessions or permission windows and check again.',
-      )
-    if (device.ready === true) return text('本机权限已就绪', 'Mac permissions ready')
-    const missing = [
-      !device.permissions?.accessibility && text('辅助功能', 'Accessibility'),
-      !device.permissions?.inputMonitoring && text('输入监控', 'Input Monitoring'),
-    ]
-      .filter(Boolean)
-      .join(text('、', ', '))
-    if (!missing)
-      return text(
-        '配套应用已获授权，但当前执行进程无法使用权限。请重新启动 Desktop 并检查状态。',
-        'The helper has permission but the current process cannot use it. Restart Desktop and check again.',
-      )
-    return text(
-      '请打开权限引导并检查' + missing + '。',
-      'Open the permission guide and check ' + missing + '.',
-    )
-  }
-  async function check() {
-    const active = await enabled()
-    const state = await run('computer-use', 'status', '--json').catch((error) => error.stdout)
-    const device = state && JSON.parse(state)
-    const ready = active && device?.installed === true && device.available === true && device.ready === true
-    const detail = [
-      active ? text('新版插件已启用', 'Plugin enabled') : text('请先启用新版插件', 'Enable the plugin first'),
-      deviceMessage(device),
-      ready
-        ? text(
-            '配置支持工具调用的模型后，新建对话。试试“用 computer_use 在文本编辑中新建临时文档并输入「你好」”。',
-            'Choose a tool-capable model and start a new chat. Try: Use computer_use to create a new TextEdit document and type "Hello"',
-          )
-        : '',
-    ]
-      .filter(Boolean)
-      .join('\n')
-    await show(ready ? text('可以开始配对', 'Ready to pair') : text('尚未就绪', 'Setup incomplete'), detail)
-  }
-  async function setup() {
-    const choice = await dialog.showMessageBox({
-      type: 'question',
-      message: text('启用本机开发版 Computer Use？', 'Enable local Computer Use?'),
-      detail:
-        text(
-          '将在此 Desktop 环境安装或更新并信任随包插件 @agnes/computer-use，安装配套调试应用并打开权限引导。插件将在本机进程内运行。配对后，所选应用的窗口标题和控件标签会发给当前模型。每次写入需单独确认。',
-          'Install or update and trust the bundled in-process @agnes/computer-use plugin in this Desktop profile, install the debug helper and open permission setup. Once paired, window titles and control labels go to your model. Each write requires confirmation.',
-        ) +
-        '\n\n' +
-        digest,
-      buttons: [text('取消', 'Cancel'), text('信任并启用', 'Trust and enable')],
-      defaultId: 0,
-      cancelId: 0,
-    })
-    if (choice.response !== 1) return
-    await run('computer-use', 'install', '--json')
-    await run('plugins', 'add', `file:./${source}`, '--yes')
-    if (!(await enabled())) throw new Error('Plugin not active')
-    await permissions()
-  }
-  async function permissions() {
-    try {
-      await run('computer-use', 'permissions')
-    } catch (error) {
-      // An incomplete guide closes with exit 1. Re-probe instead of assuming consent.
-      if (error.code !== 1) throw error
-    }
-    await check()
-  }
-  async function disable() {
-    const plugin = await installedPlugin()
-    if (!plugin || plugin.integrity !== digest)
-      return show(
-        text('未找到配套插件', 'Paired plugin not found'),
-        text('请在工作台插件列表中核对已安装的版本。', 'Check the installed version in the plugins list.'),
-      )
-    const choice = await dialog.showMessageBox({
-      type: 'question',
-      message: text('停用当前 Desktop 的 Computer Use？', 'Disable Computer Use for this Desktop profile?'),
-      detail: text(
-        '正在控制应用时，请先按 Esc 停止。停用后保留配套应用、历史记录和 macOS 系统权限。',
-        'Press Esc to stop active control first. The helper, history and macOS permissions are kept.',
-      ),
-      buttons: [text('取消', 'Cancel'), text('停用', 'Disable')],
-      defaultId: 0,
-      cancelId: 0,
-    })
-    if (choice.response !== 1) return
-    if ((await installedPlugin())?.integrity !== digest) throw new Error('Plugin changed')
-    await run('package', 'disable', packageId)
-    const after = await installedPlugin()
+  const active = (row) =>
+    row?.integrity === digest && row.trusted === true && row.desired === 'enabled' && row.actual === 'running'
+  async function defaults() {
+    // "package add" stages the bundle without granting trust or starting it.
+    if (await plugin()) return
+    await run('package', 'add', 'file:./' + source, '--yes')
+    const row = await plugin()
     if (
-      after?.integrity !== digest ||
-      after.desired !== 'installed-disabled' ||
-      after.actual !== 'not-running'
+      row?.integrity !== digest ||
+      row.trusted ||
+      row.desired !== 'installed-disabled' ||
+      row.actual !== 'not-running'
     )
-      return show(
-        text('尚未确认停用', 'Disable not confirmed'),
-        text(
-          '请按 Esc 停止控制，在插件列表检查运行状态。',
-          'Press Esc to stop control and check the plugin status.',
-        ),
-      )
-    await show(
-      text('插件已停用', 'Plugin disabled'),
-      text(
-        '如需撤销系统权限，请在系统设置的“隐私与安全性”中关闭 AGH Computer Use 的权限。',
-        'To revoke macOS permissions, turn off AGH Computer Use in System Settings → Privacy & Security.',
-      ),
-    )
+      throw Error('Unexpected install')
   }
-  function item(label, action) {
+  async function status() {
+    const row = await plugin()
+    const enabled = active(row)
+    const update = !!row && row.integrity !== digest
+    const device = enabled
+      ? JSON.parse(
+          await run('computer-use', 'status', '--json').catch((e) => {
+            if (e.code === 1 && e.stdout) return e.stdout
+            return '{"installed":false}'
+          }),
+        )
+      : undefined
+    const permissions = {}
+    for (const key of Object.keys(panes)) permissions[key] = device?.permissions?.[key] === true
     return {
-      label,
-      async click() {
-        if (busy) return
-        busy = true
-        try {
-          await action()
-        } catch {
-          await show(
-            text('设置未完成', 'Setup incomplete'),
-            text(
-              '请关闭其他配对和权限窗口，检查应用版本与辅助功能、输入监控权限，再检查状态。已有旧版策略时不会自动覆盖。',
-              'Close other sessions or permission windows. Check the app version, Accessibility and Input Monitoring. Existing desktop policies are preserved.',
-            ),
-          )
-        } finally {
-          busy = false
-        }
-      },
+      enabled,
+      update,
+      installed: !!row,
+      requested: row?.desired === 'enabled',
+      helper: device?.installed === true,
+      ready: enabled && device?.ready === true && device.available === true,
+      available: device?.available === true,
+      permissions,
+      ...access.snapshot(),
     }
+  }
+  async function confirm(message, detail, action) {
+    const result = await dialog.showMessageBox({
+      type: 'question',
+      message,
+      detail,
+      buttons: [text('取消', 'Cancel'), action],
+      defaultId: 0,
+      cancelId: 0,
+    })
+    return result.response === 1
+  }
+  async function change(action, value) {
+    if (action === 'enable') {
+      if (
+        !(await confirm(
+          text('启用电脑控制？', 'Enable Computer Use?'),
+          text(
+            '安装 AGH Computer Use.app 并信任此版本的随包插件。你可以在对话中选择允许操作的应用。获准应用的窗口标题和控件信息将交给当前模型处理。',
+            'Install AGH Computer Use.app and trust this bundled in-process plugin. Approve apps in chat. Window titles and controls from approved apps will be shared with the current model.',
+          ) +
+            '\n\n' +
+            packageId +
+            '\n' +
+            digest,
+          text('信任并启用', 'Trust and enable'),
+        ))
+      )
+        return
+      await run('computer-use', 'install', '--json')
+      await run('plugins', 'add', 'file:./' + source, '--yes')
+      for (let i = 0; i < 6; i++) {
+        if (active(await plugin())) return
+        await delay(350)
+      }
+      throw Error('Activation failed')
+    }
+    if (action === 'disable') {
+      if (
+        !(await confirm(
+          text('停用电脑控制？', 'Disable Computer Use?'),
+          text(
+            '将结束当前连接，保留配套应用和 macOS 系统权限。',
+            'End active control. Keep the helper and macOS permissions.',
+          ),
+          text('停用', 'Disable'),
+        ))
+      )
+        return
+      const previous = await plugin()
+      if (!previous) throw Error('Missing bundle')
+      access.stop()
+      await run('package', 'disable', packageId)
+      const after = await plugin()
+      if (after?.desired !== 'installed-disabled' || after.actual !== 'not-running')
+        throw Error('Still active')
+      return
+    }
+    if (action === 'revoke') return access.revoke(value)
+    if (action === 'mode' && (value === 'app' || value === 'step')) {
+      if (
+        await confirm(
+          text('更改授权模式？', 'Change authorization mode?'),
+          text(
+            '更改后将断开连接并清除已保存的应用权限。按应用授权允许在获准应用中执行所有支持的操作，按步骤授权会在每次外发、删除或覆盖前确认。',
+            'Disconnect and reset saved app permissions. App mode covers all supported operations. Step mode asks before each send, delete or overwrite.',
+          ),
+          text('更改', 'Change'),
+        )
+      )
+        access.mode(value)
+      return
+    }
+    if (action === 'permissions' && Object.hasOwn(panes, value) && active(await plugin())) {
+      const device = await status()
+      if (device.permissions[value]) return access.settings(panes[value])
+      try {
+        await run('computer-use', 'permissions', value)
+      } catch (e) {
+        if (e.code !== 1) throw e
+      }
+      return
+    }
+    throw Error('Unknown action')
   }
   return {
-    label: 'Computer Use',
-    submenu: [
-      item(text('启用并设置权限…', 'Enable and Set Up Permissions…'), setup),
-      item(text('打开权限引导…', 'Open Permission Guide…'), permissions),
-      item(text('检查状态', 'Check Status'), check),
-      item(text('停用本机插件…', 'Disable Local Plugin…'), disable),
-    ],
+    defaults,
+    status,
+    enabled: async () => active(await plugin()),
+    async handle(action, value) {
+      if (action === 'status') return status()
+      if (busy) throw Error('Busy')
+      busy = true
+      try {
+        await change(action, value)
+        return await status()
+      } finally {
+        busy = false
+      }
+    },
   }
 }

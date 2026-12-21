@@ -5,7 +5,7 @@
   /// fixture. Only the local user's selection can identify a third-party process.
   public enum LocalPairing {
     private static var stopButton: NSStatusItem?
-    public static func start(model: Bool = false) throws {
+    public static func start(model: Bool = false, desktop: Bool = false) throws {
       let app = NSApplication.shared
       app.setActivationPolicy(.accessory)
       app.finishLaunching()
@@ -20,42 +20,46 @@
       let client = URL(fileURLWithPath: String(cString: buffer))
       let candidates = ProcessRef.running().filter { $0.pid != parent && $0.pid != getpid() }
       guard model || !candidates.isEmpty else { throw Refusal.unavailable }
-      let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 420, height: 28))
-      picker.addItem(withTitle: "请选择一个测试应用…")
-      if model { picker.addItem(withTitle: "用“文本编辑”新建临时空白文档（请另存）") }
-      for target in candidates {
-        picker.addItem(withTitle: "\(target.bundle) (PID \(target.pid))")
-      }
-      let alert = NSAlert()
-      alert.messageText = "允许本次 Mac 应用测试？"
-      alert.informativeText = """
-        客户端进程 \(client.path) (PID \(parent))
-        配对码 \(sha(bootstrap.secret).prefix(8))
-
-        请核对启动方和配对码。允许后，所选应用的窗口标题和控件标签将提供给客户端。每次写入需单独确认。禁止在含敏感内容的应用中测试。不会共享屏幕图像。
-
-        按 Esc 或点击菜单栏的“停止控制”可结束连接。
-        """
-      if model {
-        alert.messageText = "允许 AGH 在当前对话中访问一个应用？"
-        alert.informativeText = """
-          启动进程 \(client.path) (PID \(parent))
-          请仅在刚刚发起 AGH 桌面请求时允许。所选进程的窗口标题、控件标签和状态会发给当前模型，可能由外部服务处理。不会共享截图。请关闭含敏感信息的窗口。
-          每次写入都需在 AGH 和本机分别确认。按 Esc 或点击菜单栏的“停止控制”结束。空闲两分钟后断开。
-          """
-      }
-      alert.addButton(withTitle: "取消")
-      alert.addButton(withTitle: "允许本次连接")
-      alert.accessoryView = picker
-      app.activate()
-      guard alert.runModal() == .alertSecondButtonReturn, picker.indexOfSelectedItem > 0,
-        getppid() == parent, desktopAvailable()
-      else { throw Refusal.forbidden }
       let selection: ProcessRef
-      if model && picker.indexOfSelectedItem == 1 {
-        selection = try TextEditDocument.open()
+      if desktop && model {
+        selection = try DesktopApproval.select(candidates, client: client)
       } else {
-        selection = candidates[picker.indexOfSelectedItem - (model ? 2 : 1)]
+        let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 420, height: 28))
+        picker.addItem(withTitle: "请选择一个测试应用…")
+        if model { picker.addItem(withTitle: "用“文本编辑”新建临时空白文档（请另存）") }
+        for target in candidates {
+          picker.addItem(withTitle: "\(target.bundle) (PID \(target.pid))")
+        }
+        let alert = NSAlert()
+        alert.messageText = "允许本次 Mac 应用测试？"
+        alert.informativeText = """
+          客户端进程 \(client.path) (PID \(parent))
+          配对码 \(sha(bootstrap.secret).prefix(8))
+
+          请核对启动方和配对码。允许后，所选应用的窗口标题和控件标签将提供给客户端。每次写入需单独确认。禁止在含敏感内容的应用中测试。不会共享屏幕图像。
+
+          按 Esc 或点击菜单栏的“停止控制”可结束连接。
+          """
+        if model {
+          alert.messageText = "允许 AGH 在当前对话中访问一个应用？"
+          alert.informativeText = """
+            启动进程 \(client.path) (PID \(parent))
+            请仅在刚刚发起 AGH 桌面请求时允许。所选进程的窗口标题、控件标签和状态会发给当前模型，可能由外部服务处理。不会共享截图。请关闭含敏感信息的窗口。
+            每次写入都需在 AGH 和本机分别确认。按 Esc 或点击菜单栏的“停止控制”结束。空闲两分钟后断开。
+            """
+        }
+        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: "允许本次连接")
+        alert.accessoryView = picker
+        app.activate()
+        guard alert.runModal() == .alertSecondButtonReturn, picker.indexOfSelectedItem > 0,
+          getppid() == parent, desktopAvailable()
+        else { throw Refusal.forbidden }
+        if model && picker.indexOfSelectedItem == 1 {
+          selection = try TextEditDocument.open()
+        } else {
+          selection = candidates[picker.indexOfSelectedItem - (model ? 2 : 1)]
+        }
       }
       guard getppid() == parent, desktopAvailable() else { throw Refusal.forbidden }
       let target = try selection.validate()
@@ -69,7 +73,10 @@
       try ready.write(contentsOf: Data([1]))
       try ready.close()
       DispatchQueue.global().async {
-        do { try DiagnosticSession.run(target: target, bootstrap: bootstrap, model: model) } catch { exit(77) }
+        do {
+          try DiagnosticSession.run(
+            target: target, bootstrap: bootstrap, model: model, authorizedDesktop: desktop && model)
+        } catch { exit(77) }
       }
       app.run()
     }

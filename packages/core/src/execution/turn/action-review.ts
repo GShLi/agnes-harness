@@ -90,6 +90,8 @@ const reviewHints = new Map([
   ['SESSION_BUSY', 'Another pairing is in progress. Stop the previous connection before switching sessions.'],
   ['DEVICE_UNAVAILABLE', 'Check device availability and required permissions in the local status menu.'],
   ['PAIRING_INCOMPLETE', 'Local pairing did not complete. Check the local picker before trying again.'],
+  ['APP_NOT_RUNNING', 'No matching running app. Ask the user to open the target application.'],
+  ['ACCESS_CANCELLED', 'The user cancelled app access. Stop and do not retry.'],
   ['PAIRING_REQUIRED', 'Pair with an application before requesting this action.'],
   ['NO_DRAFT', 'Use a fresh observation of one empty field and quoted input from this user turn.'],
 ])

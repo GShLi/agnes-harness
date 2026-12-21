@@ -180,7 +180,7 @@ The sidebar's **View options** menu groups sessions by workspace or shows one fl
 
 Use Settings for model accounts and appearance. The Plugins page manages plugins, skills and MCP servers. Available actions depend on backend capabilities and permissions. Installed plugins still require trust and enablement. See [plugin management](packages.md). Reopen history from the sidebar, or choose **Archived only** under **View options** for archived tasks. Archiving does not delete session history.
 
-The built-in Computer Use panel has been retired. Its old links open the plugins list without enabling anything. In the local macOS development build of Desktop, choose **Computer Use → Enable and Set Up Permissions…** from the menu bar to set up the optional native plugin.
+The built-in Computer Use panel has been retired. Its old links open the plugins list without enabling anything. In the local macOS development build of Desktop, open **Plugins → Installed → Computer Use**. The bundled plugin starts disabled. Confirm trust to enable it, then follow the system permission prompts. Approve apps in local chat. To switch between app and step approvals or revoke saved access, return to the plugin details.
 
 To add MCP, describe the integration in chat and supply a service address or connection details, then inspect it in settings. New services must be trusted and enabled in sequence; see [MCP integration](mcp.md). Use the SecretRef configuration flow for credentials.
 
