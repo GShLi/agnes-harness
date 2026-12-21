@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { appendFile, chmod, copyFile, mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
@@ -33,7 +32,7 @@ import { beginRuntimeDirectory } from '../../base/tools/runtime-directory.js'
 import { buildInfo } from './build-info.mjs'
 import { bundledManifests } from './bundled-manifests.mjs'
 import { copyBundledExamples, copyBundledPlugins } from './bundled-payload.js'
-import { buildMacPayload } from './mac-cua-payload.js'
+import { buildMacPayload, releaseMetadata, runtimeDigest, stageComputerUse } from './mac-cua-payload.js'
 import { copyPluginPackRuntime } from './plugin-pack-runtime.js'
 import { PUBLIC_PACKAGE_VERSION } from './release-version.mjs'
 import { copyRipgrep } from './ripgrep.js'
@@ -343,13 +342,15 @@ async function buildLocal(
     payloadVersion,
     distribution,
     macCua,
-  }: ReturnType<typeof resolveBuildMetadata> & { macCua?: boolean },
+    macRelease,
+  }: ReturnType<typeof resolveBuildMetadata> & { macCua?: boolean; macRelease?: boolean },
   nativeOutput?: string,
 ): Promise<void> {
   const webOut = join(out, 'web')
   await mkdir(join(out, 'native'), { recursive: true })
+  const payload = macRelease ? stageComputerUse(out) : macCua ? buildMacPayload(repoPackages) : 'null'
   await copyRipgrep(out)
-  await copyBundledPlugins(out, payloadVersion, macCua)
+  await copyBundledPlugins(out, payloadVersion, macCua || macRelease)
   await copyBundledExamples(out, payloadVersion)
   const defines = await runtimeDefines(version, distribution)
   await copyPluginPackRuntime(out, { define: defines, plugins: [bundleJitiTransform] })
@@ -359,7 +360,8 @@ async function buildLocal(
   const cliDefines = {
     ...defines,
     __AGH_LOCAL_MAC_CUA__: macCua ? 'true' : 'false',
-    __AGH_MAC_PAYLOAD__: macCua ? buildMacPayload(repoPackages) : 'null',
+    __AGH_RELEASE_MAC_CUA__: macRelease ? 'true' : 'false',
+    __AGH_MAC_PAYLOAD__: payload,
   }
   const backendBuilds = [
     await bundle(join(cliRoot, 'src', 'bin.ts'), join(out, 'agnes-main.mjs'), cliDefines),
@@ -468,7 +470,16 @@ export function resolveBuildMetadata({
   }
 }
 
-export function resolveBuildTarget(args: BuildArgs, declaredVersion: string, envDistribution?: string) {
+export function resolveBuildTarget(
+  args: BuildArgs,
+  declaredVersion: string,
+  envDistribution?: string,
+  mode?: string,
+) {
+  const channel = mode ?? (args.macCua ? 'debug' : 'off')
+  if (!['off', 'debug', 'release'].includes(channel) || (args.macCua && channel !== 'debug'))
+    throw new Error('Invalid or conflicting AGH_CU_BUILD')
+
   const metadata = resolveBuildMetadata({
     declaredVersion,
     versionOverride: args.version,
@@ -476,14 +487,15 @@ export function resolveBuildTarget(args: BuildArgs, declaredVersion: string, env
     envDistribution,
   })
   if (
-    args.macCua &&
+    channel === 'debug' &&
     (metadata.distribution !== 'dev' || declaredVersion !== '0.0.0' || args.version !== undefined)
   )
     throw new Error('Mac Computer Use is restricted to local development builds')
   return {
     out: args.out ?? join(cliRoot, 'dist', 'local'),
     ...metadata,
-    ...(args.macCua ? { macCua: true } : {}),
+    ...(channel === 'debug' ? { macCua: true } : {}),
+    ...(channel === 'release' ? { macRelease: true } : {}),
   }
 }
 
@@ -491,21 +503,18 @@ export async function writeDesktopRuntimeManifest(
   directory: string,
   version: string,
   macCua = false,
+  macRelease = false,
 ): Promise<void> {
-  const hash = createHash('sha256')
-  for (const entry of [
-    'agnes.mjs',
-    'daemon.mjs',
-    'worker.mjs',
-    'agnes-main.mjs',
-    'daemon-main.mjs',
-    'worker-main.mjs',
-  ]) {
-    const bytes = await readFile(join(directory, entry))
-    hash.update(createHash('sha256').update(bytes).digest())
-  }
+  if (macCua && macRelease) throw new Error('Conflicting Mac Computer Use channels')
   const { platform, arch } = process // guards-allow-platform: record native desktop build target.
-  const manifest = { version, nodeVersion: process.version, platform, arch, runtimeId: hash.digest('hex') }
+  const manifest = {
+    version,
+    nodeVersion: process.version,
+    platform,
+    arch,
+    runtimeId: runtimeDigest(directory),
+    ...(macRelease ? { macCua: releaseMetadata(directory) } : {}),
+  }
   // The release packager only accepts desktop-runtime.json. Keep ad hoc helpers out.
   const file = macCua ? 'mac-development-runtime.json' : 'desktop-runtime.json'
   await writeFile(join(directory, file), `${JSON.stringify(manifest)}\n`)
@@ -519,13 +528,19 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     parsed,
     declaredVersion,
     process.env.AGNES_BUILD_DISTRIBUTION,
+    process.env.AGH_CU_BUILD,
   )
   const transaction = await beginRuntimeDirectory(out)
   try {
     await withBuiltSystemRuntime(repoPackages, (native) => buildLocal(transaction.staging, metadata, native))
     if (process.platform === 'linux') checkGlibc(transaction.staging) // guards-allow-platform: Linux distribution ABI gate.
-    if (metadata.distribution === 'desktop' || metadata.macCua)
-      await writeDesktopRuntimeManifest(transaction.staging, metadata.version, metadata.macCua)
+    if (metadata.distribution === 'desktop' || metadata.macCua || metadata.macRelease)
+      await writeDesktopRuntimeManifest(
+        transaction.staging,
+        metadata.version,
+        metadata.macCua,
+        metadata.macRelease,
+      )
     await transaction.commit()
     process.stdout.write(`built local launch output at ${out}\n`)
   } finally {

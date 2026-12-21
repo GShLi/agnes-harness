@@ -50,7 +50,19 @@ export function workbenchPort(env = process.env, portFile) {
 
 export function workbenchPaths({ appPath, resourcesPath, userData, packaged, env = process.env }) {
   const runtime = packaged ? join(resourcesPath, 'runtime') : join(appPath, '..', 'cli', 'dist', 'local')
+  const manifest = join(runtime, 'desktop-runtime.json')
+  const pair =
+    packaged && existsSync(manifest) ? JSON.parse(readFileSync(manifest, 'utf8')).macCua : undefined
+  const macRelease =
+    pair?.channel === 'release' &&
+    pair.keyId === 'release-1' &&
+    /^[A-Z0-9]{10}$/.test(pair.teamId) &&
+    /^[a-f0-9]{64}$/.test(pair.manifestSha256) &&
+    Number.isSafeInteger(pair.releaseSequence) &&
+    pair.releaseSequence > 0 &&
+    pair.helperBuild?.endsWith('+release')
   return {
+    macRelease,
     entry: join(runtime, 'agnes.mjs'),
     macDevelopment: !packaged && existsSync(join(runtime, 'mac-development-runtime.json')),
     icon: join(runtime, 'web', 'favicon.png'),

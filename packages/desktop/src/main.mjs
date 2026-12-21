@@ -464,7 +464,7 @@ async function launch() {
     portFile: paths.portFile,
     port,
   }
-  if (macOS && paths.macDevelopment) {
+  if (macOS && (paths.macDevelopment || paths.macRelease)) {
     windowConfig.control = true
     await installComputerAccess(paths, origin)
   }

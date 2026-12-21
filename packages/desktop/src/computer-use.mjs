@@ -15,7 +15,7 @@ const panes = {
 // Only the local Desktop main frame has this bridge. No command line, app path,
 // package identity or home can be supplied by the renderer.
 export function computerUseController(paths, dialog, zh, access, execute = promisify(execFile)) {
-  if (!paths.macDevelopment) throw new Error('Requires the paired development build')
+  if (!paths.macDevelopment && !paths.macRelease) throw new Error('Requires a paired Mac build')
   const digest = JSON.parse(readFileSync(join(dirname(paths.entry), 'bundled-plugin-digests.json'), 'utf8'))[
     source
   ]

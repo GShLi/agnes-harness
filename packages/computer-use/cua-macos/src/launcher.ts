@@ -9,6 +9,8 @@ import type { Action, Execute, LaunchSpec, Lease } from '@agnes/cua-contract'
 import { packet } from '@agnes/cua-contract/wire'
 
 export interface MacInstallation {
+  readonly channel?: 'release'
+  readonly teamId?: string
   readonly app: string
   readonly executableSha256: string
   readonly contractSha256: string
@@ -41,11 +43,13 @@ function authorize(secret: Buffer, lease: Lease, op: Execute) {
 }
 
 function executable(install: MacInstallation, spec: LaunchSpec) {
+  const release = install.channel === 'release'
   const bin = join(install.app, 'Contents', 'MacOS', 'AGH Computer Use')
   if (
     spec.platform !== 'darwin' ||
     spec.helperBuild !== install.helperBuild ||
-    !install.helperBuild.endsWith('+debug') ||
+    !install.helperBuild.endsWith(release ? '+release' : '+debug') ||
+    (release && (!install.teamId || !/^[A-Z0-9]{10}$/.test(install.teamId))) ||
     spec.manifestDigest !== install.manifestDigest ||
     realpathSync(bin) !== bin ||
     sha(readFileSync(bin)) !== install.executableSha256
@@ -53,13 +57,22 @@ function executable(install: MacInstallation, spec: LaunchSpec) {
     throw new Error('UNVERIFIED_HELPER')
   execFileSync(
     '/usr/bin/codesign',
-    ['--verify', '--strict', '--deep', '-R', '=identifier "ai.agnes.computer-use.debug"', install.app],
+    [
+      '--verify',
+      '--strict',
+      '--deep',
+      '-R',
+      release
+        ? `=anchor apple generic and identifier "ai.agnes.computer-use" and certificate leaf[subject.OU] = "${install.teamId}" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists`
+        : '=identifier "ai.agnes.computer-use.debug"',
+      install.app,
+    ],
     { timeout: 3000, stdio: 'ignore' },
   )
   return bin
 }
 
-// Development-only. The signed sample mode owns a pair of temporary windows.
+// Only a Desktop approval channel may start a release helper. Sample modes remain debug-only.
 // The pairing secret travels in a private, one-use descriptor.
 export type DevelopmentTarget =
   | { kind: 'sample'; onExit?: () => void }
@@ -78,6 +91,7 @@ export function macDevelopmentDial(
   const interactive = target.kind !== 'sample'
   return async (spec, signal) => {
     signal.throwIfAborted()
+    if (install.channel === 'release' && target.kind !== 'desktop') throw new Error('DESKTOP_REQUIRED')
     const bin = executable(install, spec)
     const secret = randomBytes(32)
     const child = spawn(

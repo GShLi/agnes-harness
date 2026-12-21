@@ -2,7 +2,7 @@ import type { MacPayload } from '@agnes/distribution/desktop/mac'
 import type { ParsedArgs } from '../args.js'
 import type { MainIO } from '../bin.js'
 import { ExitCode, UsageError } from '../errors.js'
-import { macUsage } from '../mac-build.js'
+import { macUsage, releaseMacBuild } from '../mac-build.js'
 import { validateNativeCommand } from './computer-use.js'
 
 declare const __AGH_MAC_PAYLOAD__: MacPayload
@@ -10,7 +10,7 @@ const messages: Record<string, string> = {
   NOT_INSTALLED: '请先运行 agh computer-use install。',
   UNVERIFIED_HELPER:
     '安装目录或应用与本版不匹配。请核对 ~/Applications/AGH Computer Use.app，保留已有文件并移走冲突副本后重新安装。',
-  UNTRUSTED_DISTRIBUTION: '构建制品未通过签名验证，请重新构建本机开发版。',
+  UNTRUSTED_DISTRIBUTION: '构建制品未通过签名验证，请核对安装包来源和版本。',
   HELPER_RUNNING: '应用正在使用，请先结束配对并关闭权限窗口。',
   DESKTOP_UNAVAILABLE: '无法验证当前桌面或引导程序。请解锁屏幕并关闭其他配对和引导窗口。',
   PERMISSIONS_REQUIRED: '请运行 agh computer-use permissions，分别允许辅助功能和屏幕录制。',
@@ -27,8 +27,12 @@ export async function runNativeCommand(p: ParsedArgs, io: MainIO) {
     io.stdout.write(
       `${[
         ...macUsage,
-        'macOS 本机开发版。install 安装，permissions 引导授权，demo 仅操作两个临时窗口。',
-        'start 配对你选择的应用，每次写入单独确认。uninstall 需在终端确认。',
+        ...(releaseMacBuild
+          ? ['请在 Desktop 的插件页启用电脑控制并在对话中授权。']
+          : [
+              'macOS 本机开发版。install 安装，permissions 引导授权，demo 仅操作两个临时窗口。',
+              'start 配对你选择的应用，每次写入单独确认。uninstall 需在终端确认。',
+            ]),
       ].join('\n')}\n`,
     )
     return ExitCode.OK
@@ -38,6 +42,8 @@ export async function runNativeCommand(p: ParsedArgs, io: MainIO) {
     const command = validateNativeCommand(
       p.command === 'doctor' ? { ...p, command: 'computer-use', positional: ['status'] } : p,
     )
+    if (releaseMacBuild && (command === 'demo' || command === 'start'))
+      throw new UsageError(macUsage.join('\n'))
     const { runMacCommand } = await import('@agnes/distribution/desktop/mac')
     return await runMacCommand(command, __AGH_MAC_PAYLOAD__, io, !!p.json)
   } catch (error) {
