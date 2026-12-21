@@ -102,6 +102,7 @@
       }
 
       let fence = SessionFence()
+      if model, let reservation { fence.protect(reservation.marker) }
       let watchdog = DispatchSource.makeTimerSource(queue: .global(qos: .userInteractive))
       watchdog.schedule(deadline: .now() + .seconds(1), repeating: .seconds(1))
       watchdog.setEventHandler { if fence.expired { exit(0) } }

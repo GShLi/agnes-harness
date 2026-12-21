@@ -68,7 +68,8 @@ export function computerAccess(home, storage, settings, ask, visible) {
         typeof offer === 'string' &&
         visible(session),
     )
-    const { challenge, apps, protocol } = JSON.parse(offer)
+    const { challenge, apps, protocol, resume } = JSON.parse(offer)
+    check(resume === undefined || resume === true)
     if (protocol !== 2) return { error: 'DESKTOP_UPDATE_REQUIRED' }
     check(
       typeof challenge === 'string' &&
@@ -121,7 +122,10 @@ export function computerAccess(home, storage, settings, ask, visible) {
     )
     if (!choices.length) return { error: 'APP_NOT_RUNNING' }
     const only = choices.length === 1 ? choices[0] : undefined
+    // After native takeover, only a fresh, visible decision can create
+    // another execution context. Leave the saved permission itself intact.
     const remembered =
+      !resume &&
       only &&
       only.running !== false &&
       needle &&
@@ -157,6 +161,7 @@ export function computerAccess(home, storage, settings, ask, visible) {
       null,
       Buffer.from(
         [
+          ...(resume ? ['agh-resume-v1'] : []),
           launch ? 'agh-desktop-launch-v2' : 'agh-desktop-v2',
           hash(offer),
           index,

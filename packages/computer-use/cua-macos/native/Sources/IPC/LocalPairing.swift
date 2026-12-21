@@ -27,15 +27,21 @@
       guard model || !candidates.isEmpty else { throw Refusal.unavailable }
       // Reserve only once the local decision arrives, before any approved
       // launch. Pass the same descriptor into the authenticated session.
+      // Never hold the login lock while the user decides. Refuse a decision
+      // made before a different helper recorded a new takeover.
+      let pendingResume = try LoginLock.pendingResume()
       var reservation: LoginLock?
       var peer: pid_t?
       func reserve() throws {
         if reservation == nil { reservation = try LoginLock() }
-        try demand(reservation?.current == true)
+        guard let reservation, reservation.current else { throw Refusal.stale }
+        try reservation.marker.validate(pendingResume)
       }
       let selection: ProcessRef
       if desktop && model {
-        selection = try DesktopApproval.select(candidates, verified: { peer = $0 }) {
+        selection = try DesktopApproval.select(
+          candidates, resume: !pendingResume.isEmpty, verified: { peer = $0 }
+        ) {
           try reserve()
           try demand(getppid() == parent && desktopAvailable() && Permissions.probe().ready)
         }

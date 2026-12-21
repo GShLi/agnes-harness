@@ -206,11 +206,15 @@ extension Desktop {
       if let editor = plan.observation.editor,
         !CreatedEditor.unchanged(editor.activity, current: access.activity, approvalClick: clicked)
       {
+        access.takeover()
         return stopped("USER_BUSY", "wait_user")
       }
       return stopped("STALE_TARGET", "reobserve")
     }
-    guard access.activity == activity else { return stopped("USER_BUSY", "wait_user") }
+    guard access.activity == activity else {
+      access.takeover()
+      return stopped("USER_BUSY", "wait_user")
+    }
     try demand(desktopAvailable() && Permissions.probe().ready && plan.deadline > .now)
     let dispatchActivity = activity
     let beforeSend = { [access, clicked] in
