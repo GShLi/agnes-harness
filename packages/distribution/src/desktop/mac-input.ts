@@ -38,11 +38,13 @@ function body(input: Input) {
 export function macInput() {
   let draft: Draft | undefined
   let pending: { id: string; seq: number; value: string; instruction: string } | undefined
+  let editor: { target: string; observation: string; element: string } | undefined
   let write: { id: string; ref: string; value: string; expires: number } | undefined
   let timer: NodeJS.Timeout | undefined
   function clear() {
     clearTimeout(timer)
     pending = undefined
+    editor = undefined
     draft = undefined
     write = undefined
   }
@@ -78,20 +80,25 @@ export function macInput() {
       timer = setTimeout(clear, previous.expires - performance.now())
       timer.unref()
     },
+    // Only called by the local publication port, after grant and window revision checks.
+    bindEditor(id: string, data: CaptureResult, element: string) {
+      if (pending?.id === id && data.mode === 'ax')
+        editor = { target: data.target, observation: data.observation, element }
+    },
     offer(id: string, data: CaptureResult) {
-      if (
-        !pending ||
-        pending.id !== id ||
-        data.mode !== 'ax' ||
-        data.truncated ||
-        data.integrity !== 'complete'
-      )
-        return
+      if (!pending || pending.id !== id || data.mode !== 'ax') return
+      const verified = editor
+      editor = undefined
+      if (verified) {
+        if (verified.target !== data.target || verified.observation !== data.observation) return
+      } else if (data.truncated || data.integrity !== 'complete') return
       const fields = data.elements.filter(
         (e) =>
           e.enabled &&
-          (e.role === 'AXTextArea' || (e.role === 'AXTextField' && !pending?.value.includes('\n'))) &&
-          !e.textRef,
+          !e.textRef &&
+          (verified
+            ? e.role === 'AXTextArea' && e.element === verified.element
+            : e.role === 'AXTextArea' || (e.role === 'AXTextField' && !pending?.value.includes('\n'))),
       )
       const field = fields[0]
       if (fields.length !== 1 || !field) return
@@ -123,6 +130,32 @@ export function macInput() {
       if (write?.id !== id || write.ref !== ref || performance.now() >= write.expires)
         throw new Error('NO_DRAFT')
       return write.value
+    },
+  }
+}
+
+// The row outlives native connections. A lost receipt permits inspection, but
+// further writes require another direct user message in the affected session.
+export function macWriteGuard() {
+  const unresolved = new Map<string, { seq: number }>()
+  let pending: { session: string; seq: number; id: string } | undefined
+  return {
+    prepare(session: string, seq: number, id: string) {
+      pending = undefined
+      const prior = unresolved.get(session)
+      if ((prior && seq <= prior.seq) || (!prior && unresolved.size >= 256)) return false
+      pending = { session, seq, id }
+      return true
+    },
+    begin(id: string) {
+      const attempt = pending
+      pending = undefined
+      if (!attempt || attempt.id !== id) throw new Error('VERIFY_REQUIRED')
+      const { session } = attempt
+      unresolved.set(session, attempt)
+      return () => {
+        if (unresolved.get(session) === attempt) unresolved.delete(session)
+      }
     },
   }
 }

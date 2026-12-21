@@ -48,6 +48,7 @@ final class Desktop {
   var observations = [String: Observation]()
   var windowPlans = [String: WindowPlan]()
   var plans = [String: DevicePlan]()
+  var createdEditor: CreatedEditor?
   var sequence = 0
   var captures = [ContinuousClock.Instant]()
   init(
@@ -136,6 +137,7 @@ final class Desktop {
     let action = try r.string("action")
     let target = try r.string("target")
     try access.check(lease, epoch)
+    if action == "capture" { observations[target] = nil }
     guard let identity = windows[target], !minimizedTargets.contains(target) else {
       throw Refusal.stale
     }
@@ -187,15 +189,19 @@ final class Desktop {
       try access.check(lease, epoch)
       try demand(desktopAvailable() && Permissions.probe().ready)
     }
-    var complete = false
+    var limits = [String]()
+    var unreadable = false
     let inspection: PixelInspection?
     let controls: [Control]
     if mode != "ax" && !ownedSample {
       try demand(
         Self.permitsPixels(mode: mode, scopes: scopes, authorizedDesktop: authorizedDesktop))
-      observations[target] = nil
       let inspected = try PixelInspection(identity, check: check)
       inspection = inspected
+      if mode == "som" {
+        if inspected.controls.count > limit { limits.append("elements") }
+        if inspected.controls.contains(where: { $0.depth > depth }) { limits.append("depth") }
+      }
       controls =
         mode == "vision" ? [] : Array(inspected.controls.prefix(limit).prefix { $0.depth <= depth })
     } else {
@@ -203,9 +209,12 @@ final class Desktop {
       if mode == "vision" && !history {
         controls = []
       } else {
-        let tree = try identity.window.snapshotResult(depth: depth, limit: limit)
+        let tree = try identity.window.snapshotResult(depth: depth, limit: limit) {
+          try self.access.check(lease, epoch)
+        }
         controls = tree.controls
-        complete = mode == "ax" && tree.complete
+        limits = tree.limits
+        unreadable = tree.hasUnreadableElements
       }
     }
     let nodes = try controls.map { control in
@@ -261,17 +270,23 @@ final class Desktop {
       "desktopEpoch": 1, "controlEpoch": epoch, "grantRevision": grant, "targetRevision": 1,
       "geometryRevision": 1, "fenceEpoch": epoch, "observationSeq": sequence, "routeRevision": 1,
     ]
+    let complete = mode != "vision" && limits.isEmpty && !unreadable
+    let editor = mode == "ax" ? createdEditor : nil
+    let candidates = nodes.filter { editor?.matches($0, rev) == true }
+    let verified = candidates.count == 1 && editor?.current(access.activity) == true
     let obs = Observation(
       target: target, window: identity, elements: nodes, depth: depth, limit: limit, revision: rev,
-      expires: .now + .milliseconds(duration))
+      expires: .now + .milliseconds(duration), editor: verified ? editor : nil,
+      restrictedWrite: !complete || createdEditor != nil)
     if !history { observations[target] = obs }
     var result: Object = [
       "mode": mode, "target": target, "observation": obs.id, "validForMs": duration,
-      "integrity": complete ? "complete" : "partial", "truncated": !complete,
+      "integrity": complete ? "complete" : "partial", "truncated": mode == "vision" || !limits.isEmpty,
     ]
-    if mode != "vision" { result["elements"] = nodes.map(\.row) }
-    if let inspection, mode == "som", inspection.controls.count == nodes.count {
-      result["truncated"] = false
+    if mode != "vision" {
+      result["elements"] = nodes.map(\.row)
+      result["limits"] = limits
+      result["hasUnreadableElements"] = unreadable
     }
     if let frame {
       result["frame"] = ref()
@@ -281,6 +296,8 @@ final class Desktop {
       result["mime"] = "image/png"
       result["redacted"] = true
     }
-    return Reply(payload: ["data": result, "rev": obs.rev], image: frame?.png, grant: grant)
+    var payload: Object = ["data": result, "rev": obs.rev]
+    if verified { payload["privateEditor"] = candidates[0].id }
+    return Reply(payload: payload, image: frame?.png, grant: grant)
   }
 }

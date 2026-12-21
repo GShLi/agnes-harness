@@ -61,7 +61,7 @@ extension Desktop {
     ) {
       // ProcessRef.windows filters invalid roles. Only an empty AXWindows
       // array proves the process currently has no windows.
-      guard let list = root.read(kAXWindowsAttribute) as? [AXUIElement] else {
+      guard let list = try root.checkedRead(kAXWindowsAttribute) as? [AXUIElement] else {
         throw Refusal.unavailable
       }
       return list

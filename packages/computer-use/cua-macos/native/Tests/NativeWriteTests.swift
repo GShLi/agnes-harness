@@ -11,6 +11,12 @@ final class NativeWriteTests: XCTestCase {
   }
 
   func testNewDocumentNeedsAnExactKnownConsequenceAndOneShortcut() throws {
+    // An editor newly visible in a partial snapshot does not prove a new document.
+    XCTAssertFalse(NewDocument.changed(newWindow: false, before: nil, after: nil))
+    XCTAssertFalse(NewDocument.changed(newWindow: false, before: "same", after: "same"))
+    XCTAssertFalse(NewDocument.changed(newWindow: false, before: nil, after: "other"))
+    XCTAssertTrue(NewDocument.changed(newWindow: false, before: "first", after: "second"))
+    XCTAssertTrue(NewDocument.changed(newWindow: true, before: nil, after: nil))
     for role in [kAXButtonRole, kAXMenuItemRole] {
       for name in ["New Note", "新建备忘录", "New Document", "新建文稿"] {
         XCTAssertTrue(NewDocument.matches(role: role, label: name))

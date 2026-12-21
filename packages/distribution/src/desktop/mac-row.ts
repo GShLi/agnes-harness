@@ -11,7 +11,7 @@ import { createDesktopBindings } from './bindings.js'
 import { macApproval } from './mac-approval.js'
 import { acquireMacDevice } from './mac-device.js'
 import { createMacHandoffs } from './mac-handoff.js'
-import { macInput } from './mac-input.js'
+import { macInput, macWriteGuard } from './mac-input.js'
 import { type MacPayload, macArchitecture } from './mac-install.js'
 
 type Authority = { integrity: string; current(): boolean }
@@ -91,6 +91,7 @@ function createRow(
   let opened = false
   let busy = false
   let uncertain = false
+  const writes = macWriteGuard()
   let active: Awaited<ReturnType<typeof connect>> | undefined
   let connection = 0
   let pending: ReturnType<typeof connect> | undefined
@@ -220,7 +221,10 @@ function createRow(
             return { kind: 'deny', code: 'NO_DRAFT' }
           throw error
         }
-        return await active.review.prepare(id, input, signal)
+        const decision = await active.review.prepare(id, input, signal)
+        if (decision.kind === 'write' && !writes.prepare(id.session, source.seq, id.toolUseId))
+          return { kind: 'deny', code: 'VERIFY_REQUIRED' }
+        return decision
       } finally {
         busy = false
       }
@@ -249,8 +253,16 @@ function createRow(
           try {
             if (request.action === 'capture' && request.mode !== 'ax')
               session.bindImage(toolUseId, imageInput)
+            const finish = controls.some((action) => action === request.action)
+              ? writes.begin(toolUseId)
+              : undefined
             const value = await invocation.invoke(toolUseId, input, signal)
             const result = value as Result
+            if (
+              result.phase === 'preflight' ||
+              (result.ok && result.phase === 'write' && result.receipt.next === 'continue')
+            )
+              finish?.()
             if (result.ok && result.action === 'capture') {
               if (result.data.mode !== 'ax') {
                 const image = session.takeImage(toolUseId)
@@ -424,6 +436,9 @@ async function connect(scope: Scope, signal: AbortSignal) {
         ...bindings.ports,
         async publish(...args) {
           const data = await bindings.ports.publish(...args)
+          const editor = args[1].privateEditor
+          if (editor && 'mode' in data && data.mode === 'ax')
+            drafts.bindEditor(args[0].toolUseId, data, editor)
           if ('apps' in data && data.apps.length) {
             check(data.apps.length === 1 && data.apps[0]?.app && (!app || data.apps[0].app === app))
             app = data.apps[0].app

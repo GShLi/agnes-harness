@@ -94,45 +94,85 @@ struct NewDocument {
     else { throw Refusal.stale }
   }
 
-  func send(in observation: Observation, beforeSend: () throws -> Void) throws -> Bool {
+  static func changed(newWindow: Bool, before: String?, after: String?) -> Bool {
+    if newWindow { return true }
+    guard let before, let after, !before.isEmpty, !after.isEmpty else { return false }
+    return before != after
+  }
+
+  func send(in observation: Observation, activity: Int, beforeSend: () throws -> Void) throws
+    -> CreatedEditor?
+  {
     let window = observation.window.window
-    let previous = try window.owner.windows()
+    let app = AXUIElementCreateApplication(window.owner.pid)
+    guard let previous = app.read(kAXWindowsAttribute) as? [AXUIElement],
+      previous.contains(where: { CFEqual($0, window.ax) })
+    else { throw Refusal.stale }
     let priorDocument = window.ax.read(kAXDocumentAttribute) as? String
     try beforeSend()
     guard AXUIElementPerformAction(node, kAXPressAction as CFString) == .success else {
-      return false
+      return nil
     }
-    // AXPress success means only delivery. Verify an empty focused editor in
-    // a new window or a changed document, never an unrelated tree mutation.
-    let until = ContinuousClock.now + .milliseconds(600)
-    let app = AXUIElementCreateApplication(window.owner.pid)
+    let until = ContinuousClock.now + .milliseconds(1200)
     repeat {
       if let focused = app.element(kAXFocusedWindowAttribute),
         let editor = app.element(kAXFocusedUIElementAttribute),
-        editor.belongs(to: window.owner.pid), editor.same(kAXWindowAttribute, focused),
-        editor.read(kAXRoleAttribute) as? String == kAXTextAreaRole,
-        try editor.subrole() != kAXSecureTextFieldSubrole,
-        editor.read(kAXValueAttribute) as? String == ""
+        focused.belongs(to: window.owner.pid),
+        let created = try? CreatedEditor(
+          window: WindowIdentity(WindowRef(owner: window.owner, ax: focused)), editor: editor,
+          activity: activity, revision: observation.revision),
+        created.current(activity),
+        (CFEqual(focused, window.ax) || !previous.contains(where: { CFEqual($0, focused) })),
+        Self.changed(
+          newWindow: !CFEqual(focused, window.ax), before: priorDocument,
+          after: created.document)
       {
-        let current = WindowRef(owner: window.owner, ax: focused)
-        try current.validate()
-        if !previous.contains(where: { CFEqual($0.ax, focused) }) { return true }
-        if CFEqual(window.ax, focused) {
-          if let priorDocument, let document = focused.read(kAXDocumentAttribute) as? String,
-            !document.isEmpty && document != priorDocument
-          {
-            return true
-          }
-          if let title = focused.read(kAXTitleAttribute) as? String,
-            !title.isEmpty && title != observation.window.title,
-            !observation.elements.contains(where: { CFEqual($0.control.node, editor) })
-          {
-            return true
-          }
-        }
+        return created
       }
       Thread.sleep(forTimeInterval: 0.04)
     } while .now < until
-    return false
+    return nil
+  }
+}
+
+// Kept within one Desktop lease. Only the element reference reaches the Host.
+struct CreatedEditor {
+  let window: WindowIdentity
+  let editor: AXUIElement
+  let activity: Int
+  let revision: [String: Int]
+  let document: String?
+  let expires = ContinuousClock.now + .seconds(60)
+
+  init(window: WindowIdentity, editor: AXUIElement, activity: Int, revision: [String: Int]) {
+    self.window = window
+    self.editor = editor
+    self.activity = activity
+    self.revision = revision
+    document = window.window.ax.read(kAXDocumentAttribute) as? String
+  }
+
+  func current(_ activity: Int) -> Bool {
+    let w = window.window
+    let app = AXUIElementCreateApplication(w.owner.pid)
+    var writable = DarwinBoolean(false)
+    return .now < expires && self.activity == activity && (try? window.check()) != nil
+      && app.same(kAXFocusedWindowAttribute, w.ax)
+      && app.same(kAXFocusedUIElementAttribute, editor)
+      && (w.ax.read(kAXDocumentAttribute) as? String) == document
+      && editor.belongs(to: w.owner.pid) && editor.same(kAXWindowAttribute, w.ax)
+      && editor.read(kAXRoleAttribute) as? String == kAXTextAreaRole
+      && (try? editor.subrole() != kAXSecureTextFieldSubrole) == true
+      && editor.enabled(for: kAXTextAreaRole)
+      && editor.read(kAXValueAttribute) as? String == ""
+      && AXUIElementIsAttributeSettable(editor, kAXValueAttribute as CFString, &writable) == .success
+      && writable.boolValue
+  }
+
+  func matches(_ state: ElementState, _ revision: [String: Int]) -> Bool {
+    CFEqual(editor, state.control.node) && CFEqual(window.window.ax, state.control.window.ax)
+      && state.value == "" && state.enabled && state.control.role == kAXTextAreaRole
+      && self.revision["grantRevision"] == revision["grantRevision"]
+      && self.revision["controlEpoch"] == revision["controlEpoch"]
   }
 }

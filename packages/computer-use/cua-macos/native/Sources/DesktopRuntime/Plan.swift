@@ -13,11 +13,17 @@ struct DevicePlan {
   let basis: Object
   let deadline: ContinuousClock.Instant
   let activity: Int
+  let fence: SessionFence
   let creation: NewDocument?
   let scroll: ScrollTarget?
 
   func validateTarget() throws -> ElementState {
     let el = try observation.element(request)
+    if observation.restrictedWrite && (action == "set_value" || action == "type") {
+      guard let editor = observation.editor, editor.matches(el, observation.revision),
+        editor.current(fence.activity)
+      else { throw Refusal.stale }
+    }
     if let creation {
       try creation.check(NewDocument(el, shortcut: action == "key"))
     } else if let scroll {
@@ -113,7 +119,7 @@ extension Desktop {
       lease: lease, epoch: epoch, operation: try p.string("operationId"), version: version,
       mechanism: mechanism, action: action, observation: obs, request: r, basis: basis,
       deadline: min(.now + .milliseconds(duration), obs.expires), activity: activity,
-      creation: creation, scroll: scroll)
+      fence: access, creation: creation, scroll: scroll)
     return [
       "planId": id, "planRevision": version, "capabilityRevision": 1, "basis": basis,
       "helperBuild": build,
@@ -186,7 +192,9 @@ extension Desktop {
     let send: () -> Bool = {
       do {
         if let creation = plan.creation {
-          return try creation.send(in: plan.observation, beforeSend: beforeSend)
+          self.createdEditor = try creation.send(
+            in: plan.observation, activity: dispatchActivity, beforeSend: beforeSend)
+          return self.createdEditor != nil
         }
         if let scroll = plan.scroll {
           return try scroll.send(beforeSend: beforeSend)
@@ -221,6 +229,7 @@ extension Desktop {
       } catch { return false }
     }
     observations[plan.observation.target] = nil
+    createdEditor = nil
     let confirmed = try access.dispatch(
       lease, epoch: plan.epoch, action: actionID, activity: activity, body: send)
     return [

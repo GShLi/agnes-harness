@@ -1,6 +1,6 @@
 import type { CaptureResult } from '@agnes/cua-contract'
 import { expect, it, vi } from 'vitest'
-import { macInput } from '../src/desktop/mac-input.js'
+import { macInput, macWriteGuard } from '../src/desktop/mac-input.js'
 
 const capture = { action: 'capture', target: 'w', mode: 'ax' } as const
 const field = { element: 'e', enabled: true, role: 'AXTextArea', actions: [], label: '输入「页面内容」' }
@@ -82,6 +82,37 @@ it('never offers AX text, secrets, ambiguous or occupied fields as input', () =>
   expect(drafts.offer('read', tree)).toMatchObject({ purpose: 'set_value', element: 'e' })
   drafts.clear()
 })
+it('only offers a partial tree draft for the editor verified by this private AX response', () => {
+  const drafts = macInput()
+  const partial = {
+    ...tree,
+    integrity: 'partial',
+    truncated: true,
+    limits: ['depth'],
+    hasUnreadableElements: true,
+    elements: [{ ...field, element: 'search', role: 'AXTextField' }, field],
+  } as const
+  for (const bad of [
+    { ...partial, observation: 'old' },
+    { ...partial, target: 'elsewhere' },
+    { ...partial, elements: [{ ...field, textRef: 'occupied' }] },
+    { ...partial, elements: [{ ...field, enabled: false }] },
+    { ...partial, elements: [{ ...field, role: 'AXTextField' }] },
+    { ...partial, elements: [field, field] },
+  ]) {
+    drafts.prepare('read', capture, prompt)
+    drafts.bindEditor('read', partial, 'e')
+    expect(drafts.offer('read', bad)).toBeUndefined()
+  }
+  drafts.prepare('read', capture, prompt)
+  drafts.bindEditor('other', partial, 'e')
+  expect(drafts.offer('read', partial)).toBeUndefined()
+  drafts.prepare('read', capture, prompt)
+  drafts.bindEditor('read', partial, 'e')
+  expect(drafts.offer('read', partial)).toMatchObject({ element: 'e', purpose: 'set_value' })
+  expect(drafts.offer('read', partial)).toBeUndefined()
+  drafts.clear()
+})
 it('preserves visible multiline drafts across the next call without accepting a substitution', () => {
   const drafts = macInput()
   const text = '👩🏽‍🔬 月照江心\n\n风吹灯影'
@@ -110,4 +141,18 @@ it('preserves visible multiline drafts across the next call without accepting a 
     drafts.prepare('read', capture, { seq: 4, text: '写一首诗', draft })
     expect(drafts.offer('read', tree)).toBeUndefined()
   }
+})
+
+it('prevents another write for the same user request after losing a receipt', () => {
+  const guard = macWriteGuard()
+  expect(guard.prepare('session', 5, 'create')).toBe(true)
+  const sent = guard.begin('create')
+  expect(guard.prepare('session', 5, 'retry')).toBe(false)
+  expect(() => guard.begin('create')).toThrow()
+  expect(guard.prepare('session', 6, 'new')).toBe(true)
+  const second = guard.begin('new')
+  sent()
+  expect(guard.prepare('session', 6, 'retry')).toBe(false)
+  second()
+  expect(guard.prepare('session', 6, 'write')).toBe(true)
 })
