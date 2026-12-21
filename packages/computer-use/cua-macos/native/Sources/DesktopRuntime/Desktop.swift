@@ -49,6 +49,7 @@ final class Desktop {
   var windowPlans = [String: WindowPlan]()
   var plans = [String: DevicePlan]()
   var createdEditor: CreatedEditor?
+  var needsCreatedEditor = false
   var sequence = 0
   var captures = [ContinuousClock.Instant]()
   init(
@@ -277,7 +278,7 @@ final class Desktop {
     let obs = Observation(
       target: target, window: identity, elements: nodes, depth: depth, limit: limit, revision: rev,
       expires: .now + .milliseconds(duration), editor: verified ? editor : nil,
-      restrictedWrite: !complete || createdEditor != nil)
+      restrictedWrite: !complete || needsCreatedEditor)
     if !history { observations[target] = obs }
     var result: Object = [
       "mode": mode, "target": target, "observation": obs.id, "validForMs": duration,
@@ -297,7 +298,9 @@ final class Desktop {
       result["redacted"] = true
     }
     var payload: Object = ["data": result, "rev": obs.rev]
-    if verified { payload["privateEditor"] = candidates[0].id }
+    if mode == "ax" && needsCreatedEditor {
+      payload["privateEditor"] = verified ? candidates[0].id as Any : NSNull()
+    }
     return Reply(payload: payload, image: frame?.png, grant: grant)
   }
 }

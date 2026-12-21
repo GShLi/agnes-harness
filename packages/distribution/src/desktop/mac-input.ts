@@ -38,7 +38,7 @@ function body(input: Input) {
 export function macInput() {
   let draft: Draft | undefined
   let pending: { id: string; seq: number; value: string; instruction: string } | undefined
-  let editor: { target: string; observation: string; element: string } | undefined
+  let editor: { target: string; observation: string; element: string | null } | undefined
   let write: { id: string; ref: string; value: string; expires: number } | undefined
   let timer: NodeJS.Timeout | undefined
   function clear() {
@@ -81,7 +81,7 @@ export function macInput() {
       timer.unref()
     },
     // Only called by the local publication port, after grant and window revision checks.
-    bindEditor(id: string, data: CaptureResult, element: string) {
+    bindEditor(id: string, data: CaptureResult, element: string | null) {
       if (pending?.id === id && data.mode === 'ax')
         editor = { target: data.target, observation: data.observation, element }
     },

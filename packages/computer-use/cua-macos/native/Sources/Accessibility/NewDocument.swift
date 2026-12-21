@@ -100,7 +100,12 @@ struct NewDocument {
     return before != after
   }
 
-  func send(in observation: Observation, activity: Int, beforeSend: () throws -> Void) throws
+  static func unambiguous(newWindow: Bool, additions: Int) -> Bool {
+    additions == (newWindow ? 1 : 0)
+  }
+
+  func send(in observation: Observation, activity: Int, beforeSend: () throws -> Void,
+            check: () throws -> Void) throws
     -> CreatedEditor?
   {
     let window = observation.window.window
@@ -115,6 +120,7 @@ struct NewDocument {
     }
     let until = ContinuousClock.now + .milliseconds(1200)
     repeat {
+      try check()
       if let focused = app.element(kAXFocusedWindowAttribute),
         let editor = app.element(kAXFocusedUIElementAttribute),
         focused.belongs(to: window.owner.pid),
@@ -127,6 +133,15 @@ struct NewDocument {
           newWindow: !CFEqual(focused, window.ax), before: priorDocument,
           after: created.document)
       {
+        guard let windows = app.read(kAXWindowsAttribute) as? [AXUIElement],
+          windows.contains(where: { CFEqual($0, focused) })
+        else { return nil }
+        let additions = windows.filter { candidate in
+          !previous.contains(where: { CFEqual($0, candidate) })
+        }
+        guard Self.unambiguous(newWindow: !CFEqual(focused, window.ax), additions: additions.count)
+        else { return nil }
+        try check()
         return created
       }
       Thread.sleep(forTimeInterval: 0.04)

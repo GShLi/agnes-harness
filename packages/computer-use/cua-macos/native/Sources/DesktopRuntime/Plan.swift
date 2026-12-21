@@ -193,7 +193,11 @@ extension Desktop {
       do {
         if let creation = plan.creation {
           self.createdEditor = try creation.send(
-            in: plan.observation, activity: dispatchActivity, beforeSend: beforeSend)
+            in: plan.observation, activity: dispatchActivity, beforeSend: beforeSend,
+            check: {
+              try self.access.checkDispatch(
+                lease, epoch: plan.epoch, action: actionID, activity: dispatchActivity)
+            })
           return self.createdEditor != nil
         }
         if let scroll = plan.scroll {
@@ -229,9 +233,18 @@ extension Desktop {
       } catch { return false }
     }
     observations[plan.observation.target] = nil
-    createdEditor = nil
+    if plan.creation != nil {
+      needsCreatedEditor = true
+      createdEditor = nil
+      observations.removeAll()
+    }
     let confirmed = try access.dispatch(
       lease, epoch: plan.epoch, action: actionID, activity: activity, body: send)
+    if confirmed && (plan.action == "set_value" || plan.action == "type") {
+      createdEditor = nil
+      needsCreatedEditor = false
+      observations.removeAll()
+    }
     return [
       "actionId": actionID, "effectId": effect, "operationId": plan.operation, "way": "background",
       "mechanism": plan.mechanism, "code": confirmed ? "OK" : "UNKNOWN_OUTCOME",

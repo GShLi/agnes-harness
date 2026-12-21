@@ -144,6 +144,7 @@ describe('native IPC v1', () => {
     const result = { data, rev, privateEditor }
     const frame = { kind: 'response', seq: 1, requestId: 'r', ok: true, payload: result }
     assertReadResult(request, result)
+    assertReadResult(request, { ...result, privateEditor: null })
     assertWireFrame(frame, 'observe')
     expect(() => assertWireFrame(frame, 'discover')).toThrow('INVALID_REQUEST')
     expect(() => assertReadResult({ ...request, target: 'other' }, result)).toThrow('INVALID_REQUEST')

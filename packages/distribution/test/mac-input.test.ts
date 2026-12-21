@@ -105,6 +105,9 @@ it('only offers a partial tree draft for the editor verified by this private AX 
     expect(drafts.offer('read', bad)).toBeUndefined()
   }
   drafts.prepare('read', capture, prompt)
+  drafts.bindEditor('read', tree, null)
+  expect(drafts.offer('read', tree)).toBeUndefined()
+  drafts.prepare('read', capture, prompt)
   drafts.bindEditor('other', partial, 'e')
   expect(drafts.offer('read', partial)).toBeUndefined()
   drafts.prepare('read', capture, prompt)

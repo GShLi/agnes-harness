@@ -246,7 +246,7 @@ export type ReadResult = {
   rev?: Rev
   privateImage?: Uint8Array
   // Provider-only AX element reference for the bound observation. Never part of published data.
-  privateEditor?: Ref
+  privateEditor?: Ref | null
 }
 export type StopResult = { epoch: number; inFlight: readonly Ref[]; cleanup: Receipt['cleanup'] }
 export type LaunchSpec = {

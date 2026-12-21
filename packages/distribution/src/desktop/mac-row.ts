@@ -437,7 +437,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
         async publish(...args) {
           const data = await bindings.ports.publish(...args)
           const editor = args[1].privateEditor
-          if (editor && 'mode' in data && data.mode === 'ax')
+          if (editor !== undefined && 'mode' in data && data.mode === 'ax')
             drafts.bindEditor(args[0].toolUseId, data, editor)
           if ('apps' in data && data.apps.length) {
             check(data.apps.length === 1 && data.apps[0]?.app && (!app || data.apps[0].app === app))

@@ -558,12 +558,17 @@ export function assertReadPayload<R extends ReadOp>(
 // At the envelope boundary only the revision supplies a target. The pending request
 // independently constrains the target, mode and element budget in assertReadPayload.
 const editorReply: Rule = (x) => {
-  if (!object(x) || !shape({ data: object, rev, privateEditor: ref })(x) || !object(x.rev)) return false
+  if (
+    !object(x) ||
+    !shape({ data: object, rev, privateEditor: either(ref, (value) => value === null) })(x) ||
+    !object(x.rev)
+  )
+    return false
   const target = x.rev.bindingId
   return (
     typeof target === 'string' &&
     readRule({ action: 'capture', mode: 'ax', target })(x.data) &&
-    validEditor(x.data as Tree, x.privateEditor)
+    (x.privateEditor === null || validEditor(x.data as Tree, x.privateEditor))
   )
 }
 

@@ -17,6 +17,9 @@ final class NativeWriteTests: XCTestCase {
     XCTAssertFalse(NewDocument.changed(newWindow: false, before: nil, after: "other"))
     XCTAssertTrue(NewDocument.changed(newWindow: false, before: "first", after: "second"))
     XCTAssertTrue(NewDocument.changed(newWindow: true, before: nil, after: nil))
+    XCTAssertFalse(NewDocument.unambiguous(newWindow: true, additions: 2))
+    XCTAssertFalse(NewDocument.unambiguous(newWindow: false, additions: 1))
+    XCTAssertTrue(NewDocument.unambiguous(newWindow: true, additions: 1))
     for role in [kAXButtonRole, kAXMenuItemRole] {
       for name in ["New Note", "新建备忘录", "New Document", "新建文稿"] {
         XCTAssertTrue(NewDocument.matches(role: role, label: name))
