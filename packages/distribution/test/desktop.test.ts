@@ -3,7 +3,7 @@ import { createRuntime } from '@agnes/cua'
 import { syntheticCall as call, proof, syntheticDesktop } from '@agnes/cua-testkit'
 import { checkToolDef, type ToolDef } from '@agnes/extension-api'
 import { expect, it } from 'vitest'
-import { createDesktopGrants, createDesktopHandoffs } from '../src/desktop/index.js'
+import { createDesktopBindings, createDesktopGrants, createDesktopHandoffs } from '../src/desktop/index.js'
 
 import { metadata, setup } from './fixtures/desktop.js'
 
@@ -188,3 +188,112 @@ it.each(['race', 'expire', 'pause', 'cancel'] as const)(
     await service.close()
   },
 )
+
+it('binds window plans and masked model images to the live window and grant', async () => {
+  const signal = new AbortController().signal
+  let revision = 3
+  let consent = false
+  let revoke = false
+  const received: number[] = []
+  const binding = createDesktopBindings({
+    owner: call,
+    helperBuild: 'fixture',
+    allowedActions: ['list_apps', 'get_app', 'list_windows', 'show_window', 'capture'],
+    current: () => true,
+    revision: () => revision,
+    content: () => '',
+    ordinary: () => true,
+    pixels: () => consent,
+    async publishImage(_, bytes) {
+      received.push(...bytes)
+      if (revoke) revision++
+    },
+    ports: syntheticDesktop().ports,
+  })
+  const { ports } = binding
+  const ctx = (toolUseId: string) => ({ ...call, toolUseId })
+  await ports.resolveTarget(ctx('apps'), { action: 'list_apps' }, signal)
+  await ports.publish(
+    ctx('apps'),
+    { data: { apps: [{ app: 'a', label: 'editor', running: true, identityStrength: 'strong' }] } },
+    0,
+    signal,
+  )
+  await ports.resolveTarget(
+    ctx('app'),
+    { action: 'get_app', app: 'a', ensureRunning: false, interaction: 'background' },
+    signal,
+  )
+  await ports.publish(
+    ctx('app'),
+    { data: { instance: 'i', started: false, needsWindow: false } },
+    revision,
+    signal,
+  )
+  await ports.resolveTarget(ctx('list'), { action: 'list_windows', instance: 'i' }, signal)
+  await ports.publish(
+    ctx('list'),
+    {
+      data: {
+        snapshot: 's',
+        windows: [
+          {
+            target: 'w',
+            label: 'doc',
+            visibility: 'visible',
+            onCurrentSpace: true,
+            focused: false,
+            geometryRevision: 5,
+          },
+        ],
+      },
+    },
+    revision,
+    signal,
+  )
+  const show = { action: 'show_window', target: 'w' } as const
+  const { basis } = await ports.resolveTarget(ctx('restore'), show, signal)
+  if (basis?.kind !== 'window') throw Error('missing window')
+  expect(basis.rev).toMatchObject({
+    bindingId: 'w',
+    geometryRevision: 5,
+    grantRevision: revision,
+    observationSeq: 0,
+  })
+  await expect(ports.verifySubject(ctx('restore'), basis, show, signal)).resolves.toMatchObject({
+    kind: 'matched',
+    subject: { effects: ['show_window', 'focus_app'], maxWay: 'focus' },
+  })
+  const capture = { action: 'capture', mode: 'vision', target: 'w' } as const
+  await expect(ports.resolveTarget(ctx('frame'), capture, signal)).rejects.toThrow('STALE_REVIEW')
+  consent = true
+  const frame = await ports.resolveTarget(ctx('frame'), capture, signal)
+  expect(frame.readModes).toEqual(['vision', 'readPixels', 'publishModel'])
+  const data = {
+    target: 'w',
+    observation: 'o',
+    validForMs: 1000,
+    truncated: false,
+    integrity: 'complete',
+    mode: 'vision',
+    frame: 'f',
+    width: 1,
+    height: 1,
+    imageRef: 'opaque',
+    mime: 'image/png',
+    redacted: true,
+  } as const
+  const raw = { data, rev: { ...basis.rev, observationSeq: 1 }, privateImage: Uint8Array.of(42) }
+  consent = false
+  await expect(ports.publish(ctx('frame'), raw, revision, signal)).rejects.toThrow('STALE_REVIEW')
+  expect(received).toEqual([])
+  consent = true
+  await expect(ports.publish(ctx('frame'), raw, revision, signal)).resolves.toEqual(data)
+  expect(received).toEqual([42])
+  await ports.resolveTarget(ctx('next'), capture, signal)
+  revoke = true
+  await expect(ports.publish(ctx('next'), raw, revision, signal)).rejects.toThrow('STALE_REVIEW')
+  binding.invalidateWindows()
+  await expect(ports.resolveTarget(ctx('stale'), show, signal)).rejects.toThrow('STALE_REVIEW')
+  binding.close()
+})
