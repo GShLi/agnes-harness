@@ -288,14 +288,15 @@ it.each(['key', 'paste'] as const)(
             action,
             textRef: 'draft',
             format: 'text' as const,
-            interaction: 'background' as const,
+            interaction: 'focus' as const,
           }
     state.subject = { ...state.subject, risk: 'ordinary', effects: [action] }
     expect(await wrapped.verifySubject(call, basis, op, signal)).toMatchObject({
       kind: 'matched',
       subject: { risk: 'outward', effects: [action, 'outward'] },
     })
-    expect(() => parseMacRequest({ request: op })).toThrow('INVALID_REQUEST')
+    if (action === 'paste') expect(parseMacRequest({ request: op })).toEqual(op)
+    else expect(() => parseMacRequest({ request: op })).toThrow('INVALID_REQUEST')
     expect(await service.prepare(call, op, signal)).toMatchObject({ kind: 'deny' })
     expect(state.accepted).toHaveLength(0)
   },

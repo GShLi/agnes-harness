@@ -26,6 +26,7 @@ type Authority = {
   content(call: Call, ref: string): string
   installation?(app: string): boolean
   critical?(request: Request): boolean
+  clipboard?(): boolean
   pixels?(call: Call): boolean
   vision?(call: Call): boolean
   publishImage?(call: Call, bytes: Uint8Array, mime: 'image/png'): Promise<void>
@@ -125,10 +126,17 @@ export function createDesktopBindings(options: Authority) {
       maxWay:
         r.action === 'show_window'
           ? 'restore'
-          : focus || r.action === 'capabilities' || (r.action === 'key' && r.interaction === 'focus')
+          : focus ||
+              r.action === 'paste' ||
+              r.action === 'capabilities' ||
+              (r.action === 'key' && r.interaction === 'focus')
             ? 'focus'
             : 'background',
-      allowClipboard: false,
+      allowClipboard:
+        !!identity &&
+        strong.has(identity) &&
+        options.clipboard?.() === true &&
+        (r.action === 'paste' || r.action === 'capabilities'),
       allowSystemInput: false,
       helperBuild: options.helperBuild,
       capabilityRevision: 1,

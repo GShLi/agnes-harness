@@ -210,32 +210,45 @@ export async function scenario(
     ? 'background'
     : action === 'show_window'
       ? 'restore'
-      : action === 'focus_app' || arrows
+      : action === 'focus_app' || arrows || action === 'paste'
         ? 'focus'
         : 'background'
-  const mechanism = arrows
-    ? 'CGEventToPid'
-    : all
-      ? 'AXSelectedTextRange'
-      : satisfied
-        ? 'already_satisfied'
-        : (mechanisms[action] ?? 'fixture')
+  // Only the generic contract has a frame-based paste. Keep exercising that
+  // branch on a synthetic non-Mac backend without admitting it on macOS.
+  const framePaste = request.action === 'paste' && 'frame' in request
+  const mechanism = framePaste
+    ? 'fixture'
+    : action === 'paste'
+      ? 'NSPasteboard'
+      : arrows
+        ? 'CGEventToPid'
+        : all
+          ? 'AXSelectedTextRange'
+          : satisfied
+            ? 'already_satisfied'
+            : (mechanisms[action] ?? 'fixture')
   const cap = {
     action,
     ...(variant ? { variant } : {}),
     way,
     mechanism,
-    backend: 'macos',
+    backend: framePaste ? 'windows' : 'macos',
     status: 'supported',
     canRequest: true,
     canExecute: true,
-    limits: arrows
-      ? { ArrowLeft: 1, ArrowRight: 1, shift: 1, holdMs: 1000 }
-      : all
-        ? { metaAOnly: 1 }
-        : action === 'key'
-          ? { metaNOnly: 1 }
-          : {},
+    ...(request.action === 'paste' && 'element' in request
+      ? { elements: [request.element], observation: request.observation }
+      : {}),
+    limits:
+      action === 'paste'
+        ? { textBytes: 4096 }
+        : arrows
+          ? { ArrowLeft: 1, ArrowRight: 1, shift: 1, holdMs: 1000 }
+          : all
+            ? { metaAOnly: 1 }
+            : action === 'key'
+              ? { metaNOnly: 1 }
+              : {},
   } as Capability
   const effects = [action]
   const scopes =
@@ -248,6 +261,7 @@ export async function scenario(
   const { basis: _, ...defaults } = state.facts
   state.facts = {
     ...defaults,
+    backend: cap.backend,
     ...binding,
     ...(basis ? { basis } : {}),
     view,

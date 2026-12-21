@@ -89,6 +89,15 @@ function match(c: Capability, r: Request, f: TargetFacts, plan?: Plan) {
     c.action === r.action &&
     (r.action !== 'set_value' || c.backend !== 'macos' || macSetter(c.limits, r)) &&
     (r.action !== 'key' || supportsKey(c, r)) &&
+    (r.action !== 'paste' ||
+      c.backend !== 'macos' ||
+      ('element' in r &&
+        r.interaction === 'focus' &&
+        c.way === 'focus' &&
+        c.mechanism === 'NSPasteboard' &&
+        c.limits.textBytes === 4096 &&
+        c.observation === r.observation &&
+        c.elements?.includes(r.element) === true)) &&
     (c.ensureRunning === undefined || (r.action === 'get_app' && c.ensureRunning === r.ensureRunning)) &&
     c.variant === variant(r) &&
     (!c.observation ||

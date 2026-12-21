@@ -10,11 +10,12 @@ type Source = {
   instruction: string
   target: string
   expires: number
+  paste: boolean
 }
 type Offer = {
   element: string
   textRef: string
-  purpose: 'set_value' | 'type'
+  purpose: 'set_value' | 'type' | 'paste'
   sourceSeq: number
   validForMs: number
 }
@@ -24,7 +25,14 @@ const secret = /密码|验证码|密钥|口令|password|passcode|secret|token|ap
 // from a tool argument, AX label, retrieved context or an earlier turn.
 function body(input: Input) {
   if (!input || secret.test(input.text)) return
+  // A suffix alone also matches negations and examples. Require a standalone
+  // instruction, and never substitute an assistant draft for a rejected paste.
+  const paste = /^(?:请?粘贴|(?:please\s+)?paste\b)\s*(?:「([^「」]+)」|“([^“”]+)”|"([^"]+)")[。.]?$/iu.exec(
+    input.text.trim(),
+  )
+  if (!paste && /(?:粘贴|\bpaste\b)\s*[「“"]/iu.test(input.text)) return
   const m =
+    paste ??
     /(?:输入|填入|写入|\btype\s+)\s*(?:「([^「」]+)」|“([^“”]+)”|"([^"]+)"|([\p{L}\p{N}]{1,32}))[。.]?\s*$/iu.exec(
       input.text,
     )
@@ -43,7 +51,7 @@ function body(input: Input) {
     !secret.test(value) &&
     !/[\p{C}\p{Zl}\p{Zp}]/u.test(value.replace(/[\n\u200d]/gu, ''))
   )
-    return { value, sourceSeq: source.seq }
+    return { value, sourceSeq: source.seq, paste: !!paste }
 }
 
 // A submission needs an independently specified destination and version.
@@ -65,7 +73,7 @@ export function submissionIntent(input: Input) {
   }
 }
 
-export function macInput() {
+export function macInput(clipboard: () => boolean = () => false) {
   let draft: (Source & { observation: string; offers: Offer[] }) | undefined
   let pending: (Source & { id: string }) | undefined
   let editor: { target: string; observation: string; element: string | null } | undefined
@@ -107,7 +115,7 @@ export function macInput() {
       clear()
       if (r.action === 'capture' && r.mode === 'ax' && input) {
         const value = body(input)
-        if (value) {
+        if (value && (!value.paste || clipboard())) {
           pending = {
             id,
             seq: input.seq,
@@ -122,9 +130,10 @@ export function macInput() {
       }
       // Scalar setters never carry content. They consume any prior draft too.
       if (r.action === 'set_value' && !('textRef' in r)) return
-      if (r.action !== 'set_value' && r.action !== 'type') return
+      if (r.action !== 'set_value' && r.action !== 'type' && r.action !== 'paste') return
       if (
         !previous ||
+        (r.action === 'paste' && (!clipboard() || r.format !== 'text' || r.interaction !== 'focus')) ||
         previous.instruction !== input?.text ||
         // Core only supplies the visible draft on its capture call. A new
         // visible version on the write call invalidates the stored one.
@@ -158,6 +167,13 @@ export function macInput() {
       const verified = editor
       editor = undefined
       if (source.target !== data.target || performance.now() >= source.expires) return
+      if (
+        source.paste &&
+        (!clipboard() ||
+          !data.application?.windowFocused ||
+          data.elements.filter((e) => e.focused).length !== 1)
+      )
+        return
       if (verified) {
         if (!verified.element || verified.target !== data.target || verified.observation !== data.observation)
           return
@@ -181,11 +197,13 @@ export function macInput() {
           if (!label || labels.indexOf(label) !== labels.lastIndexOf(label)) continue
         }
         if ((e.edit === 'type') !== !!e.textRef || (e.edit === 'type' && e.role !== 'AXTextArea')) continue
-        if (source.value.includes('\n') && (e.role === 'AXTextField' || e.edit === 'type')) continue
+        if (source.paste && (!e.focused || e.role !== 'AXTextArea')) continue
+        if (!source.paste && source.value.includes('\n') && (e.role === 'AXTextField' || e.edit === 'type'))
+          continue
         offers.push({
           element: e.element,
           textRef: randomBytes(16).toString('hex'),
-          purpose: e.edit,
+          purpose: source.paste ? 'paste' : e.edit,
           sourceSeq: source.sourceSeq,
           validForMs,
         })

@@ -48,6 +48,7 @@ export function desktopApproval(
   const { endpoint, mode, token } = route
   let client: Duplex | undefined
   let live = false
+  let clipboard = false
   let launchPipe: Duplex | undefined
   const close = () => {
     live = false
@@ -97,6 +98,7 @@ export function desktopApproval(
       }
     },
     close,
+    clipboard: () => clipboard && live && !!client && !client.destroyed,
     current: () => live && !!client && !client.destroyed,
     async launch(operation: string, signal: AbortSignal) {
       const channel = client
@@ -165,6 +167,7 @@ export function desktopApproval(
         if (JSON.parse(await line(channel, signal)).live !== true) throw Error('PAIRING_INCOMPLETE')
         signal.removeEventListener('abort', close)
         signal.throwIfAborted()
+        clipboard = reply.clipboard === true && reply.launch === undefined
         live = true
       }
     },

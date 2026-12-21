@@ -100,7 +100,7 @@
     static func serve(
       reservation: LoginLock?, desktopPID: pid_t?, target: NSRunningApplication?,
       sample: Bool = false, bootstrap: Bootstrap?, model: Bool, authorizedDesktop: Bool,
-      pending: DesktopLaunch?
+      pending: DesktopLaunch?, clipboard: Bool = false
     ) throws {
       try demand(pending == nil || (authorizedDesktop && model && target == nil && !sample))
       let control = FileHandle(fileDescriptor: 3)
@@ -256,7 +256,7 @@
               desktops[id] = try Desktop(
                 process: selected, ownedSample: sample, build: config.helperBuild, access: fence,
                 key: pairing.key, model: model, authorizedDesktop: authorizedDesktop,
-                sampleStep: sample && p["permissionMode"] as? String == "step")
+                clipboard: clipboard, sampleStep: sample && p["permissionMode"] as? String == "step")
             }
             if let arbiter, let desktopPID, desktopPID != selected?.pid,
               p["permissionMode"] as? String == "step"
@@ -293,6 +293,11 @@
               try fence.check(id, epoch)
               if method == "execute" {
                 if let desktop {
+                  let plan = try p.string("planId")
+                  if let saved = desktop.plans[plan], saved.action == "paste" {
+                    let limit = requestStart + .milliseconds(try h.number("timeoutMs"))
+                    desktop.plans[plan]?.deadline = min(saved.deadline, limit)
+                  }
                   result["payload"] = try desktop.executeGuarded(
                     p, id, connection, h.string("actionId"), arbiter: arbiter)
                 } else if let pending {
@@ -365,7 +370,7 @@
                     }
                     result["payload"] = output.payload
                   case "prepare":
-                    try demand(scopes.contains("ax") || scopes.contains("som"))
+                    try demand(name == "paste" ? scopes == ["ax"] : scopes.contains("ax") || scopes.contains("som"))
                     result["payload"] = try desktop.prepareGuarded(p, id, epoch, grant)
                   default: throw Refusal.forbidden
                   }
