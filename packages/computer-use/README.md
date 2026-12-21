@@ -1,7 +1,13 @@
 # Native Computer Use development
 
 The optional `@agnes/computer-use` plugin ships with **desktop control disabled**.
-The macOS debug helper supports isolated AppKit tests and explicit local pairing. Installing the bundle does not grant access to applications, install
+In a Mac development build with the helper, open **Plugins → Installed → Computer Use**,
+enable the plugin and grant Accessibility and Screen Recording to AGH Computer Use.app.
+Both checks must pass. Desktop authenticates its helper automatically. Review the
+app card in chat, choose the app or step policy in settings and revoke persistent
+decisions there. Only the separate terminal diagnostics use manual pairing.
+
+The macOS debug helper also supports isolated AppKit tests. Installing the bundle does not grant access to applications, install
 a device helper, enable system input or authorize screenshots. New local development
 profiles start with no desktop access. The builtin driver, tool factory and management RPCs have been removed. Existing profiles keep their restrictions. Historical records remain readable under their original access and retention rules. Legacy approvals never authorize native actions.
 
@@ -65,7 +71,7 @@ node tools/toolchain/run.mjs --filter @agnes/cua-macos test:native
 
 The AppKit scenarios open two temporary windows in a separate process. Only
 that child process is eligible for automation and single-window capture. The
-tests need existing Accessibility, Input Monitoring and Screen Recording access.
+tests need existing Accessibility and Screen Recording access. Input Monitoring is unnecessary.
 They never request permissions or edit system settings. Leave the desktop idle
 during the run. User input, secure input, sleep, a Space change or a locked
 screen can invalidate an operation. Close any other debug control session first.
@@ -95,7 +101,8 @@ not click either consent dialog.
 - `macDevelopmentDial(install)` selects `--sample-session`. The helper starts the
   AppKit fixture itself. The Host verifies the executable digest and code signature
   and uses private inherited pipes for pairing, work and independent cancellation.
-  The ad hoc signature and ephemeral Ed25519 key apply only to local builds.
+  Use a [fixed debug signing identity](cua-macos/scripts/RELEASE.md) and increasing
+  sequence numbers for upgrade tests. Ad hoc rebuilds may invalidate both grants.
 - `macDevelopmentDial(install, { kind: 'local-user', showPairingCode })` selects
   `--pair-session`. Use a disposable test app. Verify the client and code on the
   Mac, then choose a running app. The client can see its window titles and control
