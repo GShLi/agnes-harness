@@ -61,3 +61,28 @@ cannot override explicit off or release. Debug has a separate bundle ID ending i
 `.debug`, an ephemeral key and mac-development-runtime.json. This procedure covers
 local CLI and Desktop assembly. SEA, npm, installation, TCC and upgrade acceptance
 require separate checks.
+
+## Local debug builds
+
+Leave all three debug variables unset for ad hoc signing. Rebuilding can change
+the identity macOS uses for Accessibility and Screen Recording. Reuse the same
+verified build for ordinary testing. To test upgrades, configure the same inputs
+for build, stage, verify and CLI assembly on the build runner.
+
+| Debug variable | Value |
+| --- | --- |
+| `AGH_CU_DEBUG_IDENTITY` | Full 40-hex SHA-1 fingerprint of an existing code signing certificate. Its private key must be available to codesign. |
+| `AGH_CU_DEBUG_KEYCHAIN` | Optional absolute path to the signing keychain, including one outside the search list. |
+| `AGH_CU_DEBUG_SEQUENCE` | Positive integer up to nine digits, default 1. Increase it for every changed build, including a rebuild of an older version for rollback. |
+
+The keychain and sequence require an explicit identity. Invalid inputs or
+signing failures stop the build. Only the debug bundle ID and pinned leaf
+certificate are accepted for this mode. No trust settings or keychain search
+lists are changed. Release jobs ignore the debug variables.
+
+Use an isolated install scope. An existing ad hoc copy must be removed with
+its matching build before switching to a signed build. A signed debug scope
+retains its identity and sequence after uninstall. If the signer changes,
+use the original certificate or a separate scope. After each switch check both
+permissions again in System Settings and in the plugin. A successful signature
+check does not establish whether macOS retained either permission.

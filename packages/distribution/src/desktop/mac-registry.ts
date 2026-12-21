@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { isAbsolute, join, normalize } from 'node:path'
-import { directory, present, requireSafe } from './mac-files.js'
+import { directory, type FileRecord, present, requireSafe } from './mac-files.js'
 import { acquire, management } from './mac-lock.js'
 
 export type MacOwner = { home: string; profile: string }
@@ -23,6 +23,7 @@ export type Copy = {
   build: string
   sequence: number
   source: Source | null
+  debug?: { identity: string; files: FileRecord }
 }
 type Channel = 'debug' | 'release'
 
@@ -35,7 +36,7 @@ export type RecordState = {
   revision: number
   owners: string[]
   current: Copy | null
-  highWater: { sequence: number; digest: string } | null
+  highWater: { sequence: number; digest: string; debugIdentity?: string } | null
   pending: { temp: string; other: Copy | null; repair?: true } | null
 }
 export type Save = (next: RecordState) => void
@@ -67,6 +68,9 @@ function validate(state: RecordState, channel: Channel) {
       new Set(owners).size === owners.length,
   )
   requireSafe(highWater === null || (positive(highWater.sequence) && hex(highWater.digest)))
+  if (highWater?.debugIdentity !== undefined)
+    requireSafe(channel === 'debug' && /^[A-F0-9]{40}$/.test(highWater.debugIdentity))
+  if (current) requireSafe(current.debug?.identity === highWater?.debugIdentity)
   requireSafe(
     current === null
       ? !owners.length
@@ -88,6 +92,15 @@ function validate(state: RecordState, channel: Channel) {
   )
   for (const copy of [current, pending?.other ?? null]) {
     if (copy === null) continue
+    if (copy.debug !== undefined)
+      requireSafe(
+        channel === 'debug' &&
+          /^[A-F0-9]{40}$/.test(copy.debug.identity) &&
+          copy.debug.files &&
+          Object.values(copy.debug.files).every(
+            (file) => positive(file.size) && file.size <= 1024 ** 3 && hex(file.sha256),
+          ),
+      )
     requireSafe(
       typeof copy.root === 'string' &&
         /^\d+:\d+$/.test(copy.root) &&

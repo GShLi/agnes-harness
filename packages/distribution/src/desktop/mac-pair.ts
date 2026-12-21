@@ -2,14 +2,14 @@ import { spawnSync } from 'node:child_process'
 import { createHash, createPublicKey } from 'node:crypto'
 import { inflateRawSync } from 'node:zlib'
 import { type VerifiedDistribution, validateDistribution } from '@agnes/computer-use/host'
-import { compare, executable, requireSafe, type Tree } from './mac-files.js'
+import { compare, executable, type FileRecord, requireSafe, type Tree } from './mac-files.js'
 import type { Source } from './mac-registry.js'
 
 export type MacPayload = Source & {
   publicKey: string
   contractSha256: string
 } & (
-    | { channel?: 'debug' }
+    | { channel?: 'debug'; debugIdentity?: string; debugSequence?: number }
     | {
         channel: 'release'
         keyId: 'release-1'
@@ -83,13 +83,28 @@ export function paired(payload: MacPayload, previous?: { source: Source; digest:
     const publicKey = createPublicKey(pem)
     const channel = payload.channel === undefined ? 'debug' : payload.channel
     requireSafe(channel === 'release' || channel === 'debug')
+    const debug = payload.channel !== 'release' && payload.debugIdentity !== undefined
     if (payload.channel === 'release') {
       requireSafe(
-        payload.keyId === 'release-1' &&
+        !('debugIdentity' in payload) &&
+          !('debugSequence' in payload) &&
+          payload.keyId === 'release-1' &&
           /^[A-Z0-9]{10}$/.test(payload.teamId) &&
           pem.toString() === publicKey.export({ format: 'pem', type: 'spki' }),
       )
-    } else requireSafe(!previous && !('teamId' in payload) && !('manifestSha256' in payload))
+    } else {
+      requireSafe(!previous && !('teamId' in payload) && !('manifestSha256' in payload))
+      if (debug)
+        requireSafe(
+          typeof payload.debugIdentity === 'string' &&
+            /^[A-F0-9]{40}$/.test(payload.debugIdentity) &&
+            typeof payload.debugSequence === 'number' &&
+            Number.isSafeInteger(payload.debugSequence) &&
+            payload.debugSequence > 0 &&
+            payload.debugSequence <= 999999999,
+        )
+      else requireSafe(!('debugSequence' in payload) && !('debugIdentity' in payload))
+    }
     const bundle = validateDistribution(
       { manifest, signature: decode(source.signature), archive: decode(source.archive) },
       {
@@ -99,7 +114,11 @@ export function paired(payload: MacPayload, previous?: { source: Source; digest:
         identity:
           payload.channel === 'release'
             ? { kind: 'apple', id: 'ai.agnes.computer-use', publisher: payload.teamId }
-            : { kind: 'apple', id: 'ai.agnes.computer-use.debug', publisher: 'adhoc' },
+            : {
+                kind: 'apple',
+                id: 'ai.agnes.computer-use.debug',
+                publisher: payload.debugIdentity ?? 'adhoc',
+              },
         protocol: { min: 1, max: 1 },
         contractSha256: payload.contractSha256,
         pairedManifestSha256:
@@ -117,18 +136,37 @@ export function paired(payload: MacPayload, previous?: { source: Source; digest:
             (bundle.manifest.releaseSequence === payload.releaseSequence &&
               bundle.manifest.helperBuild === payload.helperBuild)),
       )
-    return { tree: unpack(bundle), manifest: bundle.manifest, digest: bundle.digest }
+    else
+      requireSafe(
+        bundle.manifest.capabilitySet === 'diagnostics-v1' &&
+          (!debug || bundle.manifest.releaseSequence === payload.debugSequence),
+      )
+    const tree = unpack(bundle)
+    const files: FileRecord = {}
+    if (debug) {
+      for (const [key, bytes] of tree) if (bytes) files[key] = { size: bytes.length, sha256: sha(bytes) }
+    }
+    return {
+      tree,
+      manifest: bundle.manifest,
+      digest: bundle.digest,
+      debug: debug ? { identity: bundle.manifest.identity.publisher, files } : undefined,
+    }
   } catch {
     throw new Error('UNTRUSTED_DISTRIBUTION')
   }
 }
 
-export function verifyApp(path: string, { tree, manifest }: ReturnType<typeof paired>) {
-  const root = compare(path, tree)
+export function verifyApp(
+  path: string,
+  { tree, manifest }: ReturnType<typeof paired>,
+  historical?: FileRecord,
+) {
+  const root = compare(path, tree, historical)
   const { id, publisher } = manifest.identity
   const requirement =
     manifest.channel === 'debug'
-      ? `=identifier "${id}"`
+      ? `=identifier "${id}"` + (publisher === 'adhoc' ? '' : ` and certificate leaf = H"${publisher}"`)
       : [
           `=anchor apple generic and identifier "${id}"`,
           'certificate 1[field.1.2.840.113635.100.6.2.6] exists',
@@ -140,6 +178,13 @@ export function verifyApp(path: string, { tree, manifest }: ReturnType<typeof pa
     spawnSync('/usr/bin/codesign', ['--verify', '--strict', '--deep', '-R', requirement, path], options)
       .status === 0,
   )
+  if (manifest.channel === 'debug' && publisher === 'adhoc') {
+    const result = spawnSync('/usr/bin/codesign', ['--display', '--verbose=4', path], {
+      env: {},
+      timeout: 5000,
+    })
+    requireSafe(result.status === 0 && /^Signature=adhoc$/m.test(result.stderr.toString()))
+  }
   if (manifest.channel === 'release') {
     requireSafe(spawnSync('/usr/sbin/spctl', ['--assess', '--type', 'execute', path], options).status === 0)
   }

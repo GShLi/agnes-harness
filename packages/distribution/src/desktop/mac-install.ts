@@ -1,5 +1,6 @@
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { AGH_DIR } from '@agnes/protocol'
 import { directory, executable, idle, name, present, requireSafe, stage } from './mac-files.js'
 import { type MacPayload, paired, sha, verifyApp } from './mac-pair.js'
@@ -42,6 +43,7 @@ export function macInstaller(
 ) {
   const embedded = { ...payload }
   const channel = embedded.channel ?? 'debug'
+  const debugIdentity = embedded.channel === 'release' ? undefined : embedded.debugIdentity
   const owner = ownerRef(scope)
   const parent = join(home, 'Applications')
   const app = join(parent, name)
@@ -56,6 +58,13 @@ export function macInstaller(
   function checker(target: ReturnType<typeof paired>) {
     const pairs = new Map([[target.digest, target]])
     return (path: string, copy: Copy) => {
+      // Debug builds rotate their manifest keys. Validate retired files against
+      // the recorded hashes and the incoming build's pinned leaf, never an old key.
+      requireSafe(copy.debug?.identity === debugIdentity)
+      if (debugIdentity && copy.digest !== target.digest) {
+        requireSafe(copy.debug && verifyApp(path, target, copy.debug.files) === copy.root)
+        return target.tree
+      }
       let bundle = pairs.get(copy.digest)
       if (!bundle) {
         requireSafe(copy.source)
@@ -65,6 +74,7 @@ export function macInstaller(
       requireSafe(
         copy.build === bundle.manifest.helperBuild &&
           copy.sequence === bundle.manifest.releaseSequence &&
+          isDeepStrictEqual(copy.debug, bundle.debug) &&
           verifyApp(path, bundle) === copy.root,
       )
       return bundle.tree
@@ -98,7 +108,13 @@ export function macInstaller(
       // can register the exact embedded copy, never a foreign release.
       if (state) {
         registration(state)
-        requireSafe(state.current?.digest === digest && state.current.root === root)
+        requireSafe(
+          state.current?.digest === digest &&
+            state.current.root === root &&
+            state.current.sequence === manifest.releaseSequence &&
+            state.current.build === manifest.helperBuild &&
+            isDeepStrictEqual(state.current.debug, target.debug),
+        )
       } else requireSafe(channel === 'debug')
       return {
         app,
@@ -115,7 +131,7 @@ export function macInstaller(
     checked(() => {
       signal?.throwIfAborted()
       const target = paired(embedded)
-      const { manifest, digest } = target
+      const { manifest, digest, debug } = target
       const sequence = manifest.releaseSequence
       const check = checker(target)
       installed()
@@ -123,7 +139,9 @@ export function macInstaller(
         const state = recover(dir, app, initial, save, check)
         const { current, owners, highWater } = state
         const revision = state.revision + 1
-        if (highWater && channel === 'release') {
+        if (highWater?.debugIdentity && highWater.debugIdentity !== debugIdentity)
+          throw new Error('SIGNING_IDENTITY_CHANGED')
+        if (highWater && (channel === 'release' || highWater.debugIdentity)) {
           if (sequence < highWater.sequence) throw new Error('DOWNGRADE_REFUSED')
           if (sequence === highWater.sequence && digest !== highWater.digest)
             throw new Error('RELEASE_CONFLICT')
@@ -139,7 +157,7 @@ export function macInstaller(
             return
           }
           if (!owners.includes(owner) || owners.length !== 1) throw new Error('UPDATE_DEFERRED')
-          requireSafe(channel === 'release')
+          requireSafe(channel === 'release' || debugIdentity)
           idle(app)
         }
         const source =
@@ -150,8 +168,15 @@ export function macInstaller(
           ...state,
           revision,
           owners: repair ? owners : [owner],
-          highWater: { sequence, digest },
-          current: { root, digest, sequence, source, build: manifest.helperBuild },
+          highWater: { sequence, digest, ...(debugIdentity ? { debugIdentity } : {}) },
+          current: {
+            root,
+            digest,
+            sequence,
+            source,
+            build: manifest.helperBuild,
+            ...(debug ? { debug } : {}),
+          },
         })
         if (!current && installed()) {
           requireSafe(channel === 'debug' && !highWater)

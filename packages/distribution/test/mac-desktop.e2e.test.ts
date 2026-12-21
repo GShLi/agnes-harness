@@ -10,6 +10,7 @@ import { validateDistribution } from '@agnes/computer-use/host'
 import { createProvider, macDevelopmentDial } from '@agnes/cua-macos'
 import { syntheticCall as call, syntheticDesktop } from '@agnes/cua-testkit'
 import { expect, it } from 'vitest'
+import { debugInputs } from '../../computer-use/cua-macos/scripts/artifact.mjs'
 import { createDesktopBindings, createDesktopEvidence, createDesktopGrants } from '../src/desktop/index.js'
 import { metadata, setup } from './fixtures/desktop.js'
 
@@ -30,7 +31,7 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
         channel: 'debug',
         triple: `darwin-${process.arch}`,
         minimumSequence: 1,
-        identity: { kind: 'apple', id: 'ai.agnes.computer-use.debug', publisher: 'adhoc' },
+        identity: { kind: 'apple', id: 'ai.agnes.computer-use.debug', publisher: debugInputs().identity },
         protocol: { min: 1, max: 1 },
         contractSha256: m.contractSha256,
         pairedManifestSha256: sha(manifest),

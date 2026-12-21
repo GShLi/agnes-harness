@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { createPublicKey, generateKeyPairSync, sign } from 'node:crypto'
+import { generateKeyPairSync, sign } from 'node:crypto'
 import {
   cpSync,
   existsSync,
@@ -21,13 +21,13 @@ import {
   hash,
   manifestBytes,
   product,
-  readArtifact,
   root,
   target,
   triple,
-  verifyArtifact,
+  verifyDebug,
   verifyRelease,
 } from './artifact.mjs'
+import { debugInputs, signDebug } from './debug.mjs'
 import { notarize, releaseId, signingInputs, signManifest } from './release.mjs'
 
 const native = join(root, 'native')
@@ -38,6 +38,7 @@ assert(
 )
 const { raw, staged, helperBuild, out } = target(channel)
 const release = channel === 'release'
+const debug = release ? undefined : debugInputs()
 const run = (cmd, args, cwd = native) => execFileSync(cmd, args, { cwd, stdio: 'inherit' })
 function compile(temp) {
   const scratch = mkdtempSync(join(tmpdir(), 'agh-swift-'))
@@ -78,11 +79,12 @@ function assemble(payload, signing, work) {
   rmSync(icons, { recursive: true })
   cpSync(join(raw, product), join(contents, 'MacOS', product))
   cpSync(join(native, 'Info.plist'), join(contents, 'Info.plist'))
-  if (!signing) {
-    run('/usr/bin/codesign', ['--force', '--sign', '-', '--options', 'runtime', app])
-    return
-  }
   const plist = join(contents, 'Info.plist')
+  if (!signing) {
+    if (debug.identity !== 'adhoc')
+      run('/usr/bin/plutil', ['-replace', 'CFBundleVersion', '-string', String(debug.sequence), plist])
+    return signDebug(app, debug)
+  }
   run('/usr/bin/plutil', ['-replace', 'CFBundleIdentifier', '-string', releaseId, plist])
   run('/usr/bin/plutil', [
     '-replace',
@@ -128,13 +130,20 @@ function buildRecord(directory) {
     helperBuild,
     contractSha256,
     triple,
+    ...(debug && debug.identity !== 'adhoc'
+      ? { debugIdentity: debug.identity, debugSequence: debug.sequence }
+      : {}),
     executableSha256: hash(readFileSync(join(directory, product))),
   }
 }
 
 export function stage() {
   const signing = release ? signingInputs() : undefined
-  assert.deepEqual(JSON.parse(readFileSync(join(raw, 'build.json'))), buildRecord(raw))
+  assert.deepEqual(
+    JSON.parse(readFileSync(join(raw, 'build.json'))),
+    buildRecord(raw),
+    'Build or signing inputs changed. Rebuild using the same configuration.',
+  )
   const work = mkdtempSync(join(out, 'stage-'))
   try {
     const payload = join(work, 'payload')
@@ -143,7 +152,7 @@ export function stage() {
     assemble(payload, signing, work)
     const path = join(result, 'helper.zip')
     run('/usr/bin/zip', ['-q', '-X', '-r', path, entry], payload)
-    const bytes = manifestBytes(readFileSync(path), expanded(payload), signing?.trust)
+    const bytes = manifestBytes(readFileSync(path), expanded(payload), signing?.trust, debug)
     writeFileSync(join(result, 'manifest.json'), bytes)
     if (signing) {
       writeFileSync(join(result, 'manifest.sig'), signManifest(bytes, signing))
@@ -162,5 +171,5 @@ export function stage() {
 
 export function verifyStage() {
   if (release) return verifyRelease(staged)
-  return verifyArtifact(readArtifact(staged), createPublicKey(readFileSync(join(raw, 'debug.pub'))))
+  return verifyDebug()
 }

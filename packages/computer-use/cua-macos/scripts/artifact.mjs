@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, createPublicKey } from 'node:crypto'
 import { lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { require as requireTs } from 'tsx/cjs/api'
+import { debugId, debugInputs, verifyDebugApp } from './debug.mjs'
 import { releaseTrust, verifyDeveloperId } from './release.mjs'
+
+export { debugInputs }
 
 export const root = dirname(import.meta.dirname)
 export const triple = `${process.platform}-${process.arch}` // guards-allow-platform: native build target
@@ -36,7 +39,8 @@ export function target(channel) {
   }
 }
 
-export function manifestBytes(zip, expandedBytes, trust) {
+export function manifestBytes(zip, expandedBytes, trust, debug) {
+  if (!trust) debug ??= debugInputs()
   const channel = trust ? 'release' : 'debug'
   return Buffer.from(
     `${JSON.stringify({
@@ -46,7 +50,7 @@ export function manifestBytes(zip, expandedBytes, trust) {
       triple,
       channel,
       helperBuild: target(channel).helperBuild,
-      releaseSequence: trust?.releaseSequence ?? 1,
+      releaseSequence: trust?.releaseSequence ?? debug.sequence,
       protocol: { min: 1, max: 1 },
       contractSha256,
       bundle: 'helper.zip',
@@ -54,7 +58,7 @@ export function manifestBytes(zip, expandedBytes, trust) {
       sha256: hash(zip),
       sizeBytes: zip.length,
       expandedBytes,
-      identity: trust?.identity ?? { kind: 'apple', id: 'ai.agnes.computer-use.debug', publisher: 'adhoc' },
+      identity: trust?.identity ?? { kind: 'apple', id: debugId, publisher: debug.identity },
       capabilitySet: trust ? 'macos-ax-v1' : 'diagnostics-v1',
       keyId: trust?.keyId ?? 'debug-local',
     })}\n`,
@@ -77,7 +81,7 @@ export function readArtifact(directory) {
   }
 }
 
-export function checkApp(app, trust) {
+export function checkApp(app, trust, debug) {
   const executable = join(app, 'Contents', 'MacOS', product)
   const run = (cmd, args) => execFileSync(cmd, args, { encoding: 'utf8', timeout: 10000 }).trim()
   if (trust) {
@@ -93,20 +97,21 @@ export function checkApp(app, trust) {
     }))
       assert.equal(run('/usr/bin/plutil', ['-extract', key, 'raw', '-o', '-', plist]), value)
   } else {
-    run('/usr/bin/codesign', [
-      '--verify',
-      '--strict',
-      '--deep',
-      '-R',
-      '=identifier "ai.agnes.computer-use.debug"',
-      app,
-    ])
+    verifyDebugApp(app, debug)
+    const plist = join(app, 'Contents', 'Info.plist')
+    assert.equal(run('/usr/bin/plutil', ['-extract', 'CFBundleIdentifier', 'raw', '-o', '-', plist]), debugId)
+    if (debug.identity !== 'adhoc')
+      assert.equal(
+        run('/usr/bin/plutil', ['-extract', 'CFBundleVersion', 'raw', '-o', '-', plist]),
+        String(debug.sequence),
+      )
   }
   assert.equal(run('/usr/bin/lipo', ['-archs', executable]), process.arch === 'x64' ? 'x86_64' : 'arm64')
   assert.equal(run(executable, ['--self-test']), 'agh-cu-v1')
 }
 
-export function verifyArtifact(input, publicKey, trust) {
+export function verifyArtifact(input, publicKey, trust, debug) {
+  if (!trust) debug ??= debugInputs()
   // Resolve the same public Host export as the distribution package. Check both ZIP
   // views, file types, expanded size and CRC before invoking any system extractor.
   const { validateDistribution } = requireTs(
@@ -114,7 +119,7 @@ export function verifyArtifact(input, publicKey, trust) {
     join(root, '../../distribution/package.json'),
   )
   const { manifest, archive, signature } = input
-  const expected = manifestBytes(archive, JSON.parse(manifest).expandedBytes, trust)
+  const expected = manifestBytes(archive, JSON.parse(manifest).expandedBytes, trust, debug)
   assert(manifest.equals(expected), 'Archive or contract mismatch')
   const { identity, channel, protocol, keyId, releaseSequence, helperBuild } = JSON.parse(expected)
   const manifestSha256 = hash(manifest)
@@ -148,10 +153,26 @@ export function verifyArtifact(input, publicKey, trust) {
     ]
     if (trust) layout.push('Contents/CodeResources')
     assert.deepEqual(readdirSync(app, { recursive: true }).sort(), layout.sort())
-    checkApp(app, trust)
+    checkApp(app, trust, debug)
     return { channel, helperBuild, releaseSequence, teamId: identity.publisher, keyId, manifestSha256 }
   } finally {
     rmSync(temp, { recursive: true, force: true })
+  }
+}
+
+export function verifyDebug() {
+  const debug = debugInputs()
+  const { staged, raw } = target('debug')
+  const input = readArtifact(staged)
+  const publicKey = createPublicKey(readFileSync(join(raw, 'debug.pub')))
+  verifyArtifact(input, publicKey, undefined, debug)
+  return {
+    manifest: input.manifest.toString('base64'),
+    signature: input.signature.toString('base64'),
+    archive: input.archive.toString('base64'),
+    publicKey: Buffer.from(publicKey.export({ type: 'spki', format: 'pem' })).toString('base64'),
+    contractSha256,
+    ...(debug.identity === 'adhoc' ? {} : { debugIdentity: debug.identity, debugSequence: debug.sequence }),
   }
 }
 

@@ -16,8 +16,8 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { expect, it, onTestFinished } from 'vitest'
+import { verifyDebug } from '../../computer-use/cua-macos/scripts/artifact.mjs'
 import { type MacPayload, macInstaller } from '../src/desktop/mac-install.js'
 
 const empty: MacPayload = { manifest: '', signature: '', archive: '', publicKey: '', contractSha256: '' }
@@ -42,27 +42,12 @@ it('reports absence without creating a directory and refuses a redirected Applic
   expect(readdirSync(foreign)).toEqual([])
 })
 
-function signed() {
-  const base = fileURLToPath(
-    new URL(`../../computer-use/cua-macos/dist/native/darwin-${process.arch}/`, import.meta.url),
-  )
-  const bytes = (path: string) => readFileSync(join(base, path), 'base64')
-  const { contractSha256 } = JSON.parse(readFileSync(join(base, 'raw/build.json'), 'utf8'))
-  return {
-    manifest: bytes('staged/manifest.json'),
-    signature: bytes('staged/manifest.sig'),
-    archive: bytes('staged/helper.zip'),
-    publicKey: bytes('raw/debug.pub'),
-    contractSha256,
-  }
-}
-
 const live = process.env.AGH_CUA_MACOS_LIVE === '1' || (process.platform === 'darwin' && !!process.env.CI)
 const sha = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
 
 it.skipIf(!live)('requires the embedded pair and preserves foreign apps and links', () => {
   const home = temporaryHome()
-  const payload = signed()
+  const payload = verifyDebug()
   for (const key of ['manifest', 'signature', 'archive', 'publicKey', 'contractSha256'] as const) {
     const changed = { ...payload, [key]: payload[key].replace(/^./, (c) => (c === 'A' ? 'B' : 'A')) }
     expect(macInstaller(changed, home).install).toThrow('UNTRUSTED_DISTRIBUTION')
@@ -86,7 +71,7 @@ it.skipIf(!live)(
   'verifies every use and removes only the exact idle signed app',
   () => {
     const home = temporaryHome()
-    const payload = signed()
+    const payload = verifyDebug()
     const installer = macInstaller(payload, home)
     const { app } = installer
     const bin = join(app, 'Contents/MacOS/AGH Computer Use')
@@ -141,7 +126,7 @@ it.skipIf(!live)(
 it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
   'operates only the paired sample through the installed application',
   async () => {
-    const installer = macInstaller(signed(), temporaryHome())
+    const installer = macInstaller(verifyDebug(), temporaryHome())
     installer.install()
     const { withMacSession } = await import('../src/desktop/mac-session.js')
     const { consoleSession, demo } = await import('../src/desktop/mac-console.js')

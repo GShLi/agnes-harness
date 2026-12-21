@@ -85,7 +85,7 @@ it('rejects stale and debug runtime trees before Desktop can package them', asyn
 it.skipIf(process.platform !== 'darwin')(
   'rejects signed wrong-channel or unsafe archives before extraction',
   async () => {
-    const { manifestBytes, readArtifact, target, verifyArtifact } = await import(
+    const { debugInputs, manifestBytes, readArtifact, target, verifyArtifact } = await import(
       '../../computer-use/cua-macos/scripts/artifact.mjs'
     )
     const { privateKey, publicKey } = generateKeyPairSync('ed25519')
@@ -115,7 +115,40 @@ it.skipIf(process.platform !== 'darwin')(
       const input = readArtifact(directory)
       expect(() => verifyArtifact(input, publicKey, trust)).toThrow('Unsafe helper archive')
       expect(() => verifyArtifact(input, publicKey, { ...trust, releaseSequence: 13 })).toThrow('mismatch')
-      const debug = manifestBytes(archive, 1)
+      const debug = manifestBytes(archive, 1, undefined, debugInputs({}))
+      const identity = 'B'.repeat(40)
+      const env = {
+        AGH_CU_DEBUG_IDENTITY: identity.toLowerCase(),
+        AGH_CU_DEBUG_SEQUENCE: '2',
+        AGH_CU_DEBUG_KEYCHAIN: '/fixture/debug.keychain-db',
+      }
+      const local = debugInputs(env)
+      expect(local).toMatchObject({ identity, sequence: 2, keychain: env.AGH_CU_DEBUG_KEYCHAIN })
+      for (const invalid of [
+        { AGH_CU_DEBUG_IDENTITY: '' },
+        { AGH_CU_DEBUG_IDENTITY: '-' },
+        { AGH_CU_DEBUG_IDENTITY: 'short' },
+        { AGH_CU_DEBUG_KEYCHAIN: 'relative' },
+        { AGH_CU_DEBUG_SEQUENCE: '0' },
+        { AGH_CU_DEBUG_SEQUENCE: '1.2' },
+        { AGH_CU_DEBUG_IDENTITY: undefined },
+      ])
+        expect(() => debugInputs({ ...env, ...invalid })).toThrow('AGH_CU_DEBUG')
+      const signed = manifestBytes(archive, 1, undefined, local)
+      expect(JSON.parse(signed.toString())).toMatchObject({
+        channel: 'debug',
+        keyId: 'debug-local',
+        releaseSequence: 2,
+        identity: { id: 'ai.agnes.computer-use.debug', publisher: identity },
+      })
+      expect(signed.toString()).not.toContain(env.AGH_CU_DEBUG_KEYCHAIN)
+      expect(() =>
+        verifyArtifact({ ...input, manifest: signed }, publicKey, undefined, debugInputs({})),
+      ).toThrow('mismatch')
+      expect(() => verifyArtifact({ ...input, manifest: debug }, publicKey, undefined, local)).toThrow(
+        'mismatch',
+      )
+      expect(() => verifyArtifact({ ...input, manifest: signed }, publicKey, trust)).toThrow('mismatch')
       expect(() =>
         verifyArtifact(
           { ...input, manifest: debug, signature: sign(null, debug, privateKey) },

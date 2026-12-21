@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import {
   closeSync,
   constants,
@@ -18,6 +19,7 @@ import { join } from 'node:path'
 
 export const name = 'AGH Computer Use.app'
 export const executable = 'Contents/MacOS/AGH Computer Use'
+export type FileRecord = Record<string, { size: number; sha256: string }>
 export type Tree = Map<string, Buffer | null>
 
 export function requireSafe(ok: unknown): asserts ok {
@@ -41,7 +43,7 @@ export function directory(path: string) {
 
 // The tree includes the root and explicit empty directories. Never descend
 // through an unexpected entry, even if codesign would ignore it.
-export function compare(app: string, tree: Tree) {
+export function compare(app: string, tree: Tree, historical?: FileRecord) {
   const root = directory(app)
   let count = 0
   function visit(key: string) {
@@ -55,19 +57,25 @@ export function compare(app: string, tree: Tree) {
       for (const child of readdirSync(path)) visit(join(key, child))
       return
     }
+    const expected = historical?.[key]
+    if (historical) requireSafe(expected)
     const file = lstatSync(path, { bigint: true })
     requireSafe(
       file.isFile() &&
         file.uid === root.uid &&
         file.dev === root.dev &&
         file.nlink === 1n &&
-        file.size === BigInt(bytes.length) &&
+        file.size === BigInt(expected?.size ?? bytes.length) &&
         (file.mode & 0o7777n) === (key === executable ? 0o700n : 0o600n),
     )
     const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     try {
       const opened = fstatSync(fd, { bigint: true })
-      requireSafe(opened.dev === file.dev && opened.ino === file.ino && readFileSync(fd).equals(bytes))
+      requireSafe(opened.dev === file.dev && opened.ino === file.ino)
+      const data = readFileSync(fd)
+      requireSafe(
+        expected ? createHash('sha256').update(data).digest('hex') === expected.sha256 : data.equals(bytes),
+      )
     } finally {
       closeSync(fd)
     }

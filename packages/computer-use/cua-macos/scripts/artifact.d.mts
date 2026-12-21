@@ -18,9 +18,20 @@ export function target(channel: 'debug' | 'release'): {
   staged: string
   helperBuild: string
 }
-export function manifestBytes(archive: Buffer, size: number, trust?: Trust): Buffer
+type Debug = { identity: string; sequence: number; keychain?: string }
+export function debugInputs(env?: NodeJS.ProcessEnv): Debug
+export function verifyDebug(): {
+  manifest: string
+  archive: string
+  signature: string
+  publicKey: string
+  contractSha256: string
+  debugIdentity?: string
+  debugSequence?: number
+}
+export function manifestBytes(archive: Buffer, size: number, trust?: Trust, debug?: Debug): Buffer
 export function readArtifact(directory: string): Input
-export function verifyArtifact(input: Input, key: KeyObject, trust?: Trust): Metadata
+export function verifyArtifact(input: Input, key: KeyObject, trust?: Trust, debug?: Debug): Metadata
 export function verifyRelease(directory: string): { input: Input; metadata: Metadata; trust: Trust }
 export function packagedRelease(directory: string): ReturnType<typeof verifyRelease>
 export function runtimeDigest(directory: string): string
