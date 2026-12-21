@@ -11,6 +11,11 @@
         let socket: String
         let challenge: Data
       }
+      let desktopControl: DesktopControl.Stamp?
+      func bindControl() throws -> DesktopControl {
+        guard let desktopControl else { throw Refusal.stale }
+        return try DesktopControl(loginPath: LoginLock.loginPath(), expected: desktopControl)
+      }
       let sampleReview: SampleReview?
       let secret: Data
       let arch, device, desktop, helperBuild, manifestDigest, contractSha256: String
@@ -60,7 +65,7 @@
     static func readBootstrap(_ initial: FileHandle, sample: Bool = false) throws -> Bootstrap {
       defer { try? initial.close() }
       let bytes = try packet(initial)
-      var optional = Set<String>()
+      var optional: Set<String> = ["desktopControl"]
       #if DEBUG && !AGH_RELEASE
         if sample { optional.insert("sampleReview") }
       #endif
@@ -69,6 +74,10 @@
         "platform", "protocol", "arch", "device", "desktop", "helperBuild", "manifestDigest",
         "contractSha256", "secret",
       ], optional)
+      if let stamp = object["desktopControl"] {
+        guard let fields = stamp as? Object else { throw Refusal.forbidden }
+        try fields.fields(["instance", "controlEpoch"])
+      }
       if let review = object["sampleReview"] {
         guard let fields = review as? Object else { throw Refusal.forbidden }
         try fields.fields(["socket", "challenge"])
@@ -105,6 +114,15 @@
       try demand(pending == nil || (authorizedDesktop && model && target == nil && !sample))
       let control = FileHandle(fileDescriptor: 3)
       let config = try bootstrap ?? readBootstrap(FileHandle(fileDescriptor: 4))
+      let desktopControl = try reservation != nil || target != nil || pending != nil
+        ? config.bindControl() : nil
+      let fence = SessionFence(desktopControl: desktopControl)
+      let emergency = desktopControl?.watch {
+        fence.invalidate()
+        fence.keys.drain()
+        _exit(77)
+      }
+      defer { emergency?.cancel() }
       let first = try packet(.standardInput)
       let (header, hello, response) = try Wire.request(first, 1)
       guard let connection = header["connection"] as? String, connection.count == 64,
@@ -140,7 +158,6 @@
         session.work.close()
       }
 
-      let fence = SessionFence()
       let terminate = NotificationCenter.default.addObserver(
         forName: NSApplication.willTerminateNotification, object: nil, queue: nil
       ) { _ in

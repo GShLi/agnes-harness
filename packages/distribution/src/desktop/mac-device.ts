@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { macControlStamp } from '@agnes/cua-macos'
 import { executable, requireSafe } from './mac-files.js'
 import { type MacPayload, macArchitecture, macInstaller } from './mac-install.js'
 import { acquire } from './mac-lock.js'
@@ -120,10 +121,11 @@ export async function acquireMacDevice(payload: MacPayload, signal: AbortSignal,
     }
     signal.throwIfAborted()
     if (summary) return { verified, release, inspect }
+    const desktopControl = macControlStamp(join(verified.app, executable))
     const status = await probe(verified)
     signal.throwIfAborted()
     if (!status.ready) throw new Error('DESKTOP_UNAVAILABLE')
-    return { verified, release, inspect }
+    return { verified: { ...verified, desktopControl }, release, inspect }
   } catch (error) {
     release()
     throw error
