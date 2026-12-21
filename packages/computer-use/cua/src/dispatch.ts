@@ -4,6 +4,7 @@ import type {
   Connection,
   Failure,
   HostPorts,
+  Next,
   ReadOp,
   Receipt,
   Result,
@@ -13,6 +14,24 @@ import { assertReadPayload, assertReadResult } from '@agnes/cua-contract/wire'
 import { retain } from './history.js'
 import { accessFor, verifySend } from './policy.js'
 import { check, type Pending } from './review.js'
+
+// Only read failures may use these recovery hints. An uncertain write always
+// needs its own receipt and must never be retried on the basis of a read error.
+const readRecovery = new Map<Failure, Next>([
+  ['STALE_TARGET', 'reobserve'],
+  ['STALE_REVIEW', 'replan'],
+  ['AMBIGUOUS', 'handoff'],
+  ['CONTROL_LOST', 'handoff'],
+  ['SENSITIVE', 'handoff'],
+  ['LOGIN_REQUIRED', 'handoff'],
+  ['PERMISSION_REQUIRED', 'request_access'],
+  ['RESOURCE_BUSY', 'wait_user'],
+  ['USER_BUSY', 'wait_user'],
+  ['DENIED', 'stop'],
+  ['UNAVAILABLE', 'stop'],
+  ['UNSUPPORTED', 'stop'],
+  ['TIMEOUT', 'stop'],
+])
 
 export async function read(
   p: Pending,
@@ -24,33 +43,44 @@ export async function read(
   const { call, facts: f, grantRevision, lease } = p
   const request = p.request as ReadOp
   const action = request.action
-  const raw: import('@agnes/cua-contract').ReadResult =
-    action === 'capabilities'
-      ? {
-          data: {
-            platform: f.platform,
-            displayBackend: f.backend,
-            permissions: f.permissions,
-            locked: f.locked,
-            control: f.locked ? 'locked' : 'active',
-            revision: f.capabilityRevision,
-            items: p.capabilities,
-          },
-        }
-      : await conn.read(
-          {
-            request,
-            lease,
-            grantRevision,
-            cancelEpoch: call.cancelEpoch,
-            operationId: f.operationId,
-            scopes: f.readModes,
-            targetDigest: f.targetDigest,
-            argumentDigest: f.argumentDigest,
-            ...(f.basis ? { basis: f.basis } : {}),
-          },
-          signal,
-        )
+  let raw: import('@agnes/cua-contract').ReadResult
+  try {
+    raw =
+      action === 'capabilities'
+        ? {
+            data: {
+              platform: f.platform,
+              displayBackend: f.backend,
+              permissions: f.permissions,
+              locked: f.locked,
+              control: f.locked ? 'locked' : 'active',
+              revision: f.capabilityRevision,
+              items: p.capabilities,
+            },
+          }
+        : await conn.read(
+            {
+              request,
+              lease,
+              grantRevision,
+              cancelEpoch: call.cancelEpoch,
+              operationId: f.operationId,
+              scopes: f.readModes,
+              targetDigest: f.targetDigest,
+              argumentDigest: f.argumentDigest,
+              ...(f.basis ? { basis: f.basis } : {}),
+            },
+            signal,
+          )
+  } catch (error) {
+    signal.throwIfAborted()
+    // Never reflect arbitrary exception text or window data into the model.
+    const code =
+      error instanceof Error && readRecovery.has(error.message as Failure)
+        ? (error.message as Failure)
+        : 'UNAVAILABLE'
+    return { v: 1, ok: false, phase: 'read', action, code, next: readRecovery.get(code) ?? 'stop' }
+  }
   try {
     assertReadResult(request, raw)
     await revalidate()

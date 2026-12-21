@@ -146,9 +146,13 @@ struct WindowRef {
       guard ContinuousClock.now < end else { throw Refusal.unavailable }
       let (node, level) = queue[index]
       index += 1
-      guard node.belongs(to: owner.pid), let role = node.read(kAXRoleAttribute) as? String,
-        try node.subrole() != kAXSecureTextFieldSubrole
+      // An unreadable subrole cannot be treated as a safe control. Exclude the
+      // entire subtree, while preserving verified siblings for partial AX reads.
+      guard node.belongs(to: owner.pid), level == 0 || node.same(kAXWindowAttribute, ax),
+        let role = node.read(kAXRoleAttribute) as? String,
+        (try? node.subrole() != kAXSecureTextFieldSubrole) == true
       else {
+        if level == 0 { throw Refusal.stale }
         complete = false
         continue
       }

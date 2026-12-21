@@ -105,6 +105,29 @@ it('isolates unknown cleanup after losing a receipt and never repeats input', as
   expect(state.accepted).toEqual(['operation'])
   await expect(runtime.close()).rejects.toThrow('CLEANUP_FAILED')
 })
+it.each([
+  ['STALE_TARGET', 'STALE_TARGET', 'reobserve'],
+  ['STALE_REVIEW', 'STALE_REVIEW', 'replan'],
+  ['PERMISSION_REQUIRED', 'PERMISSION_REQUIRED', 'request_access'],
+  ['CONTROL_LOST', 'CONTROL_LOST', 'handoff'],
+  ['RESOURCE_BUSY', 'RESOURCE_BUSY', 'wait_user'],
+  ['DENIED', 'DENIED', 'stop'],
+  ['private detail', 'UNAVAILABLE', 'stop'],
+])('reports only recognized read failures for %s', async (reason, code, next) => {
+  const { runtime, helper } = setup()
+  const r = await runtime.prepare(call, { action: 'capture', mode: 'ax', target: 'window' }, signal)
+  if (r.kind !== 'read') throw new Error(r.kind)
+  helper.read = async () => {
+    throw new Error(reason)
+  }
+  expect(await runtime.invokeOnce(call, proof(r), signal)).toMatchObject({
+    ok: false,
+    phase: 'read',
+    code,
+    next,
+  })
+  await runtime.close()
+})
 it('blocks publication after revocation during an observation', async () => {
   const { state, runtime, helper } = setup()
   const r = await runtime.prepare(call, { action: 'capture', mode: 'ax', target: 'window' }, signal)

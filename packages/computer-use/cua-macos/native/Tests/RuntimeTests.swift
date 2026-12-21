@@ -1,11 +1,45 @@
 import AppKit
 import CoreGraphics
+import CryptoKit
 import XCTest
 
 @testable import DesktopRuntime
 
 final class RuntimeTests: XCTestCase {
   #if DEBUG
+    // Opt-in, read-only check. Never print window labels, text or the AX result.
+    @MainActor
+    func testNotesAXCaptureKeepsVerifiedControls() throws {
+      try XCTSkipUnless(ProcessInfo.processInfo.environment["AGH_CUA_NOTES_AX"] == "1")
+      let app = try XCTUnwrap(
+        NSRunningApplication.runningApplications(
+          withBundleIdentifier: "com.apple.Notes"
+        ).first)
+      let process = try XCTUnwrap(ProcessRef(app))
+      let fence = SessionFence()
+      try fence.open("read", 0)
+      let desktop = try Desktop(
+        process: process, ownedSample: false, build: "test",
+        access: fence, key: SymmetricKey(size: .bits256), model: true, authorizedDesktop: true)
+      _ = try desktop.discover(["action": "list_windows", "instance": desktop.instance])
+      let target = try XCTUnwrap(desktop.windows.keys.first)
+      let request: Object = [
+        "action": "capture", "mode": "ax", "target": target, "depth": 4, "limit": 45,
+      ]
+      let reply = try desktop.observe(request, 1, ["ax"], 0, "read")
+      let payload = try XCTUnwrap(reply.payload as? Object)
+      let data = try payload.object("data")
+      let observation = try XCTUnwrap(desktop.observations[target])
+      XCTAssertEqual(data["truncated"] as? Bool, true)
+      XCTAssertEqual(data["integrity"] as? String, "partial")
+      let button = try XCTUnwrap(
+        observation.elements.first {
+          NewDocument.matches(role: $0.control.role, label: $0.label)
+        })
+      _ = try NewDocument(button, shortcut: false)
+      XCTAssertTrue(observation.elements.contains { $0.control.role == kAXTextAreaRole })
+    }
+
     @MainActor
     func testNewTextEditDocument() throws {
       try XCTSkipUnless(ProcessInfo.processInfo.environment["AGH_CUA_TEXTEDIT"] == "1")
