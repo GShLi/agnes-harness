@@ -57,6 +57,7 @@ export async function retain(
         )
         const shot = { action: 'capture', target, mode: 'vision', maxEdge: 320 } as const
         checkConsent()
+        const started = performance.now()
         const frame = await conn.read(
           {
             request: shot,
@@ -72,6 +73,7 @@ export async function retain(
         )
         try {
           signal.throwIfAborted()
+          checkConsent()
           assertReadResult(shot, frame)
           check(
             frame.rev?.bindingId === target &&
@@ -80,9 +82,12 @@ export async function retain(
               frame.rev.geometryRevision === basis.rev.geometryRevision &&
               frame.rev.desktopEpoch === basis.rev.desktopEpoch &&
               frame.rev.targetRevision === basis.rev.targetRevision &&
+              frame.rev.routeRevision === basis.rev.routeRevision &&
+              frame.rev.fenceEpoch === basis.rev.fenceEpoch &&
               'mode' in frame.data &&
               frame.data.mode === 'vision' &&
               frame.data.target === target &&
+              performance.now() < started + frame.data.validForMs &&
               frame.data.redacted &&
               frame.data.mime === 'image/png' &&
               frame.privateImage,

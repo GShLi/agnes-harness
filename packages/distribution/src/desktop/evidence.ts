@@ -143,6 +143,7 @@ export function createDesktopEvidence(authority: EvidenceAuthority) {
     take: (checkConsent: () => void) => Promise<Uint8Array>,
     signal: AbortSignal,
     requested?: Shot,
+    validate?: () => void,
   ) {
     signal.throwIfAborted()
     const s = scope(input)
@@ -193,6 +194,10 @@ export function createDesktopEvidence(authority: EvidenceAuthority) {
       if (status !== 'pending') return clear(id, status)
       check(smallPng(pixels))
       const blob = seal(s.secret, id, pixels)
+      // Revalidate after asynchronous capture and sealing, immediately before
+      // changing pending to available. A rejected frame never becomes readable.
+      validate?.()
+      signal.throwIfAborted()
       const updated = db
         .prepare(`UPDATE desktop_history SET state='available',pixels=?
         WHERE id=? AND state='pending' AND expires>? AND
@@ -309,5 +314,14 @@ export function createDesktopEvidence(authority: EvidenceAuthority) {
         WHERE session=? AND consent<=? AND state IN ('available','pending')`).run(session, revision)
     },
   }
-  return { ...store, record: store.record!, issue, redeem, purge }
+  function recordChecked(
+    owner: Principal,
+    step: EvidenceStep,
+    take: Parameters<typeof save>[2],
+    signal: AbortSignal,
+    validate: () => void,
+  ) {
+    return save(owner, step, take, signal, undefined, validate)
+  }
+  return { ...store, record: store.record!, recordChecked, issue, redeem, purge }
 }

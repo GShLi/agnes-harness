@@ -461,7 +461,12 @@ it.skipIf(process.platform !== 'darwin')(
     expect(access.snapshot()).not.toHaveProperty('history')
     const history = connect()
     const selected = JSON.parse(
-      await send(history, { ...request('history'), history: true, historyOwner: 'a'.repeat(64) }),
+      await send(history, {
+        ...request('history'),
+        actor: JSON.stringify(['org', 'tester', 'fixture']),
+        history: true,
+        historyOwner: 'a'.repeat(64),
+      }),
     )
     expect(selected).not.toHaveProperty('history')
     expect(await verify(selected)).toBe('1')

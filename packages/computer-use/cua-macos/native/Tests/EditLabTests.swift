@@ -164,6 +164,8 @@ final class EditLabTests: XCTestCase {
       let reuse = history + ["reuse", try tree.string("observation"), try tree.string("frame")]
       let copy = try desktop.observe(shot, 1, reuse, 1, "lab")
       XCTAssertNotNil(copy.image)
+      let lifetime = try XCTUnwrap(copy.payload as? Object).object("data").number("validForMs")
+      XCTAssertTrue((1...5000).contains(lifetime))
       XCTAssertThrowsError(try desktop.observe(shot, 1, reuse, 1, "lab"))
       XCTAssertEqual(desktop.captures.count, 3)
       try interfere(4)

@@ -194,7 +194,11 @@ export function computerAccess(home, storage, settings, ask, visible) {
     const selected = choices.find((item) => item.index === choice.index)
     check(selected && (choice.term === 'session' || (choice.term === 'persistent' && selected.strong)))
     const { index, id, name, bundle } = selected
-    const historyScope = hash(JSON.stringify([request.historyOwner, session, id]))
+    // Host supplies the authenticated [org, actor, integrity] in the selection.
+    // Include the principal separately for offline checks against the ledger.
+    const principal = request.history === true ? JSON.parse(actor)[1] : undefined
+    if (request.history === true) check(typeof principal === 'string' && principal.length > 0)
+    const historyScope = hash(JSON.stringify([request.historyOwner, principal, session, id]))
     const installed = !selected.running
     const subject = [hash(offer), index, mode].join('|')
     const signed = (message) => sign(null, Buffer.from(message), privateKey).toString('base64')

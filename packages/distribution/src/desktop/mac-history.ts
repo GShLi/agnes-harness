@@ -1,10 +1,8 @@
-import { createHmac, randomBytes } from 'node:crypto'
+import { createHash, createHmac, randomBytes } from 'node:crypto'
 import { lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { isDeepStrictEqual } from 'node:util'
-import type { Connection, EvidenceStep, EvidenceStore, Principal } from '@agnes/cua-contract'
-import { assertReadResult } from '@agnes/cua-contract/wire'
+import type { EvidenceStep, EvidenceStore, Principal } from '@agnes/cua-contract'
 import { createDesktopEvidence } from './evidence.js'
 import { directory, present, requireSafe } from './mac-files.js'
 import { ownerRef } from './mac-registry.js'
@@ -17,7 +15,8 @@ function privateFile(path: string) {
 
 // The Desktop consent receipt is delivered after pairing on the local owner
 // socket. It never enters a helper offer, tool argument or remembered app grant.
-function consent(home: string, profile: string, id: unknown) {
+function consent(home: string, principal: Principal, id: unknown, app: unknown) {
+  if (typeof app !== 'string' || !/^[a-f0-9]{64}$/.test(app)) return
   if (typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id)) return
   const file = join(home, 'desktop-history.json')
   if (!present(file)) return
@@ -26,7 +25,11 @@ function consent(home: string, profile: string, id: unknown) {
   requireSafe(Array.isArray(rows))
   const row = rows.find((r) => r.id === id)
   if (!row || !Number.isSafeInteger(row.until) || row.until <= Date.now()) return
-  const owner = ownerRef({ home, profile })
+  const owner = ownerRef({ home, profile: principal.profile })
+  const scope = createHash('sha256')
+    .update(JSON.stringify([owner, principal.actor, principal.session, app]))
+    .digest('hex')
+  if (row.app !== app || row.scope !== scope) return
   const epoch = join(home, 'desktop-history-' + owner + '.epoch')
   if (row.owner !== owner || !present(epoch)) return
   requireSafe(privateFile(epoch).size === 32)
@@ -70,7 +73,8 @@ export function openMacHistory(home: string, visible: (owner: Principal) => bool
       db,
       key,
       visible,
-      authorize: (p, step: EvidenceStep & { consentId?: string }) => consent(home, p.profile, step.consentId),
+      authorize: (p, step: EvidenceStep & { consentId?: string; consentApp?: string }) =>
+        consent(home, p, step.consentId, step.consentApp),
     })
     store.purge()
     return {
@@ -107,31 +111,53 @@ export function macHistoryPorts(
   visible: (owner: Principal) => boolean,
   receipt: () => string | undefined,
   authorized: (app: string) => boolean,
+  selectedApp: () => string | undefined,
 ) {
   let db: ReturnType<typeof openMacHistory> | undefined
   function open() {
     db ??= openMacHistory(home, visible)
     return db
   }
-  const evidence: EvidenceStore = {
-    async record(owner, step, take, signal) {
-      const consentId = receipt()
-      if (!consentId || !authorized(step.appIdentity)) return
-      const privateStep = { ...step, consentId }
-      await open().record(
-        owner,
-        privateStep,
-        async (checkConsent) => {
-          const check = () => {
-            checkConsent()
-            requireSafe(authorized(step.appIdentity) && receipt() === consentId)
-          }
-          check()
-          return take(check)
-        },
-        signal,
+  function current(owner: Principal) {
+    const id = receipt()
+    return id && visible(owner) && consent(home, owner, id, selectedApp()) ? id : undefined
+  }
+  async function record(
+    owner: Principal,
+    step: EvidenceStep,
+    take: Parameters<NonNullable<EvidenceStore['record']>>[2],
+    signal: AbortSignal,
+    validate?: () => void,
+  ) {
+    signal.throwIfAborted()
+    const consentId = current(owner)
+    const consentApp = selectedApp()
+    if (!consentId || !consentApp || !authorized(step.appIdentity)) return
+    const privateStep = { ...step, consentId, consentApp }
+    const live = () => {
+      signal.throwIfAborted()
+      requireSafe(
+        authorized(step.appIdentity) && selectedApp() === consentApp && current(owner) === consentId,
       )
-    },
+      validate?.()
+    }
+    await open().recordChecked(
+      owner,
+      privateStep,
+      async (checkConsent) => {
+        const check = () => {
+          checkConsent()
+          live()
+        }
+        check()
+        return take(check)
+      },
+      signal,
+      live,
+    )
+  }
+  const evidence: EvidenceStore = {
+    record,
     async append() {
       throw Error('EVIDENCE_UNAVAILABLE')
     },
@@ -139,109 +165,12 @@ export function macHistoryPorts(
     fetch: (...args) => open().fetch(...args),
     invalidate: (...args) => open().invalidate(...args),
   }
-  async function observe(
-    owner: Principal,
-    toolUseId: string,
-    appIdentity: string,
-    conn: Connection,
-    op: Parameters<Connection['read']>[0],
-    signal: AbortSignal,
-  ) {
-    const enabled = consent(home, owner.profile, receipt())
-    const result = await conn.read(
-      enabled ? { ...op, scopes: [...op.scopes, 'prepareThumbnail'] } : op,
-      signal,
-    )
-    const { data, rev } = result
-    try {
-      signal.throwIfAborted()
-      assertReadResult(op.request, result)
-      requireSafe(
-        'mode' in data &&
-          data.mode !== 'ax' &&
-          rev &&
-          rev.bindingId === data.target &&
-          rev.grantRevision === op.grantRevision &&
-          rev.controlEpoch === op.cancelEpoch &&
-          result.privateImage &&
-          data.mime === 'image/png' &&
-          (data.mode !== 'som' || !!data.marks?.length),
-      )
-      const png = Buffer.from(
-        result.privateImage.buffer,
-        result.privateImage.byteOffset,
-        result.privateImage.byteLength,
-      )
-      requireSafe(
-        png.length >= 45 &&
-          png.subarray(0, 16).toString('hex') === '89504e470d0a1a0a0000000d49484452' &&
-          png.readUInt32BE(16) === data.width &&
-          png.readUInt32BE(20) === data.height,
-      )
-      if (enabled) {
-        const step: EvidenceStep = {
-          toolUseId,
-          appIdentity,
-          phase: 'observation',
-          observation: data.observation,
-          operationId: op.operationId,
-          targetDigest: op.targetDigest,
-          grantRevision: rev.grantRevision,
-          geometryRevision: rev.geometryRevision,
-          controlEpoch: rev.controlEpoch,
-        }
-        // Read the unnumbered derivative once. Never make a second SC capture.
-        await evidence.record!(
-          owner,
-          step,
-          async (check) => {
-            const request = { action: 'capture', mode: 'vision', target: data.target, maxEdge: 320 } as const
-            const scopes = [
-              'vision',
-              'readPixels',
-              'historyScreenshots',
-              'reuse',
-              data.observation,
-              data.frame,
-            ]
-            check()
-            const copy = await conn.read({ ...op, request, scopes }, signal)
-            try {
-              check()
-              assertReadResult(request, copy)
-              requireSafe(
-                copy.privateImage &&
-                  isDeepStrictEqual(copy.rev, rev) &&
-                  'mode' in copy.data &&
-                  copy.data.mode === 'vision' &&
-                  copy.data.frame === data.frame &&
-                  copy.data.observation === data.observation &&
-                  !copy.data.focusRef &&
-                  copy.data.mime === 'image/png',
-              )
-              return copy.privateImage
-            } catch (error) {
-              copy.privateImage?.fill(0)
-              throw error
-            }
-          },
-          signal,
-        ).catch(() => {
-          // A missing optional thumbnail must not trigger another capture.
-          signal.throwIfAborted()
-        })
-      }
-      return result
-    } catch (error) {
-      result.privateImage?.fill(0)
-      throw error
-    }
-  }
   return {
     evidence,
-    observe,
+    current,
+    record,
     reserve(owner: Principal, history = false) {
-      if (history) requireSafe(consent(home, owner.profile, receipt()))
+      if (history) requireSafe(current(owner))
       open().reserve(owner)
     },
     close: () => db?.close(),
