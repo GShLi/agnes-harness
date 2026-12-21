@@ -35,9 +35,11 @@ function location(path: string) {
 export function recover(dir: string, app: string, state: RecordState, save: Save, verify: Verify) {
   if (!state.pending) return state
   const {
-    current,
-    pending: { temp, other },
+    pending: { temp, other, repair },
   } = state
+  // A repair preserves the prior owner registry but had no bundle at the
+  // destination. Rollback must never search for or move the missing copy.
+  const current = repair ? null : state.current
   const folder = join(dir, temp)
   const backup = join(folder, name)
   if (present(folder)) directory(folder)
@@ -79,12 +81,16 @@ export function activate(
   candidate: string | undefined,
   next: RecordState,
   signal?: AbortSignal,
+  repair = false,
 ) {
-  const { current } = state
+  const current = repair ? null : state.current
   const folder = candidate ? dirname(candidate) : mkdtempSync(join(dir, '.agh-cu-'))
   const backup = join(folder, name)
   const temp = basename(folder)
-  const prepared = { ...state, pending: { temp, other: next.current } }
+  const prepared = {
+    ...state,
+    pending: { temp, other: next.current, ...(repair ? { repair: true as const } : {}) },
+  }
   const committed = { ...next, pending: { temp, other: current } }
   try {
     save(prepared)

@@ -128,7 +128,11 @@ export function macInstaller(
           if (sequence === highWater.sequence && digest !== highWater.digest)
             throw new Error('RELEASE_CONFLICT')
         }
-        if (current) {
+        const repair = !!current && !installed()
+        if (repair) {
+          if (!owners.includes(owner)) throw new Error('DENIED')
+          if (current.digest !== digest) throw new Error('UPDATE_DEFERRED')
+        } else if (current) {
           check(app, current)
           if (current.digest === digest) {
             if (!owners.includes(owner)) save({ ...state, revision, owners: [...owners, owner] })
@@ -145,7 +149,7 @@ export function macInstaller(
         const next = (root: string): RecordState => ({
           ...state,
           revision,
-          owners: [owner],
+          owners: repair ? owners : [owner],
           highWater: { sequence, digest },
           current: { root, digest, sequence, source, build: manifest.helperBuild },
         })
@@ -157,7 +161,7 @@ export function macInstaller(
         if (!present(parent)) mkdirSync(parent, { mode: 0o700 })
         directory(parent)
         const candidate = stage(dir, target.tree, (path) => verifyApp(path, target))
-        activate(dir, app, state, save, check, candidate, next(rootId(candidate)), signal)
+        activate(dir, app, state, save, check, candidate, next(rootId(candidate)), signal, repair)
       })
     })
   }

@@ -36,7 +36,7 @@ export type RecordState = {
   owners: string[]
   current: Copy | null
   highWater: { sequence: number; digest: string } | null
-  pending: { temp: string; other: Copy | null } | null
+  pending: { temp: string; other: Copy | null; repair?: true } | null
 }
 export type Save = (next: RecordState) => void
 const hash = (text: string) => createHash('sha256').update(text).digest('hex')
@@ -79,7 +79,12 @@ function validate(state: RecordState, channel: Channel) {
     pending === null ||
       (typeof pending.temp === 'string' &&
         /^\.agh-cu-[a-zA-Z0-9]{6}$/.test(pending.temp) &&
-        (current || pending.other)),
+        (current || pending.other) &&
+        (pending.repair === undefined ||
+          (pending.repair === true &&
+            current &&
+            pending.other?.digest === current.digest &&
+            pending.other.sequence === current.sequence))),
   )
   for (const copy of [current, pending?.other ?? null]) {
     if (copy === null) continue

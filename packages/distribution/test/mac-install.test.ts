@@ -178,6 +178,20 @@ mac('binds removal to one owner and revision and defers changes under a session 
   expect(lstatSync(a.app).ino).toBe(inode)
   expect(() => a.uninstall(proof)).toThrow('STALE_REVISION')
   expect(c.uninstall).toThrow('DENIED')
+  const moved = join(home, 'moved.app')
+  renameSync(a.app, moved)
+  expect(a.verify).toThrow('NOT_INSTALLED')
+  expect(c.install).toThrow('DENIED')
+  expect(macInstaller(fixture(2, 2, 'debug'), home, owner).install).toThrow('UPDATE_DEFERRED')
+  system.interrupt = true
+  expect(a.install).toThrow('HELPER_RUNNING')
+  system.interrupt = false
+  system.busy = false
+  b.install()
+  expect(a.verify().manifestDigest).toBe(b.verify().manifestDigest)
+  expect(a.removal().otherOwners).toBe(1)
+  expect(lstatSync(moved).ino).toBe(inode)
+  expect(lstatSync(a.app).ino).not.toBe(inode)
   expect(a.uninstall()).toBe('retained')
   expect(a.verify).toThrow('DENIED')
   await withLease(home, false, async () => {
