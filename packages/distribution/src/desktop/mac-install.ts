@@ -104,8 +104,6 @@ export function macInstaller(
       requireSafe(binary)
       const root = verifyApp(app, target)
       const state = readRegistry(home, channel)
-      // Pre-registry debug installs remain readable. Only an explicit install
-      // can register the exact embedded copy, never a foreign release.
       if (state) {
         registration(state)
         requireSafe(
@@ -115,7 +113,10 @@ export function macInstaller(
             state.current.build === manifest.helperBuild &&
             isDeepStrictEqual(state.current.debug, target.debug),
         )
-      } else requireSafe(channel === 'debug')
+      } else {
+        // Only ad hoc debug builds predate the owner registry.
+        requireSafe(channel === 'debug' && manifest.identity.publisher === 'adhoc')
+      }
       return {
         app,
         helperBuild: manifest.helperBuild,

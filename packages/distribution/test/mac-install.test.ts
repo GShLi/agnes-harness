@@ -294,6 +294,26 @@ mac(
   },
 )
 
+mac.each([
+  { channel: 'debug', leaf: undefined, allowed: true },
+  { channel: 'debug', leaf: 'B'.repeat(40), allowed: false },
+  { channel: 'release', leaf: undefined, allowed: false },
+] as const)(
+  'verifies only legacy ad hoc installs without a registry ($channel, allowed=$allowed)',
+  ({ channel, leaf, allowed }) => {
+    const home = temporaryHome()
+    system.leaf = leaf ?? ''
+    const installer = macInstaller(fixture(1, 1, channel, leaf), home, owner)
+    installer.install()
+    const verified = installer.verify()
+    const record = join(home, 'Library/Application Support/AGH Computer Use', `${channel}.json`)
+    unlinkSync(record)
+    if (allowed) expect(installer.verify()).toEqual(verified)
+    else expect(installer.verify).toThrow('UNVERIFIED_HELPER')
+    expect(existsSync(record)).toBe(false)
+  },
+)
+
 mac('never adopts a redirected registry or a changed debug build', () => {
   const home = temporaryHome()
   const old = macInstaller(fixture(1, 1, 'debug'), home, owner)
