@@ -271,6 +271,30 @@ it.each([
   },
 )
 
+it('stops on an explicit pre-dispatch cancellation without inviting replay', async () => {
+  const { runtime, helper, state, prepare } = setup()
+  state.subject = { ...state.subject, risk: 'ordinary' }
+  const execute = helper.execute
+  helper.execute = async (...args) => ({
+    ...(await execute(...args)),
+    code: 'CANCELLED',
+    dispatch: 'not_sent',
+    effect: 'not_attempted',
+    business: 'not_applicable',
+    cleanup: 'clear',
+    next: 'stop',
+  })
+  const commit = proof(await prepare())
+  expect(await runtime.invokeOnce(call, commit, signal)).toMatchObject({
+    ok: false,
+    code: 'CANCELLED',
+    next: 'stop',
+    receipt: { dispatch: 'not_sent', effect: 'not_attempted', next: 'stop' },
+  })
+  await expect(runtime.invokeOnce(call, commit, signal)).rejects.toThrow()
+  await runtime.close()
+})
+
 it('requires verification when a local write was sent but readback failed', async () => {
   const { runtime, ports, helper, state, prepare } = setup()
   state.subject = { ...state.subject, risk: 'ordinary' }

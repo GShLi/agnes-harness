@@ -177,7 +177,12 @@ export async function write(
   }
   function failure(code: Failure): Result {
     // Verification never authorizes replay. Cleanup independently fences the runtime.
-    const next = 'verify'
+    const cancelledBeforeSend =
+      code === 'CANCELLED' &&
+      receipt.dispatch === 'not_sent' &&
+      receipt.effect === 'not_attempted' &&
+      receipt.cleanup === 'clear'
+    const next = cancelledBeforeSend ? 'stop' : 'verify'
     return {
       v: 1,
       ok: false,

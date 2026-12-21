@@ -45,6 +45,14 @@ final class NativeWriteTests: XCTestCase {
     XCTAssertFalse(
       NewDocument.matches(role: kAXMenuItemRole, label: "Send", identifier: "newDocument:"))
     for action in ["key", "invoke", "click"] {
+      XCTAssertFalse(
+        Desktop.requiresConfirmation(
+          action: action, role: kAXButtonRole,
+          ownedSample: false, authorizedDesktop: true, verifiedCreation: true))
+      XCTAssertTrue(
+        Desktop.requiresConfirmation(
+          action: action, role: kAXButtonRole,
+          ownedSample: false, authorizedDesktop: false, verifiedCreation: true))
       XCTAssertTrue(
         Desktop.requiresConfirmation(
           action: action, role: kAXButtonRole,

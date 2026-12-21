@@ -43,11 +43,15 @@ extension Desktop {
   ]
   static func requiresConfirmation(
     action: String, role: String, ownedSample: Bool,
-    authorizedDesktop: Bool
+    authorizedDesktop: Bool, verifiedCreation: Bool = false
   ) -> Bool {
-    !ownedSample
-      && (!authorizedDesktop || action == "key"
-        || (["invoke", "click", "perform_action"].contains(action) && role != kAXCheckBoxRole))
+    if ownedSample { return false }
+    guard authorizedDesktop else { return true }
+    // Only a native NewDocument plan, revalidated after the host decision,
+    // can identify a creation command. Never trust a requested action alone.
+    if verifiedCreation && ["key", "invoke", "click"].contains(action) { return false }
+    return action == "key"
+      || (["invoke", "click", "perform_action"].contains(action) && role != kAXCheckBoxRole)
   }
 
   func prepare(_ p: Object, _ lease: String, _ epoch: Int, _ grant: Int) throws -> Object {
@@ -163,7 +167,8 @@ extension Desktop {
       let anchor = try plan.validateTarget()
       if Self.requiresConfirmation(
         action: plan.action, role: anchor.control.role,
-        ownedSample: ownedSample, authorizedDesktop: authorizedDesktop)
+        ownedSample: ownedSample, authorizedDesktop: authorizedDesktop,
+        verifiedCreation: plan.creation != nil)
       {
         try access.check(lease, plan.epoch)
         try demand(access.activity == activity && plan.deadline > .now)
@@ -171,7 +176,14 @@ extension Desktop {
           plan.creation.map {
             "即将按下 \($0.role)「\($0.label)」，在此应用中新建空白文稿或备忘录。应用可能自动保存并同步。"
           } ?? content
-        try demand(LocalPairing.approve(plan, content: review))
+        guard LocalPairing.approve(plan, content: review) else {
+          return [
+            "actionId": actionID, "effectId": effect, "operationId": plan.operation,
+            "way": "background", "mechanism": plan.mechanism, "code": "CANCELLED",
+            "dispatch": "not_sent", "effect": "not_attempted", "business": "not_applicable",
+            "cleanup": "clear", "next": "stop",
+          ]
+        }
         activity = access.activity
       }
     #else
