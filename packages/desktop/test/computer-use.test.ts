@@ -223,6 +223,14 @@ it('binds saved approvals to verified identities, mode and actor, and rejects la
   const reopened = open()
   expect(await reopened.authorize(request('new'), signal)).toHaveProperty('signature')
   expect(await reopened.authorize(request('new', true, 'other'), signal)).toHaveProperty('error')
+  const launch = request('new')
+  const offer = JSON.parse(launch.offer)
+  offer.apps[0].running = false
+  launch.offer = JSON.stringify(offer)
+  expect(await reopened.authorize(launch, signal)).toEqual({ error: 'ACCESS_CANCELLED' })
+  term = 'session'
+  expect(await reopened.authorize(launch, signal)).toMatchObject({ launch: true, query: 'Example' })
+  term = 'cancel'
   const [grant] = reopened.snapshot().grants
   reopened.revoke(grant.id)
   expect(await reopened.authorize(request('new'), signal)).toHaveProperty('error')

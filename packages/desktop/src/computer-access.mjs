@@ -75,29 +75,37 @@ export function computerAccess(home, storage, settings, ask, visible) {
     check(/^[a-f0-9]{64}$/.test(challenge) && Array.isArray(apps) && apps.length > 0 && apps.length <= 256)
     const revision = generation
     const { mode } = read()
-    const options = apps.map(({ name, bundle, identity, strong }, index) => {
+    const options = apps.map(({ name, bundle, identity, strong, running }, index) => {
       check(
         typeof name === 'string' &&
           name.length <= 255 &&
           typeof bundle === 'string' &&
           bundle.length <= 255 &&
           /^[a-f0-9]{64}$/.test(identity) &&
-          typeof strong === 'boolean',
+          typeof strong === 'boolean' &&
+          (running === undefined || typeof running === 'boolean') &&
+          (running !== false || strong),
       )
-      return { name, bundle, strong, index, id: hash(JSON.stringify([actor, mode, identity])) }
+      return { name, bundle, strong, running, index, id: hash(JSON.stringify([actor, mode, identity])) }
     })
     const needle = query.trim().toLocaleLowerCase()
     const same = (app) => [app.name, app.bundle].some((s) => s.toLocaleLowerCase() === needle)
     const matches = options.filter(same)
-    const choices = !needle
+    const candidates = !needle
       ? options
       : matches.length
         ? matches
         : options.filter((app) => [app.name, app.bundle].some((s) => s.toLocaleLowerCase().includes(needle)))
+    const choices = candidates.filter(
+      (app) =>
+        app.running !== false ||
+        (needle && candidates.length === 1 && query.length <= 128 && !/[/:\\]/.test(query)),
+    )
     if (!choices.length) return { error: 'APP_NOT_RUNNING' }
     const only = choices.length === 1 ? choices[0] : undefined
     const remembered =
       only &&
+      only.running !== false &&
       needle &&
       (sessions.has(session + '|' + only.id) || (only.strong && read().grants.some((g) => g.id === only.id)))
     const privateKey = createPrivateKey(read().key)
@@ -113,7 +121,13 @@ export function computerAccess(home, storage, settings, ask, visible) {
             session,
             fingerprint: hash(Buffer.from(publicKey, 'base64')).slice(0, 12),
             mode,
-            choices: choices.map(({ name, bundle, strong, index }) => ({ name, bundle, strong, index })),
+            choices: choices.map(({ name, bundle, strong, running, index }) => ({
+              name,
+              bundle,
+              strong,
+              running,
+              index,
+            })),
           },
           AbortSignal.any([signal, card.signal]),
         )
@@ -123,9 +137,18 @@ export function computerAccess(home, storage, settings, ask, visible) {
     const selected = choices.find((item) => item.index === choice.index)
     check(selected && (choice.term === 'session' || (choice.term === 'persistent' && selected.strong)))
     const { index, id, name, bundle } = selected
+    const launch = selected.running === false
     const signature = sign(
       null,
-      Buffer.from(['agh-desktop-v1', hash(offer), index, mode].join('|')),
+      Buffer.from(
+        [
+          launch ? 'agh-desktop-launch-v1' : 'agh-desktop-v1',
+          hash(offer),
+          index,
+          mode,
+          ...(launch ? [query] : []),
+        ].join('|'),
+      ),
       privateKey,
     ).toString('base64')
     return {
@@ -133,6 +156,7 @@ export function computerAccess(home, storage, settings, ask, visible) {
       index,
       publicKey,
       signature,
+      ...(launch ? { launch, query } : {}),
       commit() {
         card.abort()
         check(generation === revision && !signal.aborted && visible(session))

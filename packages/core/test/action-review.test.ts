@@ -49,16 +49,19 @@ async function run(scenario: string) {
   const approvals: string[] = []
   const proofs: ActionPermitProof[] = []
   const sent: string[] = []
+  const sources: unknown[] = []
   const port: ActionReviewPort = {
     generation: 'g',
     instanceId: 'i',
     integrity: 'digest',
-    prepare: async () =>
-      scenario === 'access' && !grants
+    prepare: async (_, __, ___, input) => {
+      sources.push(input)
+      return scenario === 'access' && !grants
         ? { kind: 'access', subjectRevision: 'scope' }
         : scenario === 'deny' || scenario === 'unpaired'
           ? { kind: 'deny', code: scenario === 'unpaired' ? 'PAIRING_INCOMPLETE' : 'private-failure-detail' }
-          : prepared,
+          : prepared
+    },
     requestAccess: async () => {
       grants++
       return true
@@ -89,7 +92,7 @@ async function run(scenario: string) {
     }
     return { content: [{ type: 'text', text: 'sent' }] }
   })
-  const name = 'trusted_action'
+  const name = scenario === 'draft' ? 'computer_use' : 'trusted_action'
   registry.add(
     {
       ...def,
@@ -112,8 +115,11 @@ async function run(scenario: string) {
       version: '1',
       decide: () => ({ effect: 'ask', reason: 'independent' }),
     })
+  const script = toolTurn(name, {})
+  if (scenario === 'draft')
+    script.splice(1, 0, { type: 'text_delta', delta: '```agh-draft\nMoon\nLight\n```' })
   const { session, log } = await openSession({
-    provider: fakeProvider([toolTurn(name, {})]),
+    provider: fakeProvider([script]),
     registry,
     toolPolicies,
     hostToolDispatch: {
@@ -139,7 +145,15 @@ async function run(scenario: string) {
   const rows = await log.scan({ fromSeq: 1, toSeq: log.lastSeq })
   const intent = rows.find((e) => e.type === 'effect/intent' && (e.data as { kind: string }).kind === 'tool')
   expect(JSON.stringify(rows)).not.toContain('private-permit')
-  return { approvals, proofs, sent, intent, grants, result: rows.find((e) => e.type === 'tool/result')?.data }
+  return {
+    sources,
+    approvals,
+    proofs,
+    sent,
+    intent,
+    grants,
+    result: rows.find((e) => e.type === 'tool/result')?.data,
+  }
 }
 
 it('refuses self-attestation', () => {
@@ -180,3 +194,8 @@ it.each(['drift', 'revoked', 'deny', 'unpaired', 'reject', 'mandatory', 'expired
     expect(r.sent).toEqual([])
   },
 )
+
+it('binds a visible draft from the same assistant message to the current direct input', async () => {
+  const { sources } = await run('draft')
+  expect(sources).toMatchObject([{ text: 'go', draft: { text: 'Moon\nLight', seq: expect.any(Number) } }])
+})

@@ -1,7 +1,7 @@
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { outwardApprover } from '@agnes/core-effects/effects/approval-answer'
 import type { ToolContext, ToolPolicyDecision } from '@agnes/extension-api'
-import type { JsonValue, UserMessage } from '@agnes/protocol'
+import type { AssistantMessage, JsonValue, UserMessage } from '@agnes/protocol'
 import { actionReviewFor } from '../../registry/tools.js'
 import type { SessionImpl } from '../../step/session.js'
 import { directRuleMessage, ruleSources } from '../../step/session-rule-source.js'
@@ -63,7 +63,7 @@ export interface ActionReviewPort {
     call: ActionReviewCall,
     input: JsonValue,
     signal: AbortSignal,
-    directInput?: Readonly<{ seq: number; text: string }>,
+    directInput?: Readonly<{ seq: number; text: string; draft?: Readonly<{ seq: number; text: string }> }>,
   ): Promise<ActionReview>
   requestAccess?(call: ActionReviewCall, access: ActionAccess, signal: AbortSignal): Promise<boolean>
   recheck(call: ActionReviewCall, reviewId: string, signal: AbortSignal): Promise<ActionReady>
@@ -90,10 +90,13 @@ const reviewHints = new Map([
   ['SESSION_BUSY', 'Another pairing is in progress. Stop the previous connection before switching sessions.'],
   ['DEVICE_UNAVAILABLE', 'Check device availability and required permissions in the local status menu.'],
   ['PAIRING_INCOMPLETE', 'Local pairing did not complete. Check the local picker before trying again.'],
-  ['APP_NOT_RUNNING', 'No matching running app. Ask the user to open the target application.'],
+  ['APP_NOT_RUNNING', 'No matching selectable app. Ask the user to open the target application.'],
   ['ACCESS_CANCELLED', 'The user cancelled app access. Stop and do not retry.'],
   ['PAIRING_REQUIRED', 'Pair with an application before requesting this action.'],
-  ['NO_DRAFT', 'Use a fresh observation of one empty field and quoted input from this user turn.'],
+  [
+    'NO_DRAFT',
+    'Use a fresh observation of one empty field and quoted input or a visible agh-draft from this user turn.',
+  ],
 ])
 class ReviewRefusal extends Error {}
 export function actionReviewFeedback(error: unknown) {
@@ -157,10 +160,25 @@ async function directInput(s: SessionImpl, call: PlannedCall) {
     content.length !== 1 ||
     part?.type !== 'text' ||
     part.reference !== undefined ||
-    part.text.length > 2048
+    part.text.length > 8192
   )
     return
-  return Object.freeze({ seq: row.seq, text: part.text })
+  const direct = { seq: row.seq, text: part.text }
+  if (op.phase.kind !== 'tools') return Object.freeze(direct)
+  const { assistantSeq, calls } = op.phase.batch
+  if (assistantSeq <= row.seq || calls.length !== 1 || calls[0]?.toolUseId !== call.toolUseId)
+    return Object.freeze(direct)
+  // Only the committed, visible text accompanying this exact call is a draft.
+  // Never look through historical messages, reasoning blocks or tool output.
+  const [event] = await s.d.log.scan({ fromSeq: assistantSeq, toSeq: assistantSeq, limit: 1 })
+  if (event?.type === 'assistant/message' && event.origin === 'model' && (event.lane ?? 'main') === s.lane) {
+    const parts = (event.data as AssistantMessage).content.filter((p) => p.type === 'text')
+    const body = parts.length === 1 ? parts[0]?.text : undefined
+    const text = body && body.length <= 8192 && /^```agh-draft\n([\s\S]+)\n```\s*$/u.exec(body)?.[1]
+    if (text && !text.includes('```'))
+      return Object.freeze({ ...direct, draft: Object.freeze({ seq: event.seq, text }) })
+  }
+  return Object.freeze(direct)
 }
 
 /** The port is looked up by the live Host registration. No authority travels on a ToolDef. */

@@ -235,9 +235,16 @@ if (process.isMainFrame && location.origin === trustedOrigin && process.argv.inc
     const allow = button('session', t('允许', 'Allow'))
     function update() {
       const app = card.choices[picker.selectedIndex - 1]
-      title.textContent = app
-        ? t('允许 Agnes 使用“' + app.name + '”吗？', 'Allow Agnes to use ' + app.name + '?')
-        : t('允许 Agnes 使用哪个应用？', 'Which app may Agnes use?')
+      const launch = app?.running === false
+      allow.textContent = launch ? t('打开并允许', 'Open and allow') : t('允许', 'Allow')
+      always.textContent = launch
+        ? t('打开并始终允许', 'Open and always allow')
+        : t('始终允许', 'Always allow')
+      title.textContent = launch
+        ? t('打开“' + app.name + '”并允许 Agnes 使用吗？', 'Open ' + app.name + ' and allow Agnes to use it?')
+        : app
+          ? t('允许 Agnes 使用“' + app.name + '”吗？', 'Allow Agnes to use ' + app.name + '?')
+          : t('允许 Agnes 使用哪个应用？', 'Which app may Agnes use?')
       bundle.textContent = app?.bundle ?? ''
       note.textContent =
         app && !app.strong

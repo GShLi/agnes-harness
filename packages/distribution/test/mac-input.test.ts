@@ -60,8 +60,8 @@ it('never offers AX text, secrets, ambiguous or occupied fields as input', () =>
     '',
     '读一下这里',
     '输入密码「123」',
-    '输入「a\nb」',
-    '输入「' + '例'.repeat(180) + '」',
+    '输入「a\rb」',
+    '输入「' + '例'.repeat(1366) + '」',
   ]) {
     drafts.prepare('read', capture, { seq: 1, text })
     expect(drafts.offer('read', tree)).toBeUndefined()
@@ -77,4 +77,33 @@ it('never offers AX text, secrets, ambiguous or occupied fields as input', () =>
   drafts.prepare('read', capture, { seq: 1, text: '打开文本编辑，创建一个文档并输入你好' })
   expect(drafts.offer('read', tree)).toMatchObject({ purpose: 'set_value', element: 'e' })
   drafts.clear()
+})
+it('preserves visible multiline drafts across the next call without accepting a substitution', () => {
+  const drafts = macInput()
+  const text = '月照江心\n\n风吹灯影'
+  for (const source of [
+    { seq: 4, text: '输入「' + text + '」' },
+    { seq: 4, text: '写一首诗', draft: { seq: 9, text } },
+  ]) {
+    drafts.prepare('read', capture, source)
+    const offer = drafts.offer('read', tree)
+    if (!offer) throw Error('missing draft')
+    const write = {
+      action: 'set_value',
+      target: 'w',
+      observation: 'o',
+      element: 'e',
+      textRef: offer.textRef,
+    } as const
+    drafts.prepare('use', write, { ...source, draft: { seq: 10, text: 'replacement' } })
+    expect(drafts.content('use', write.textRef)).toBe(text)
+    drafts.clear()
+  }
+  for (const draft of [
+    { seq: 3, text },
+    { seq: 9, text: 'token 1234' },
+  ]) {
+    drafts.prepare('read', capture, { seq: 4, text: '写一首诗', draft })
+    expect(drafts.offer('read', tree)).toBeUndefined()
+  }
 })
