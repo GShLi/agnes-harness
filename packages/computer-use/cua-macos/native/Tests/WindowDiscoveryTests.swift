@@ -91,3 +91,89 @@ final class WindowDiscoveryTests: XCTestCase {
     ) { XCTAssertEqual($0 as? Refusal, .unavailable) }
   }
 }
+
+#if DEBUG
+  import CryptoKit
+
+  extension WindowDiscoveryTests {
+    // Opt in only on an attended, idle Mac. Never select a running app by name.
+    func testAppKitWindowRestoresOnceAfterMinimization() throws {
+      try XCTSkipUnless(ProcessInfo.processInfo.environment["AGH_CUA_WINDOW_LAB"] == "1")
+      let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      let bundle = dir.appendingPathComponent("AGHWindowLab.app")
+      let contents = bundle.appendingPathComponent("Contents")
+      let executable = contents.appendingPathComponent("MacOS/AGHWindowLab")
+      try FileManager.default.createDirectory(
+        at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
+      defer { try? FileManager.default.removeItem(at: dir) }
+      let id = "ai.agnes.test.windowlab"
+      let info = [
+        "CFBundleIdentifier": id, "CFBundleExecutable": "AGHWindowLab",
+        "CFBundlePackageType": "APPL", "CFBundleVersion": "1",
+      ]
+      try PropertyListEncoder().encode(info).write(to: contents.appendingPathComponent("Info.plist"))
+      let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .deletingLastPathComponent().appendingPathComponent("Fixtures/WindowLab.swift")
+      let compiler = Process()
+      compiler.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+      compiler.arguments = ["swiftc", source.path, "-o", executable.path]
+      try compiler.run()
+      compiler.waitUntilExit()
+      try demand(compiler.terminationStatus == 0)
+
+      let child = Process()
+      let commands = Pipe(), events = Pipe()
+      child.executableURL = executable
+      child.standardInput = commands
+      child.standardOutput = events
+      try child.run()
+      defer {
+        if child.isRunning { child.terminate() }
+        child.waitUntilExit()
+      }
+      func expectEvent(_ state: UInt8) throws {
+        try demand(events.fileHandleForReading.readData(ofLength: 1) == Data([state]))
+      }
+      try expectEvent(1)
+      let app = try XCTUnwrap(NSRunningApplication(processIdentifier: child.processIdentifier))
+      let process = try XCTUnwrap(ProcessRef(app))
+      try demand(process.bundle == id && process.location.path == bundle.resolvingSymlinksInPath().path)
+      let access = SessionFence()
+      try access.open("lab", 1)
+      let desktop = try Desktop(
+        process: process, ownedSample: false, build: "test", access: access,
+        key: SymmetricKey(size: .bits256), authorizedDesktop: true)
+      func list() throws -> Object {
+        let reply = try desktop.discover(["action": "list_windows", "instance": desktop.instance])
+        let rows = try XCTUnwrap(reply["windows"] as? [Object])
+        XCTAssertEqual(rows.count, 1)
+        return try XCTUnwrap(rows.first)
+      }
+      let original = try list().string("target")
+      try commands.fileHandleForWriting.write(contentsOf: Data([1]))
+      try expectEvent(2)
+      let minimized = try list()
+      XCTAssertEqual(try minimized.string("visibility"), "minimized")
+      let target = try minimized.string("target")
+      XCTAssertNotEqual(original, target)
+      XCTAssertThrowsError(try desktop.windowOperation("show_window", target: original))
+      let operation = try desktop.windowOperation("show_window", target: target)
+      XCTAssertEqual(operation, .restore)
+      let activity = access.activity
+      defer {
+        if access.activity != activity {
+          XCTFail("Input activity changed during verification. Run on an idle desktop.")
+        }
+      }
+      let result = try access.dispatch("lab", epoch: 1, action: "restore", activity: activity) {
+        try desktop.performWindowAction(
+          "show_window", target: target, operation: operation, lease: "lab",
+          epoch: 1, actionID: "restore", activity: activity, beforeSend: {})
+      }
+      XCTAssertEqual(try result.string("verification"), "confirmed")
+      try expectEvent(3)
+      XCTAssertThrowsError(try desktop.windowOperation("show_window", target: target))
+      XCTAssertTrue(try ["visible", "occluded"].contains(list().string("visibility")))
+    }
+  }
+#endif

@@ -1,0 +1,41 @@
+import AppKit
+
+// A disposable AppKit document. The parent can request one minimization via
+// stdin. Only the caller under test can restore the window, through AX.
+let app = NSApplication.shared
+app.setActivationPolicy(.regular)
+app.finishLaunching()
+let window = NSWindow(
+  contentRect: NSRect(x: 150, y: 200, width: 420, height: 140),
+  styleMask: [.titled, .miniaturizable], backing: .buffered, defer: false)
+window.title = "AGHWindowLab"
+window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+window.isReleasedWhenClosed = false
+let label = NSTextField(labelWithString: "AGH Computer Use · Window Test")
+label.frame = NSRect(x: 25, y: 56, width: 375, height: 28)
+window.contentView?.addSubview(label)
+
+func notify(_ state: UInt8) {
+  FileHandle.standardOutput.write(Data([state]))
+}
+for (event, state) in [(NSWindow.didMiniaturizeNotification, UInt8(2)),
+                       (NSWindow.didDeminiaturizeNotification, UInt8(3))] {
+  _ = NotificationCenter.default.addObserver(forName: event, object: window, queue: .main) { _ in
+    notify(state)
+  }
+}
+window.orderBack(nil)
+window.makeKey()
+DispatchQueue.main.async {
+  notify(1)
+  DispatchQueue.global().async {
+    guard FileHandle.standardInput.readData(ofLength: 1) == Data([1]) else { exit(1) }
+    DispatchQueue.main.async { window.miniaturize(nil) }
+  }
+}
+let owner = getppid()
+Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
+  if getppid() != owner { exit(0) }
+}
+DispatchQueue.main.asyncAfter(deadline: .now() + 30) { exit(0) }
+app.run()

@@ -91,6 +91,12 @@ Desktop 窗口验收时，先列出窗口，再执行 `focus_app`。聚焦或恢
 
 部分 AppKit 窗口在最小化期间会显示为 `AXDialog`。仅当同一连接已验证该标准窗口，进程、窗口对象、标题、边界均未变，且明确为非模态、无附属表单时，才允许按最小化窗口处理。首次发现即为对话框时，请手动恢复后再列出窗口。恢复动画期间仅重读状态，不重复发送恢复指令。
 
+无需模型即可单独验证原生窗口恢复。请在空闲的 macOS 图形会话运行，测试进程需要辅助功能和屏幕录制权限。测试编译并启动一个临时 AppKit 子进程，只对该进程执行窗口枚举、自动最小化、一次恢复和最终核对。窗口事件和新引用均需匹配。此项不经过 Desktop 的授权卡或签名 IPC，默认跳过。
+
+```sh
+AGH_CUA_WINDOW_LAB=1 mise exec -- node tools/toolchain/run.mjs exec swift test --package-path packages/computer-use/cua-macos/native --filter WindowDiscoveryTests.testAppKitWindowRestoresOnceAfterMinimization
+```
+
 仅检查通用协议时无需 GUI 或调试包。
 
 ```sh
