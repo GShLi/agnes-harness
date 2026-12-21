@@ -104,7 +104,10 @@ final class Desktop {
     return items
   }
 
-  func discover(_ r: Object) throws -> Object {
+  func discover(
+    _ r: Object, deadline: ContinuousClock.Instant = .now + .seconds(5),
+    check: () throws -> Void = {}
+  ) throws -> Object {
     _ = try process.validate()
     let action = try r.string("action")
     switch action {
@@ -122,52 +125,7 @@ final class Desktop {
       }
       return ["instance": instance, "started": false, "needsWindow": try process.windows().isEmpty]
     case "list_windows":
-      try r.fields(["action", "instance"])
-      try demand(r["instance"] as? String == instance)
-      let root = AXUIElementCreateApplication(process.pid)
-      let found = try process.windows()
-      var next = [String: WindowIdentity]()
-      var rows = [Object]()
-      var minimized = Set<String>()
-      let layers = authorizedDesktop ? try? WindowLayer.current() : nil
-      let focused = root.read(kAXFocusedWindowAttribute)
-      let active = try process.validate().isActive
-      for w in found {
-        guard let isMinimized = w.ax.read(kAXMinimizedAttribute) as? Bool,
-          !isMinimized || authorizedDesktop, let identity = try? WindowIdentity(w),
-          (try? identity.checkState(minimized: isMinimized)) != nil
-        else {
-          continue
-        }
-        let token =
-          windows.first(where: {
-            minimizedTargets.contains($0.key) == isMinimized && CFEqual($0.value.window.ax, w.ax)
-              && $0.value.rect == identity.rect
-              && $0.value.title == identity.title
-          })?.key ?? ref()
-        next[token] = identity
-        if isMinimized { minimized.insert(token) }
-        let visibility =
-          layers.map {
-            WindowLayer.visibility($0, pid: process.pid, bounds: identity.rect)
-          } ?? .unknown
-        let state =
-          isMinimized ? "minimized" : (authorizedDesktop ? visibility.rawValue : "available")
-        var onSpace: Any = "unknown"
-        if !isMinimized && visibility != .unknown { onSpace = true }
-        var hasFocus: Any = "unknown"
-        if let focused { hasFocus = active && CFEqual(focused, w.ax) }
-        let title = PixelControl.sensitive(identity.title) ? "" : short(identity.title)
-        rows.append([
-          "target": token, "label": title, "visibility": state,
-          "onCurrentSpace": onSpace, "focused": hasFocus,
-          "geometryRevision": 1,
-        ])
-      }
-      minimizedTargets = minimized
-      windows = next
-      observations = observations.filter { next[$0.key] != nil }
-      return ["snapshot": ref(), "windows": rows]
+      return try listWindows(r, deadline: deadline, check: check)
     default: throw Refusal.forbidden
     }
   }
