@@ -16,6 +16,7 @@ import {
 } from '@agnes/cua-contract'
 
 type Observation = Extract<Basis, { kind: 'observation' }>
+type Resolved = { request: Request; facts: TargetFacts; revision: number }
 type Authority = {
   owner: Call
   destination?: 'local' | 'model'
@@ -61,13 +62,10 @@ export function createDesktopBindings(options: Authority) {
   const windows = new Map<string, number>()
   const frames = new Map<string, string>()
   const observations = new Map<string, Observation>()
-  const requests = new Map<
-    string,
-    { request: Request; facts: TargetFacts; revision: number; windowEpoch: number }
-  >()
+  const requests = new Map<string, Resolved>()
+  const captures = new Map<string, Resolved>()
   const permits = new Map<string, { call: Call; proof: ActionPermitProof; verified: boolean }>()
   let closed = false
-  let windowEpoch = 0
   function active(call: Call) {
     return !closed && lane(call) === owner && options.current(call)
   }
@@ -169,9 +167,20 @@ export function createDesktopBindings(options: Authority) {
       admitted: options.allowedActions,
     }
   }
+  // Match the exact pending read or published basis, even if a later
+  // capture returns identical opaque references and revision fields.
+  function live(row: Resolved) {
+    const {
+      request,
+      facts: { basis },
+    } = row
+    if (request.action === 'capture') return captures.get(request.target) === row
+    if (basis?.kind !== 'observation' || isRead(request)) return true
+    return observations.get(basis.observation) === basis && basis.validUntilTick > performance.now()
+  }
   function current(call: Call, review: Ready) {
     const row = requests.get(call.toolUseId)
-    if (!active(call) || !row || Date.parse(review.expiresAt) <= Date.now()) return false
+    if (!active(call) || !row || !live(row) || Date.parse(review.expiresAt) <= Date.now()) return false
     const { identity, operationId } = row.facts
     return (
       operationId === (review.kind === 'write' ? review.subject.operationId : review.operationId) &&
@@ -180,8 +189,7 @@ export function createDesktopBindings(options: Authority) {
   }
   function lookup(call: Call) {
     const record = requests.get(call.toolUseId)
-    check(record && active(call) && equal(facts(call, record.request), record.facts))
-    if (record.request.action === 'capture') check(record.windowEpoch === windowEpoch)
+    check(record && live(record) && active(call) && equal(facts(call, record.request), record.facts))
     if (record.facts.identity) check(options.revision(record.facts.identity) === record.revision)
     return record
   }
@@ -189,16 +197,21 @@ export function createDesktopBindings(options: Authority) {
     ...options.ports,
     async resolveTarget(call, request, signal) {
       signal.throwIfAborted()
-      const f = facts(call, request)
-      const revision = f.identity ? options.revision(f.identity) : 0
       const previous = requests.get(call.toolUseId)
-      check(
-        !previous ||
-          (equal(previous.facts, f) &&
-            (request.action !== 'capture' || previous.windowEpoch === windowEpoch)),
-      )
-      if (!previous && requests.size >= 512) requests.delete(requests.keys().next().value ?? '')
-      requests.set(call.toolUseId, { request: structuredClone(request), facts: f, revision, windowEpoch })
+      if (!previous && request.action === 'capture') {
+        check(active(call) && windows.has(request.target))
+        retireFrame(request.target)
+      }
+      const f = facts(call, request)
+      if (previous) {
+        check(live(previous) && equal(previous.facts, f))
+        return f
+      }
+      const revision = f.identity ? options.revision(f.identity) : 0
+      if (requests.size >= 512) requests.delete(requests.keys().next().value ?? '')
+      const record = { request: structuredClone(request), facts: f, revision }
+      requests.set(call.toolUseId, record)
+      if (request.action === 'capture') captures.set(request.target, record)
       return f
     },
     async verifySubject(call, basis, r, signal) {
@@ -232,7 +245,8 @@ export function createDesktopBindings(options: Authority) {
     },
     async publish(call, raw, revision, signal) {
       signal.throwIfAborted()
-      const { facts: f, revision: expected, request } = lookup(call)
+      const record = lookup(call)
+      const { facts: f, revision: expected, request } = record
       check(revision === expected)
       if (raw.privateImage) check(f.view === 'vision')
       const { data, rev } = raw
@@ -276,13 +290,11 @@ export function createDesktopBindings(options: Authority) {
               options.pixels?.(call) &&
               options.publishImage,
           )
-          const epoch = windowEpoch
           const expectedRev = structuredClone(rev)
           const validate = () => {
             signal.throwIfAborted()
             check(
-              epoch === windowEpoch &&
-                lookup(call).revision === revision &&
+              lookup(call) === record &&
                 references.get(data.target) === f.identity &&
                 windows.get(data.target) === rev.geometryRevision &&
                 equal(raw.rev, expectedRev) &&
@@ -290,17 +302,21 @@ export function createDesktopBindings(options: Authority) {
                 performance.now() < until,
             )
           }
-          validate()
-          const expiry = await options.publishImage(call, raw.privateImage, data.mime, validate, signal)
-          if (typeof expiry === 'number') until = Math.min(until, expiry)
-          validate()
+          try {
+            validate()
+            const expiry = await options.publishImage(call, raw.privateImage, data.mime, validate, signal)
+            if (typeof expiry === 'number') until = Math.min(until, expiry)
+            validate()
+          } catch (error) {
+            // A failed image transfer cannot be replayed or retire its successor.
+            if (captures.get(request.target) === record) captures.delete(request.target)
+            throw error
+          }
         }
-        for (const [key, x] of observations)
-          if (x.rev.bindingId === data.target || x.validUntilTick <= performance.now())
-            observations.delete(key)
-        for (const [frame, id] of frames) if (!observations.has(id)) frames.delete(frame)
+        captures.delete(request.target)
+        check(!observations.has(data.observation))
         if (data.mode !== 'ax') {
-          check(!frames.has(data.frame) && !observations.has(data.observation))
+          check(!frames.has(data.frame))
           frames.set(data.frame, data.observation)
         }
         observations.set(data.observation, {
@@ -407,7 +423,7 @@ export function createDesktopBindings(options: Authority) {
       if (receipt.mechanism === 'CGEventToPid' && r.action !== 'key') {
         check(receipt.pointer?.systemPointerMoved === false && receipt.pointer.focusChanged === false)
       }
-      observations.delete(f.basis.observation)
+      retireFrame(f.basis.rev.bindingId)
       return {
         target: r.target,
         changed: true,
@@ -417,19 +433,16 @@ export function createDesktopBindings(options: Authority) {
       }
     },
   }
-  // A new capture retires the previous visual binding even if the user
-  // declines pixel sharing or the next image never reaches publication.
+  // mac-row calls this synchronously before consent. Direct Host users
+  // also retire on first resolution, never on rechecks or private history.
   function retireFrame(target: string) {
-    for (const [frame, id] of frames) {
-      const basis = observations.get(id)
-      if (!basis || basis.rev.bindingId === target) {
-        frames.delete(frame)
-        observations.delete(id)
-      }
-    }
+    captures.delete(target)
+    for (const [id, basis] of observations)
+      if (basis.rev.bindingId === target || basis.validUntilTick <= performance.now()) observations.delete(id)
+    for (const [frame, id] of frames) if (!observations.has(id)) frames.delete(frame)
   }
   function invalidateWindows() {
-    windowEpoch++
+    captures.clear()
     for (const target of windows.keys()) references.delete(target)
     windows.clear()
     frames.clear()
@@ -438,6 +451,10 @@ export function createDesktopBindings(options: Authority) {
   return {
     invalidateWindows,
     retireFrame,
+    checkObservation(toolUseId: string) {
+      const record = requests.get(toolUseId)
+      check(record && live(record))
+    },
     facts,
     ports,
     current,
@@ -478,6 +495,7 @@ export function createDesktopBindings(options: Authority) {
     },
     close() {
       closed = true
+      captures.clear()
       strong.clear()
       references.clear()
       frames.clear()

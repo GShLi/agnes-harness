@@ -8,7 +8,7 @@ vi.mock('@agnes/cua-macos', async (load) => ({
   ...(await load<typeof import('@agnes/cua-macos')>()),
   macDevelopmentDial: vi.fn(),
 }))
-const fake = vi.hoisted(() => ({ mode: 'step', screen: false, release: vi.fn() }))
+const fake = vi.hoisted(() => ({ mode: 'step', screen: false, release: vi.fn(), confirm: vi.fn() }))
 vi.mock('../src/desktop/mac-device.js', () => ({
   acquireMacDevice: async () => ({
     verified: { helperBuild: 'fixture', manifestDigest: 'a'.repeat(64) },
@@ -19,7 +19,7 @@ vi.mock('../src/desktop/mac-device.js', () => ({
 
 vi.mock('../src/desktop/mac-install.js', () => ({ macArchitecture: () => 'arm64' }))
 vi.mock('../src/desktop/mac-approval.js', () => ({
-  macApproval: () => ({ mode: fake.mode, current: () => true, close() {} }),
+  macApproval: () => ({ mode: fake.mode, current: () => true, confirm: fake.confirm, close() {} }),
 }))
 
 const toggle = { action: 'set_value', value: true } as const
@@ -205,9 +205,62 @@ it.each([
           code: 'UNSUPPORTED',
         })
       }
-      expect(
-        await run({ ...request, ...target, ...(draft ? { textRef: draft.textRef } : {}) }),
-      ).toMatchObject({ kind: 'write', risk, approval })
+      const input = { request: { ...request, ...target, ...(draft ? { textRef: draft.textRef } : {}) } }
+      const source = { seq: 1, text: '输入「sample」' }
+      if (action !== 'invoke') {
+        expect(await run(input.request)).toMatchObject({ kind: 'write', risk, approval })
+        return
+      }
+      const execute = vi.spyOn(helper, 'execute')
+      const read = vi.spyOn(helper, 'read')
+      for (const refused of ['readPixels', 'pixels']) {
+        const call = { ...id, generation: review.generation, toolUseId: crypto.randomUUID() }
+        const ready = await review.prepare(call, input, signal, source)
+        expect(ready).toMatchObject({ kind: 'write', risk, approval })
+        if (ready.kind !== 'write') throw Error('missing write')
+        expect(await review.recheck(call, ready.reviewId, signal)).toEqual(ready)
+        const handle = await review.issuePermit(
+          call,
+          {
+            ...ready,
+            generation: call.generation,
+            attempt: 1,
+            authorizationId: crypto.randomUUID(),
+            effectId: crypto.randomUUID(),
+            intentSeq: '1',
+            decisionId: crypto.randomUUID(),
+          },
+          signal,
+        )
+        expect(review.commitCheck(call, ready)).toBe(true)
+        read.mockClear()
+        fake.confirm.mockClear().mockImplementation(async (reason) => {
+          expect(review.commitCheck(call, ready)).toBe(false)
+          return reason !== refused
+        })
+        const recapture = { ...call, toolUseId: crypto.randomUUID(), imageInput: true }
+        expect(
+          await review.prepare(
+            recapture,
+            {
+              request: { action: 'capture', mode: 'som', target: 'window' },
+            },
+            signal,
+            source,
+          ),
+        ).toMatchObject({ kind: 'deny', code: 'ACCESS_CANCELLED' })
+        expect(fake.confirm.mock.calls.at(-1)?.[0]).toBe(refused)
+        expect(read).not.toHaveBeenCalled()
+        await expect(review.recheck(call, ready.reviewId, signal)).rejects.toThrow('STALE_REVIEW')
+        expect(await run(input.request)).toMatchObject({ kind: 'deny', code: 'STALE_REVIEW' })
+        await expect(review.invocation(handle).invoke(call.toolUseId, input, signal)).rejects.toThrow(
+          'STALE_REVIEW',
+        )
+        expect(execute).not.toHaveBeenCalled()
+        expect(await run({ action: 'capture', mode: 'ax', target: 'window' })).toMatchObject({ ok: true })
+        expect(review.commitCheck(call, ready)).toBe(false)
+      }
+      expect(await run(input.request)).toMatchObject({ kind: 'write', risk, approval })
     } finally {
       fake.screen = false
       await lifecycle.close('exit')

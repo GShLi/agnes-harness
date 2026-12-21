@@ -259,6 +259,8 @@ function createRow(
               session.bindImage(toolUseId, imageInput)
             const launch =
               request.action === 'get_app' && request.ensureRunning && session.installation(request.app)
+            // A retired observation cannot reach dispatch or create an uncertain write.
+            if ('observation' in request || 'frame' in request) session.checkObservation(toolUseId)
             const finish =
               launch || controls.some((action) => action === request.action)
                 ? writes.begin(toolUseId)
@@ -740,6 +742,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
       },
       invalidateWindows: bindings.invalidateWindows,
       retireFrame: bindings.retireFrame,
+      checkObservation: bindings.checkObservation,
       installation,
       drafts,
       clearImage: vision.clearImage,
