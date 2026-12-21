@@ -1,11 +1,13 @@
 import { execFile } from 'node:child_process'
 import { userInfo } from 'node:os'
+import { join } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { promisify } from 'node:util'
 import { consoleSession, demo } from './mac-console.js'
-import { probe, withLease } from './mac-device.js'
+import { probe, scopedPayload, withLease } from './mac-device.js'
 import { requireSafe } from './mac-files.js'
 import { type MacPayload, macArchitecture, macInstaller } from './mac-install.js'
+import { macNativeAction as createNativeAction } from './mac-row.js'
 import { type VerifiedMac, withMacSession } from './mac-session.js'
 
 export type { MacPayload }
@@ -20,6 +22,7 @@ type Command =
   | 'permissions screenRecording'
   | 'status'
 type IO = {
+  env?: NodeJS.ProcessEnv
   stdin: NodeJS.ReadableStream & { isTTY?: boolean }
   stdout: NodeJS.WritableStream & { isTTY?: boolean }
 }
@@ -29,7 +32,7 @@ function explain(status: Awaited<ReturnType<typeof probe>>) {
   const flag = (value: boolean) => (value ? '已允许' : '未检测到')
   return [
     `已验证 ${status.app} (${status.helperBuild})`,
-    '辅助功能 ' + flag(p.accessibility) + ' · 屏幕录制' + flag(p.screenRecording),
+    `辅助功能 ${flag(p.accessibility)} · 屏幕录制${flag(p.screenRecording)}`,
     !status.available
       ? '请解锁桌面并关闭其他配对或权限窗口后重试。'
       : status.ready
@@ -62,25 +65,34 @@ async function perform(command: Command, payload: MacPayload, io: IO, json: bool
   const { homedir: home, uid } = userInfo()
   macArchitecture()
   requireSafe(uid !== 0 && uid === process.getuid?.())
-  const installer = macInstaller(payload, home)
+  const env = io.env ?? process.env
+  const installer = macInstaller(payload, home, {
+    home: env.AGH_HOME?.trim() ? env.AGH_HOME : join(env.HOME?.trim() ? env.HOME : home, '.agh'),
+    profile: env.AGNES_PROFILE || 'local-dev',
+  })
   const print = (line: string) => {
     io.stdout.write(`${line}\n`)
   }
   const { signal } = abort
   if (command === 'uninstall') {
-    installer.verify()
+    const proof = await withLease(home, false, async () => installer.removal())
+    const scope = proof.otherOwners
+      ? `仅移除当前配置，另有 ${proof.otherOwners} 个使用者，保留共享应用`
+      : `移除最后一个配置及 ${installer.app}`
     const answer = await interactive(io, abort, (ask) =>
-      ask(`仅移除 ${installer.app}，保留系统权限记录。输入 uninstall 确认 > `),
+      ask(`${scope}（${proof.build}），保留系统权限记录。输入 uninstall 确认 > `),
     )
     if (answer !== 'uninstall') throw new Error('CANCELLED')
-    await withLease(home, true, async () => {
-      signal.throwIfAborted()
-      installer.uninstall()
-    })
-    print('应用已移除。可在系统设置的“隐私与安全性”中移除权限记录。')
+    signal.throwIfAborted()
+    const result = installer.uninstall(proof)
+    print(
+      result === 'retained'
+        ? '已从当前配置移除，其他实例仍可使用共享应用。'
+        : '应用已移除。可在系统设置的“隐私与安全性”中移除权限记录。',
+    )
     return 0
   }
-  if (command === 'install') await withLease(home, true, async () => installer.install())
+  if (command === 'install') installer.install(signal)
   return withLease(home, false, async () => {
     signal.throwIfAborted()
     let verified: VerifiedMac
@@ -90,7 +102,7 @@ async function perform(command: Command, payload: MacPayload, io: IO, json: bool
       if (command !== 'status' || !(error instanceof Error) || error.message !== 'NOT_INSTALLED') throw error
       print(
         json
-          ? JSON.stringify({ installed: false, ready: false, channel: 'debug' })
+          ? JSON.stringify({ installed: false, ready: false, channel: payload.channel ?? 'debug' })
           : '尚未安装，请运行 agh computer-use install。',
       )
       return 1
@@ -176,4 +188,6 @@ export async function runMacCommand(command: Command, payload: MacPayload, io: I
   }
 }
 
-export { macNativeAction } from './mac-row.js'
+export function macNativeAction(payload: MacPayload, profile: string, home: string) {
+  return createNativeAction(scopedPayload(payload, { profile, home }), profile, home)
+}

@@ -1,129 +1,47 @@
-import { spawnSync } from 'node:child_process'
-import { createHash, createPublicKey } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { inflateRawSync } from 'node:zlib'
-import { type VerifiedDistribution, validateDistribution } from '@agnes/computer-use/host'
+import { directory, executable, idle, name, present, requireSafe, stage } from './mac-files.js'
+import { type MacPayload, paired, sha, verifyApp } from './mac-pair.js'
 import {
-  compare,
-  directory,
-  executable,
-  name,
-  present,
-  publish,
-  requireSafe,
-  type Tree,
-  uninstallOwned,
-} from './mac-files.js'
+  type Copy,
+  type MacOwner,
+  mutate,
+  ownerRef,
+  type RecordState,
+  readRegistry,
+  rootId,
+} from './mac-registry.js'
+import { activate, recover } from './mac-switch.js'
 
-export type MacPayload = {
-  manifest: string
-  signature: string
-  archive: string
-  publicKey: string
-  contractSha256: string
-}
-
-const id = 'ai.agnes.computer-use.debug'
-const sha = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
-
-function decode(value: string) {
-  const bytes = Buffer.from(value, 'base64')
-  requireSafe(bytes.length && bytes.toString('base64') === value)
-  return bytes
-}
-
-// validateDistribution already checked paths, local/central agreement, methods,
-// expanded sizes and CRCs. Read only the debug layout produced by native.mjs.
-// Map insertion order is also the creation order for exclusive staging.
-function unpack({ manifest, archive }: VerifiedDistribution) {
-  const files = [
-    executable,
-    'Contents/Info.plist',
-    'Contents/Resources/Control.icns',
-    'Contents/_CodeSignature/CodeResources',
-  ]
-  const dirs = ['', 'Contents', 'Contents/MacOS', 'Contents/Resources', 'Contents/_CodeSignature']
-  const tree: Tree = new Map(dirs.map((dir) => [dir, null]))
-  const end = archive.length - 22
-  let offset = archive.readUInt32LE(end + 16)
-  const seen = new Set<string>()
-  while (offset < end) {
-    const header = archive.subarray(offset)
-    const length = header.readUInt16LE(28)
-    const path = header.toString('utf8', 46, 46 + length).slice(manifest.entry.length + 1)
-    offset += 46 + length + header.readUInt16LE(30)
-    seen.add(path)
-    if (!path || path.endsWith('/')) {
-      requireSafe(dirs.includes(path.slice(0, -1)))
-      continue
-    }
-    requireSafe(files.includes(path))
-    const local = archive.subarray(header.readUInt32LE(42))
-    const start = 30 + length + local.readUInt16LE(28)
-    const data = local.subarray(start, start + header.readUInt32LE(20))
-    const size = header.readUInt32LE(24)
-    requireSafe(size > 0)
-    tree.set(path, header.readUInt16LE(10) === 0 ? data : inflateRawSync(data, { maxOutputLength: size }))
-  }
-  requireSafe(seen.size === dirs.length + files.length && tree.get(executable))
-  return tree
-}
-
-export function macArchitecture(): 'arm64' | 'x64' {
-  const { platform, arch } = process // guards-allow-platform: bind the signed debug pair to this Mac
-  if (platform !== 'darwin' || (arch !== 'arm64' && arch !== 'x64')) throw new Error('UNSUPPORTED_PLATFORM')
-  return arch
-}
-
-function paired(payload: MacPayload) {
-  const arch = macArchitecture()
-  try {
-    const manifest = decode(payload.manifest)
-    const publicKey = createPublicKey(decode(payload.publicKey))
-    const bundle = validateDistribution(
-      { manifest, signature: decode(payload.signature), archive: decode(payload.archive) },
-      {
-        channel: 'debug',
-        triple: `darwin-${arch}`,
-        minimumSequence: 1,
-        identity: { kind: 'apple', id, publisher: 'adhoc' },
-        protocol: { min: 1, max: 1 },
-        contractSha256: payload.contractSha256,
-        pairedManifestSha256: sha(manifest),
-        keys: new Map([['debug-local', { channel: 'debug', revoked: false, publicKey }]]),
-      },
-    )
-    requireSafe(bundle.manifest.helperBuild.endsWith('+debug'))
-    return { tree: unpack(bundle), manifest: bundle.manifest, digest: bundle.digest }
-  } catch {
-    throw new Error('UNTRUSTED_DISTRIBUTION')
-  }
-}
-
-function verifyApp(path: string, tree: Tree) {
-  compare(path, tree)
-  const signature = spawnSync(
-    '/usr/bin/codesign',
-    ['--verify', '--strict', '--deep', '-R', `=identifier "${id}"`, path],
-    { env: {}, timeout: 5000, stdio: 'ignore' },
-  )
-  requireSafe(signature.status === 0)
-}
+export { type MacPayload, macArchitecture } from './mac-pair.js'
 
 function checked<T>(operation: () => T): T {
   try {
     return operation()
   } catch (error) {
+    if (error instanceof Error && error.name === 'AbortError') throw error
     if (error instanceof Error && /^[A-Z_]+$/.test(error.message)) throw error
     throw new Error('INSTALL_FAILED')
   }
 }
 
-/** Local development only. The caller supplies the trusted embedded pairing,
- * canonical login home, cross-operation lock and explicit user consent. */
-export function macInstaller(payload: MacPayload, home: string) {
+type Removal = {
+  installationId: string
+  owner: string
+  revision: number
+  otherOwners: number
+  build: string
+  expires: number
+}
+
+export function macInstaller(
+  payload: MacPayload,
+  home: string,
+  scope: MacOwner = { home: join(home, '.agh'), profile: 'local-dev' },
+) {
   const embedded = { ...payload }
+  const channel = embedded.channel ?? 'debug'
+  const owner = ownerRef(scope)
   const parent = join(home, 'Applications')
   const app = join(parent, name)
 
@@ -134,42 +52,154 @@ export function macInstaller(payload: MacPayload, home: string) {
     return present(app)
   }
 
-  return {
-    app,
-    install(): void {
-      checked(() => {
-        const { tree } = paired(embedded)
-        if (!installed()) {
-          if (!present(parent)) mkdirSync(parent, { mode: 0o700 })
-          directory(parent)
-          publish(parent, app, tree, (candidate) => verifyApp(candidate, tree))
-        }
-        verifyApp(app, tree)
-      })
-    },
-    verify() {
-      return checked(() => {
-        if (!installed()) throw new Error('NOT_INSTALLED')
-        const { tree, manifest, digest } = paired(embedded)
-        const binary = tree.get(executable)
-        requireSafe(binary)
-        verifyApp(app, tree)
-        return {
-          app,
-          helperBuild: manifest.helperBuild,
-          contractSha256: manifest.contractSha256,
-          manifestDigest: digest,
-          executableSha256: sha(binary),
-        }
-      })
-    },
-    uninstall(): void {
-      checked(() => {
-        if (!installed()) throw new Error('NOT_INSTALLED')
-        const { tree } = paired(embedded)
-        verifyApp(app, tree)
-        uninstallOwned(parent, app, tree)
-      })
-    },
+  function checker(target: ReturnType<typeof paired>) {
+    const pairs = new Map([[target.digest, target]])
+    return (path: string, copy: Copy) => {
+      let bundle = pairs.get(copy.digest)
+      if (!bundle) {
+        requireSafe(copy.source)
+        bundle = paired(embedded, { source: copy.source, digest: copy.digest })
+        pairs.set(copy.digest, bundle)
+      }
+      requireSafe(
+        copy.build === bundle.manifest.helperBuild &&
+          copy.sequence === bundle.manifest.releaseSequence &&
+          verifyApp(path, bundle) === copy.root,
+      )
+      return bundle.tree
+    }
   }
+
+  function registration(state: RecordState) {
+    if (!state.owners.includes(owner)) throw new Error('DENIED')
+    if (state.pending) throw new Error('UPDATE_DEFERRED')
+    requireSafe(state.current)
+    return {
+      installationId: state.installationId,
+      owner,
+      revision: state.revision,
+      otherOwners: state.owners.length - 1,
+      build: state.current.build,
+      expires: Date.now() + 60_000,
+    }
+  }
+
+  function verify() {
+    return checked(() => {
+      if (!installed()) throw new Error('NOT_INSTALLED')
+      const target = paired(embedded)
+      const { tree, manifest, digest } = target
+      const binary = tree.get(executable)
+      requireSafe(binary)
+      const root = verifyApp(app, target)
+      const state = readRegistry(home, channel)
+      // Pre-registry debug installs remain readable. Only an explicit install
+      // can register the exact embedded copy, never a foreign release.
+      if (state) {
+        registration(state)
+        requireSafe(state.current?.digest === digest && state.current.root === root)
+      } else requireSafe(channel === 'debug')
+      return {
+        app,
+        helperBuild: manifest.helperBuild,
+        contractSha256: manifest.contractSha256,
+        manifestDigest: digest,
+        executableSha256: sha(binary),
+        ...(embedded.channel === 'release' ? { channel: 'release' as const, teamId: embedded.teamId } : {}),
+      }
+    })
+  }
+
+  function install(signal?: AbortSignal) {
+    checked(() => {
+      signal?.throwIfAborted()
+      const target = paired(embedded)
+      const { manifest, digest } = target
+      const sequence = manifest.releaseSequence
+      const check = checker(target)
+      installed()
+      mutate(home, channel, (dir, initial, save) => {
+        const state = recover(dir, app, initial, save, check)
+        const { current, owners, highWater } = state
+        const revision = state.revision + 1
+        if (highWater && channel === 'release') {
+          if (sequence < highWater.sequence) throw new Error('DOWNGRADE_REFUSED')
+          if (sequence === highWater.sequence && digest !== highWater.digest)
+            throw new Error('RELEASE_CONFLICT')
+        }
+        if (current) {
+          check(app, current)
+          if (current.digest === digest) {
+            if (!owners.includes(owner)) save({ ...state, revision, owners: [...owners, owner] })
+            return
+          }
+          if (!owners.includes(owner) || owners.length !== 1) throw new Error('UPDATE_DEFERRED')
+          requireSafe(channel === 'release')
+          idle(app)
+        }
+        const source =
+          channel === 'release'
+            ? { manifest: embedded.manifest, archive: embedded.archive, signature: embedded.signature }
+            : null
+        const next = (root: string): RecordState => ({
+          ...state,
+          revision,
+          owners: [owner],
+          highWater: { sequence, digest },
+          current: { root, digest, sequence, source, build: manifest.helperBuild },
+        })
+        if (!current && installed()) {
+          requireSafe(channel === 'debug' && !highWater)
+          save(next(verifyApp(app, target)))
+          return
+        }
+        if (!present(parent)) mkdirSync(parent, { mode: 0o700 })
+        directory(parent)
+        const candidate = stage(dir, target.tree, (path) => verifyApp(path, target))
+        activate(dir, app, state, save, check, candidate, next(rootId(candidate)), signal)
+      })
+    })
+  }
+
+  function removal() {
+    return checked(() => {
+      verify()
+      const state = readRegistry(home, channel)
+      if (!state) throw new Error('DENIED')
+      return registration(state)
+    })
+  }
+
+  function uninstall(proof?: Removal) {
+    return checked(() => {
+      installed()
+      const target = paired(embedded)
+      const check = checker(target)
+      return mutate(home, channel, (dir, initial, save) => {
+        const state = recover(dir, app, initial, save, check)
+        if (!state.current && !installed()) return 'absent'
+        requireSafe(state.current && state.current.digest === target.digest)
+        check(app, state.current)
+        const scope = registration(state)
+        if (
+          proof &&
+          (proof.installationId !== scope.installationId ||
+            proof.owner !== owner ||
+            proof.revision !== scope.revision ||
+            !(proof.expires > Date.now()))
+        )
+          throw new Error('STALE_REVISION')
+        const owners = state.owners.filter((id) => id !== owner)
+        const next = { ...state, revision: state.revision + 1, owners }
+        if (owners.length) {
+          save(next)
+          return 'retained'
+        }
+        idle(app)
+        activate(dir, app, state, save, check, undefined, { ...next, current: null })
+        return 'removed'
+      })
+    })
+  }
+  return { app, install, verify, removal, uninstall }
 }

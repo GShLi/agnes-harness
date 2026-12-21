@@ -80,8 +80,8 @@ export function compare(app: string, tree: Tree) {
 const options = { timeout: 5000, env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin' } }
 
 // Node renameSync replaces empty directories. Only Darwin RENAME_EXCL (0x4)
-// may publish, including on rollback. Never trigger a CLT installation prompt.
-function moveExclusive(from: string, to: string) {
+// may publish to an absent path. Swap verified directories atomically with RENAME_SWAP (0x2).
+export function moveExclusive(from: string, to: string, exchange = false) {
   const python = [
     '/Library/Developer/CommandLineTools/usr/bin/python3',
     '/Applications/Xcode.app/Contents/Developer/usr/bin/python3',
@@ -90,13 +90,13 @@ function moveExclusive(from: string, to: string) {
   const script = [
     'import ctypes, os, sys',
     'rename = ctypes.CDLL("/usr/lib/libSystem.B.dylib").renamex_np',
-    'sys.exit(rename(os.fsencode(sys.argv[1]), os.fsencode(sys.argv[2]), 4))',
+    'sys.exit(rename(os.fsencode(sys.argv[1]), os.fsencode(sys.argv[2]), int(sys.argv[3])))',
   ].join('\n')
-  const result = spawnSync(python, ['-I', '-S', '-B', '-c', script, from, to], options)
+  const result = spawnSync(python, ['-I', '-S', '-B', '-c', script, from, to, exchange ? '2' : '4'], options)
   if (result.status !== 0) throw new Error('INSTALL_CONFLICT')
 }
 
-function idle(app: string) {
+export function idle(app: string) {
   // Match the executable vnode, including mapped executable images. A lookup
   // failure or warning is not proof that the helper is idle.
   const result = spawnSync('/usr/sbin/lsof', ['-nP', '-Fp', '--', join(app, executable)], options)
@@ -105,14 +105,14 @@ function idle(app: string) {
     throw new Error('HELPER_STATE_UNKNOWN')
 }
 
-function remove(path: string, entries: Tree) {
+export function remove(path: string, entries: Tree) {
   for (const [key, bytes] of Array.from(entries).reverse()) {
     if (bytes === null) rmdirSync(join(path, key))
     else unlinkSync(join(path, key))
   }
 }
 
-export function publish(parent: string, app: string, tree: Tree, verify: (path: string) => void) {
+export function stage(parent: string, tree: Tree, verify: (path: string) => void) {
   const temp = mkdtempSync(join(parent, '.agh-cu-'))
   const candidate = join(temp, name)
   const created: Tree = new Map()
@@ -124,31 +124,10 @@ export function publish(parent: string, app: string, tree: Tree, verify: (path: 
       created.set(key, bytes)
     }
     verify(candidate)
-    moveExclusive(candidate, app)
-    created.clear()
-  } finally {
+    return candidate
+  } catch (error) {
     remove(candidate, created)
     rmdirSync(temp)
-  }
-}
-
-export function uninstallOwned(parent: string, app: string, tree: Tree) {
-  const original = compare(app, tree)
-  idle(app)
-  const temp = mkdtempSync(join(parent, '.agh-cu-'))
-  const retired = join(temp, name)
-  try {
-    moveExclusive(app, retired)
-    try {
-      const moved = compare(retired, tree)
-      requireSafe(original.dev === moved.dev && original.ino === moved.ino)
-      idle(retired)
-    } catch (error) {
-      moveExclusive(retired, app)
-      throw error
-    }
-    remove(retired, tree)
-  } finally {
-    rmdirSync(temp)
+    throw error
   }
 }
