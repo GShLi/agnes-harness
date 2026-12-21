@@ -75,7 +75,10 @@
         self, selector: #selector(endGuide), name: .init("com.apple.screenIsLocked"),
         object: nil, suspensionBehavior: .deliverImmediately)
       panel.delegate = self
-      panel.collectionBehavior = [.moveToActiveSpace]
+      // Settings can activate on a different Space during launch. The tracked
+      // window controls visibility, so the panel must not be pinned to the
+      // Space on which the helper started.
+      panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
       panel.title = "AGH Computer Use · 系统权限"
       panel.isReleasedWhenClosed = false
       panel.isFloatingPanel = true
@@ -166,7 +169,7 @@
           fastUntil = now + .milliseconds(350)
           layout()
         }
-        if !panel.isVisible { panel.orderFrontRegardless() }
+        if !panel.isVisible || !panel.isOnActiveSpace { panel.orderFrontRegardless() }
       }
       let interval = lastSettings == nil ? 0.12 : (now < fastUntil ? 1.0 / 45 : 0.075)
       let next = Timer(
