@@ -131,7 +131,7 @@ const reviewHints = new Map([
   ['PAIRING_REQUIRED', 'Start with find_apps or list_apps to request application access.'],
   [
     'NO_DRAFT',
-    'Use a fresh observation of one empty field and quoted input or a visible agh-draft from this user turn.',
+    'Capture AX again with quoted input or a visible agh-draft from this turn. Match the exact field and purpose in data.input or data.inputs.',
   ],
 ])
 class ReviewRefusal extends Error {}

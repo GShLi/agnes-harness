@@ -1,0 +1,144 @@
+import AppKit
+import CryptoKit
+import XCTest
+
+@testable import DesktopRuntime
+
+final class EditLabTests: XCTestCase {
+  func testTwoWindowsWithMatchingFields() throws {
+    try XCTSkipUnless(ProcessInfo.processInfo.environment["AGH_CUA_EDIT_LAB"] == "1")
+    try XCTSkipUnless(Permissions.probe().ready, "Requires existing AX and screen permissions")
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let bundle = dir.appendingPathComponent("AGHEditLab.app")
+    let contents = bundle.appendingPathComponent("Contents")
+    let executable = contents.appendingPathComponent("MacOS/AGHEditLab")
+    try FileManager.default.createDirectory(
+      at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let id = "ai.agnes.test.editlab"
+    let info = [
+      "CFBundleIdentifier": id, "CFBundleExecutable": "AGHEditLab",
+      "CFBundlePackageType": "APPL", "CFBundleVersion": "1",
+    ]
+    try PropertyListEncoder().encode(info).write(to: contents.appendingPathComponent("Info.plist"))
+    let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .deletingLastPathComponent().appendingPathComponent("Fixtures/EditLab.swift")
+    let compiler = Process()
+    compiler.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+    compiler.arguments = ["swiftc", source.path, "-o", executable.path]
+    try compiler.run()
+    compiler.waitUntilExit()
+    try demand(compiler.terminationStatus == 0)
+
+    let child = Process()
+    let commands = Pipe()
+    let events = Pipe()
+    child.executableURL = executable
+    child.standardInput = commands
+    child.standardOutput = events
+    try child.run()
+    defer {
+      if child.isRunning { child.terminate() }
+      child.waitUntilExit()
+    }
+    func expectEvent(_ state: UInt8) throws {
+      try demand(events.fileHandleForReading.readData(ofLength: 1) == Data([state]))
+    }
+    try expectEvent(1)
+    let app = try XCTUnwrap(NSRunningApplication(processIdentifier: child.processIdentifier))
+    let process = try XCTUnwrap(ProcessRef(app))
+    try demand(
+      process.bundle == id && process.location.path == bundle.resolvingSymlinksInPath().path)
+    let access = SessionFence()
+    try access.open("lab", 1)
+    let desktop = try Desktop(
+      process: process, ownedSample: false, build: "test", access: access,
+      key: SymmetricKey(size: .bits256), authorizedDesktop: true)
+    func interfere(_ byte: UInt8) throws {
+      try commands.fileHandleForWriting.write(contentsOf: Data([byte]))
+      try expectEvent(1)
+    }
+    let list = try desktop.discover(["action": "list_windows", "instance": desktop.instance])
+    let windows = try XCTUnwrap(list["windows"] as? [Object])
+    XCTAssertEqual(windows.count, 2)
+    func capture(_ label: String) throws -> Observation {
+      let target = try XCTUnwrap(windows.first { $0["label"] as? String == label }).string("target")
+      _ = try desktop.observe(
+        ["action": "capture", "mode": "ax", "target": target], 1, ["ax"], 1, "lab")
+      let obs = try XCTUnwrap(desktop.observations[target])
+      XCTAssertFalse(obs.restrictedWrite)
+      return obs
+    }
+    func field(_ obs: Observation, _ label: String = "Body") throws -> ElementState {
+      let fields = obs.elements.filter { $0.label == label && $0.control.role == kAXTextAreaRole }
+      XCTAssertEqual(fields.count, 1)
+      return try XCTUnwrap(fields.first)
+    }
+    func prepare(_ obs: Observation, _ element: ElementState, _ action: String) throws -> Object {
+      var request: Object = [
+        "action": action, "target": obs.target, "observation": obs.id, "element": element.id,
+        "textRef": action == "select_text" ? element.location : ref(),
+      ]
+      if action == "type" { request["interaction"] = "background" }
+      if action == "select_text" { request["selection"] = "cursor_after" }
+      let basis: Object = [
+        "kind": "observation", "observation": obs.id, "rev": obs.rev, "validUntilTick": 10000,
+      ]
+      return try desktop.prepare(
+        [
+          "request": request, "basis": basis, "operationId": "op",
+          "argumentDigest": "args", "targetDigest": "target",
+        ], "lab", 1, 1)
+    }
+    func execute(_ plan: Object, _ content: String? = nil) throws -> Object {
+      let id = try plan.string("planId")
+      let revision = try plan.string("planRevision")
+      let action = ref()
+      let binding = [
+        "agh-execute-v1", "connection", "lab", id, revision, "op", "effect", action,
+        "subject", "1", sha(Data((content ?? "").utf8)),
+      ].joined(separator: "\u{0}")
+      let token = HMAC<SHA256>.authenticationCode(for: Data(binding.utf8), using: desktop.key)
+      var payload: Object = [
+        "planId": id, "planRevision": revision, "operationId": "op", "effectId": "effect",
+        "subjectRevision": "subject", "cancelEpoch": 1, "actionId": action,
+        "token": Data(token).base64EncodedString(), "basis": try plan.object("basis"),
+      ]
+      payload["content"] = content
+      return try desktop.execute(payload, "lab", "connection", action)
+    }
+
+    let other = try capture("Other")
+    let first = try capture("Target")
+    XCTAssertEqual(try field(first, "Heading").row["edit"] as? String, "set_value")
+    XCTAssertThrowsError(try prepare(first, field(other), "set_value"))
+    let stale = try prepare(first, field(first), "set_value")
+    try interfere(1)
+    XCTAssertEqual(try execute(stale, "wrong").string("dispatch"), "not_sent")
+    try interfere(2)
+    let blank = try capture("Target")
+    XCTAssertEqual(try field(blank).value, "")
+    let write = try prepare(blank, field(blank), "set_value")
+    XCTAssertEqual(try execute(write, "🥑").string("effect"), "confirmed")
+    XCTAssertThrowsError(try execute(write, "again"))
+    let filled = try capture("Target")
+    XCTAssertEqual(try field(filled).value, "🥑")
+    XCTAssertThrowsError(try prepare(filled, field(filled), "set_value"))
+    let end = try prepare(filled, field(filled), "select_text")
+    XCTAssertEqual(try execute(end).string("effect"), "confirmed")
+    let fresh = try capture("Target")
+    let body = try field(fresh)
+    XCTAssertEqual(body.row["edit"] as? String, "type")
+    XCTAssertNotEqual(body.row["textRef"] as? String, body.id)
+    let append = try prepare(fresh, body, "type")
+    XCTAssertEqual(try execute(append, "月").string("effect"), "confirmed")
+    let result = try capture("Target")
+    XCTAssertEqual(try field(result).value, "🥑月")
+    XCTAssertEqual(try field(result, "Heading").value, "")
+    let late = try prepare(result, field(result), "type")
+    try interfere(3)
+    XCTAssertEqual(try execute(late, "wrong").string("dispatch"), "not_sent")
+    XCTAssertEqual(try field(capture("Target")).value, "User change")
+    XCTAssertEqual(try field(capture("Other")).value, "Protected draft")
+  }
+}

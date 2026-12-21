@@ -457,7 +457,18 @@ const actionRow = {
   schemaRevision: ref,
   risk: one('ordinary', 'outward', 'critical', 'unknown', 'blocked'),
 }
-const node = shape({ element: ref, role: ref, label, enabled: bool, actions: array(ref) }, { textRef: ref })
+const observedNode = shape(
+  { element: ref, role: ref, label, enabled: bool, actions: array(ref) },
+  { textRef: ref, edit: one('set_value', 'type') },
+)
+const node: Rule = (x) => {
+  if (!object(x) || !observedNode(x)) return false
+  if (!Object.hasOwn(x, 'edit')) return true
+  if (!x.enabled) return false
+  return x.edit === 'type'
+    ? x.role === 'AXTextArea' && Object.hasOwn(x, 'textRef') && x.textRef !== x.element
+    : (x.role === 'AXTextArea' || x.role === 'AXTextField') && !Object.hasOwn(x, 'textRef')
+}
 const parameter = shape(
   { type: one('string', 'number', 'integer', 'boolean') },
   {

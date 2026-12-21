@@ -218,14 +218,14 @@ struct Control {
   private func editableValue() throws -> String {
     try validate()
     guard [kAXTextAreaRole, kAXTextFieldRole].contains(role),
-      try role != kAXTextFieldRole || node.subrole() == nil,
+      try node.subrole() == nil,
       let text = role == kAXTextAreaRole ? textAreaValue : node.read(kAXValueAttribute) as? String
     else { throw Refusal.forbidden }
     return text
   }
 
   func replace(expected: String, newValue: String, beforeSend: () throws -> Void) throws {
-    try TextWrite.validate(newValue)
+    try TextWrite.validate(newValue, multiline: role == kAXTextAreaRole)
     guard expected.isEmpty, try editableValue().isEmpty else { throw Refusal.stale }
     try node.write(kAXValueAttribute, newValue as CFString, beforeSend: beforeSend)
     guard let result = try? editableValue(), TextWrite.matches(result, newValue) else {
@@ -242,10 +242,7 @@ struct Control {
     else { throw Refusal.stale }
     try node.write(kAXSelectedTextRangeAttribute, payload, beforeSend: beforeSend)
     guard let result = try? editableValue(), result.utf16.elementsEqual(expected.utf16),
-      let selected = node.read(kAXSelectedTextRangeAttribute),
-      CFGetTypeID(selected) == AXValueGetTypeID(),
-      AXValueGetValue(selected as! AXValue, .cfRange, &location),
-      location.location == range.location, location.length == range.length
+      (try? selectedRange(in: result)) == range
     else { throw Refusal.unconfirmed }
   }
 }
@@ -272,7 +269,8 @@ extension Control {
       TextWrite.matches(try editableValue(), expected), insertionPoint == location
     else { throw Refusal.stale }
     try node.write(kAXSelectedTextAttribute, text as CFString, beforeSend: beforeSend)
-    guard let actual = try? editableValue(), TextWrite.matches(actual, result) else {
+    guard let actual = try? editableValue(), TextWrite.matches(actual, result),
+      AXUIElementCreateApplication(window.owner.pid).same(kAXFocusedUIElementAttribute, node) else {
       throw Refusal.unconfirmed
     }
   }
@@ -284,8 +282,8 @@ enum TextWrite {
   }
 
   static func allowed(role: String, subrole: String?, value: String, action: String) -> Bool {
-    guard subrole != kAXSecureTextFieldSubrole, value.utf8.count <= 65536,
-      role == kAXTextAreaRole || (role == kAXTextFieldRole && subrole == nil && value.isEmpty)
+    guard subrole == nil, value.utf8.count <= 65536,
+      role == kAXTextAreaRole || (role == kAXTextFieldRole && value.isEmpty)
     else { return false }
     switch action {
     case "set_value": return value.isEmpty
@@ -295,11 +293,13 @@ enum TextWrite {
     }
   }
 
-  static func validate(_ text: String) throws {
+  static func validate(_ text: String, multiline: Bool = true) throws {
     try demand(
       !text.isEmpty && text.utf8.count <= 4096
         && !text.unicodeScalars.contains {
-          $0 != "\n" && $0 != "\u{200D}" && CharacterSet.controlCharacters.contains($0)
+          if $0 == "\n" { return !multiline }
+          return $0 != "\u{200D}" && (CharacterSet.controlCharacters.contains($0)
+            || CharacterSet.newlines.contains($0))
         })
   }
 
@@ -307,12 +307,22 @@ enum TextWrite {
     actual.utf16.elementsEqual(expected.utf16)
   }
 
-  static func inserting(_ text: String, into expected: String, at offset: Int) throws -> String {
-    try validate(text)
-    guard (0...expected.utf16.count).contains(offset),
-      let range = Range(NSRange(location: offset, length: 0), in: expected),
-      range.lowerBound == expected.endIndex || expected.indices.contains(range.lowerBound)
+  static func range(_ raw: CFRange, in value: String) throws -> NSRange {
+    let count = value.utf16.count
+    guard (0...count).contains(raw.location), (0...(count - raw.location)).contains(raw.length)
     else { throw Refusal.stale }
-    return expected.replacingCharacters(in: range, with: text)
+    let range = NSRange(location: raw.location, length: raw.length)
+    guard let indices = Range(range, in: value),
+      [indices.lowerBound, indices.upperBound].allSatisfy({
+        $0 == value.endIndex || value.indices.contains($0)
+      })
+    else { throw Refusal.stale }
+    return range
+  }
+
+  static func inserting(_ text: String, into expected: String, at offset: Int) throws -> String {
+    try validate(text, multiline: false)
+    let location = try range(CFRange(location: offset, length: 0), in: expected)
+    return (expected as NSString).replacingCharacters(in: location, with: text)
   }
 }
