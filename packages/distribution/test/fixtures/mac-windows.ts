@@ -2,10 +2,11 @@ import type { Request } from '@agnes/cua-contract'
 import { syntheticCall as owner, syntheticDesktop } from '@agnes/cua-testkit'
 import { createDesktopBindings } from '../../src/desktop/bindings.js'
 
-export async function twinWindows() {
+export async function twinWindows(vision?: () => boolean) {
   const signal = new AbortController().signal
   const binding = createDesktopBindings({
     owner,
+    ...(vision ? { vision, pixels: vision, publishImage: async () => {} } : {}),
     helperBuild: 'fixture',
     allowedActions: ['list_apps', 'get_app', 'list_windows', 'show_window', 'capture', 'invoke', 'handoff'],
     current: () => true,
@@ -88,5 +89,15 @@ export async function twinWindows() {
     )
   }
   await refresh('before', 'front', 'back', true)
-  return { call, ports, signal, instance, resolve, refresh, observe, close: binding.close }
+  return {
+    call,
+    ports,
+    signal,
+    instance,
+    resolve,
+    refresh,
+    observe,
+    retireFrame: binding.retireFrame,
+    close: binding.close,
+  }
 }

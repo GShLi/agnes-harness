@@ -210,22 +210,27 @@ export async function scenario(
   const call = { ...syntheticCall, toolUseId: randomUUID() }
   const { ports, state } = syntheticDesktop(call)
   const basis = basisFor(request, world.observation)
+  const pointer =
+    'interaction' in request &&
+    request.interaction === 'focus' &&
+    ['mouse_move', 'click', 'drag', 'scroll'].includes(action)
   const arrows = request.action === 'key' && request.interaction === 'focus'
   const all = request.action === 'key' && request.key === 'a'
   const way = satisfied
     ? 'background'
     : action === 'show_window'
       ? 'restore'
-      : action === 'focus_app' || arrows
+      : action === 'focus_app' || arrows || pointer
         ? 'focus'
         : 'background'
-  const mechanism = arrows
-    ? 'CGEventToPid'
-    : all
-      ? 'AXSelectedTextRange'
-      : satisfied
-        ? 'already_satisfied'
-        : (mechanisms[action] ?? 'fixture')
+  const mechanism =
+    arrows || pointer
+      ? 'CGEventToPid'
+      : all
+        ? 'AXSelectedTextRange'
+        : satisfied
+          ? 'already_satisfied'
+          : (mechanisms[action] ?? 'fixture')
   const cap = {
     action,
     ...(variant ? { variant } : {}),
@@ -235,13 +240,29 @@ export async function scenario(
     status: 'supported',
     canRequest: true,
     canExecute: true,
-    limits: arrows
-      ? { ArrowLeft: 1, ArrowRight: 1, shift: 1, holdMs: 1000 }
-      : all
-        ? { metaAOnly: 1 }
-        : action === 'key'
-          ? { metaNOnly: 1 }
-          : {},
+    ...(pointer ? { observation: world.observation } : {}),
+    ...(pointer && 'element' in request ? { elements: [request.element] } : {}),
+    ...(pointer && request.action === 'drag'
+      ? { elements: [request.from, request.to].flatMap((p) => ('element' in p ? [p.element] : [])) }
+      : {}),
+    limits: pointer
+      ? {
+          durationMs: 2000,
+          holdMs: 1500,
+          count: 2,
+          axes: 2,
+          deltaLines: 10,
+          relative: 1,
+          pixel: 1,
+          modifiers: 4,
+        }
+      : arrows
+        ? { ArrowLeft: 1, ArrowRight: 1, shift: 1, holdMs: 1000 }
+        : all
+          ? { metaAOnly: 1 }
+          : action === 'key'
+            ? { metaNOnly: 1 }
+            : {},
   } as Capability
   const effects = [action]
   const scopes =

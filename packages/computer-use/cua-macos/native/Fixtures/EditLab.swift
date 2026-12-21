@@ -61,6 +61,11 @@ DispatchQueue.main.async {
           target.0.makeKeyAndOrderFront(nil)
           target.0.makeFirstResponder(target.2)
           app.activate()
+        case 6:
+          other.0.close()
+          target.0.makeKeyAndOrderFront(nil)
+          target.0.makeFirstResponder(target.2)
+          app.activate()
         case 5:
           other.0.setFrameOrigin(target.0.frame.origin)
           other.0.orderFront(nil)

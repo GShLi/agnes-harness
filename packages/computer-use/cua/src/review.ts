@@ -83,10 +83,35 @@ function supportsKey(c: Capability, r: Extract<Request, { action: 'key' }>) {
     r.modifiers.every((m) => m === 'shift' && c.limits.shift === 1)
   )
 }
+function pointerMatch(c: Capability, r: Request) {
+  if (
+    c.backend !== 'macos' ||
+    !('interaction' in r) ||
+    !['click', 'drag', 'mouse_move', 'scroll'].includes(r.action)
+  )
+    return true
+  if (r.interaction !== 'focus') return c.mechanism !== 'CGEventToPid'
+  if (c.way !== 'focus' || c.mechanism !== 'CGEventToPid' || !c.observation) return false
+  if ('element' in r && !c.elements?.includes(r.element)) return false
+  if ('space' in r && r.space && c.limits[r.space] !== 1) return false
+  if (r.action === 'drag') {
+    if (r.durationMs > (c.limits.durationMs ?? 0)) return false
+    for (const p of [r.from, r.to]) if ('element' in p && !c.elements?.includes(p.element)) return false
+  }
+  if (r.action === 'click' && (r.count > (c.limits.count ?? 0) || (r.holdMs ?? 0) > (c.limits.holdMs ?? 0)))
+    return false
+  if (r.action === 'scroll') {
+    if ((r.deltaLinesX && r.deltaLinesY ? 2 : 1) > (c.limits.axes ?? 0)) return false
+    if (Math.max(Math.abs(r.deltaLinesX), Math.abs(r.deltaLinesY)) > (c.limits.deltaLines ?? 0)) return false
+  }
+  return !('modifiers' in r) || (r.modifiers?.length ?? 0) <= (c.limits.modifiers ?? 0)
+}
+
 function match(c: Capability, r: Request, f: TargetFacts, plan?: Plan) {
   return (
     eligible(c, f) &&
     c.action === r.action &&
+    pointerMatch(c, r) &&
     (r.action !== 'set_value' || c.backend !== 'macos' || macSetter(c.limits, r)) &&
     (r.action !== 'key' || supportsKey(c, r)) &&
     (c.ensureRunning === undefined || (r.action === 'get_app' && c.ensureRunning === r.ensureRunning)) &&
@@ -94,7 +119,9 @@ function match(c: Capability, r: Request, f: TargetFacts, plan?: Plan) {
     (!c.observation ||
       ('observation' in r
         ? r.observation === c.observation
-        : r.action === 'wait' && r.after === c.observation)) &&
+        : 'frame' in r && c.mechanism === 'CGEventToPid'
+          ? f.basis?.kind === 'observation' && c.observation === f.basis.observation
+          : r.action === 'wait' && r.after === c.observation)) &&
     (!c.elements || !('element' in r) || c.elements.includes(r.element)) &&
     (!plan || plan.capabilityRevision === (c.revision ?? f.capabilityRevision)) &&
     (!('interaction' in r) || level[c.way] <= level[r.interaction]) &&
