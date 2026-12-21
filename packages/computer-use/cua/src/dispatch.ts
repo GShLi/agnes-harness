@@ -152,6 +152,7 @@ export async function write(
   const request = p.request as WriteOp
   const { action } = request
   const { plan, subject } = review
+  const windowPlan = plan.basis.kind === 'window' && (action === 'focus_app' || action === 'show_window')
   const { actionId, effectId, operationId, subjectRevision, cancelEpoch } = commit
   const content =
     'textRef' in request && action !== 'select_text'
@@ -231,10 +232,27 @@ export async function write(
       r.code !== 'ALREADY_RUNNING'
     )
       return failure(r.code)
-    if (
+    if (windowPlan && r.mechanism === 'already_satisfied') {
+      // A window no-op still consumes its plan. Only the matching device
+      // observation can prove completion without an input dispatch.
+      if (
+        !('target' in request) ||
+        r.code !== (action === 'focus_app' ? 'ALREADY_ACTIVE' : 'ALREADY_APPLIED') ||
+        r.way !== 'background' ||
+        r.dispatch !== 'not_sent' ||
+        r.effect !== 'not_attempted' ||
+        r.evidenceRef !== request.target ||
+        r.window?.target !== request.target ||
+        r.window.actualEffects?.length !== 0 ||
+        r.window.focusChanged !== false ||
+        r.window.onCurrentSpace !== true
+      )
+        return failure('UNKNOWN_OUTCOME')
+    } else if (
       r.effect !== 'confirmed' ||
       r.dispatch === 'may_have_sent' ||
-      (r.code === 'OK' && r.dispatch !== 'sent')
+      (r.code === 'OK' && r.dispatch !== 'sent') ||
+      (windowPlan && r.code !== 'OK')
     )
       return failure('UNKNOWN_OUTCOME')
   } catch {
@@ -254,7 +272,13 @@ export async function write(
     else
       check(
         'verification' in data &&
-          (data.verification === 'confirmed' || data.verification === 'already_satisfied'),
+          (windowPlan && receipt.dispatch === 'not_sent'
+            ? data.verification === 'already_satisfied' &&
+              !data.changed &&
+              !data.observationInvalidated &&
+              data.actualEffects.length === 0
+            : data.verification === 'confirmed' ||
+              (!windowPlan && data.verification === 'already_satisfied')),
       )
     let verified: ReturnType<typeof verifySend> = 'uncertain'
     if (subject.risk === 'outward' && ports.verifySubmission) {

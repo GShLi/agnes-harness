@@ -82,17 +82,23 @@ final class Desktop {
         "canRequest": true, "canExecute": true, "status": "supported", "limits": Object(),
       ]
       if let variant { row["variant"] = variant }
-      if action == "show_window" || action == "focus_app" { row["way"] = "focus" }
+      if let op = WindowOperation(rawValue: mechanism) { row["way"] = op.way }
       if variant == "vision" && ownedSample { row["limits"] = ["historyMaskVersion": 1] }
       items.append(row)
     }
     for action in ["list_apps", "find_apps", "get_app"] { add(action, "NSWorkspace") }
     guard permissions.ready else { return items }
     add("list_windows", "AXWindows")
-    if authorizedDesktop {
-      add("show_window", WindowOperation.restore.rawValue)
-      add("focus_app", WindowOperation.raise.rawValue)
-      add("focus_app", WindowOperation.activate.rawValue)
+    if authorizedDesktop && !ownedSample {
+      for action in ["show_window", "focus_app"] {
+        if let target {
+          if let op = try? windowOperation(action, target: target) { add(action, op.rawValue) }
+        } else {
+          let routes: [WindowOperation] =
+            action == "show_window" ? [.restore] : [.raise, .activate]
+          for op in routes { add(action, op.rawValue) }
+        }
+      }
     }
     add("capture", "AXTree", "ax")
     if (ownedSample || authorizedDesktop) && permissions.screen {

@@ -1,6 +1,18 @@
 import AppKit
 
 enum WindowDiscovery {
+  // Use the unfiltered AXWindows array. A filtered-out sibling could be
+  // a dialog, or could receive an app-level activation instead of the target.
+  static func checkSelection<Window: Equatable>(
+    _ selected: Window, in peers: [Window], activating: Bool,
+    nonModalDocument: (Window) throws -> Bool
+  ) throws {
+    guard (1...128).contains(peers.count), !activating || peers.count == 1,
+      peers.filter({ $0 == selected }).count == 1,
+      try peers.allSatisfy(nonModalDocument)
+    else { throw Refusal.ambiguous }
+  }
+
   static func read<Window>(
     instance: String, requested: String, deadline: ContinuousClock.Instant,
     check: () throws -> Void, invalidate: () -> Void,
@@ -35,7 +47,7 @@ enum WindowDiscovery {
 }
 
 extension Desktop {
-  private func invalidateWindows() {
+  func invalidateWindows() {
     windows.removeAll()
     minimizedTargets.removeAll()
     observations.removeAll()
@@ -80,7 +92,8 @@ extension Desktop {
       let w = WindowRef(owner: process, ax: ax)
       guard ax.belongs(to: process.pid), ax.read(kAXRoleAttribute) as? String == kAXWindowRole,
         let isMinimized = w.ax.read(kAXMinimizedAttribute) as? Bool,
-        !isMinimized || authorizedDesktop, let identity = try? WindowIdentity(w, previous: isMinimized ? windows : [:])
+        !isMinimized || authorizedDesktop,
+        let identity = try? WindowIdentity(w, previous: isMinimized ? windows : [:])
       else { continue }
       do {
         try identity.checkState(minimized: isMinimized)
@@ -121,5 +134,25 @@ extension Desktop {
     windowPlans = windowPlans.filter { next[$0.value.target] != nil }
     published = true
     return ["snapshot": ref(), "windows": rows]
+  }
+}
+
+extension WindowIdentity {
+  func checkPeers(_ root: AXUIElement, activating: Bool) throws {
+    let budget = AXReadBudget()
+    guard let peers = try root.checkedRead(kAXWindowsAttribute, budget: budget) as? [AXUIElement]
+    else { throw Refusal.unavailable }
+    try WindowDiscovery.checkSelection(window.ax, in: peers, activating: activating) { peer in
+      guard peer.belongs(to: window.owner.pid),
+        try peer.checkedRead(kAXModalAttribute, budget: budget) as? Bool == false
+      else { return false }
+      // Selected subrole, including the known AppKit exception, was checked
+      // by WindowRef.validate. Never extend the exception to an unknown peer.
+      if CFEqual(peer, window.ax) { return true }
+      return try peer.checkedRead(kAXRoleAttribute, budget: budget) as? String == kAXWindowRole
+        && peer.checkedRead(kAXSubroleAttribute, budget: budget) as? String
+          == kAXStandardWindowSubrole
+    }
+    try budget.spend(0)
   }
 }
