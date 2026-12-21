@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { ActionReviewCall, ActionReviewPort } from '@agnes/core'
 import { createRuntime, digest } from '@agnes/cua'
 import { macModelSchema, parseMacRequest } from '@agnes/cua/tool'
-import type { Call, Lease, Result } from '@agnes/cua-contract'
+import type { Call, Lease, Request, Result } from '@agnes/cua-contract'
 import { createProvider, macDevelopmentDial } from '@agnes/cua-macos'
 import type { ProfileManagedInit, ToolContext, ToolResult } from '@agnes/extension-api'
 import type { RowOrigin } from '@agnes/plugin-runtime/host'
@@ -376,7 +376,8 @@ async function connect(scope: Scope, signal: AbortSignal) {
     image = undefined
   }
   const pixels = (call: Call) => current() && !!desktop && imageOwner === call.toolUseId
-  const critical = (action: string) =>
+  const critical = (action: string, toggle: boolean) =>
+    (action === 'set_value' && toggle) ||
     ['invoke', 'perform_action', 'click', 'key', 'show_window', 'focus_app'].includes(action)
   const bindings = createDesktopBindings({
     pixels,
@@ -393,7 +394,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
     owner,
     ...(desktop
       ? {
-          critical: (r: { action: string }) => critical(r.action),
+          critical: (r: Request) => critical(r.action, 'value' in r && typeof r.value === 'boolean'),
         }
       : { requireHumanReview: true as const }),
     helperBuild: verified.helperBuild,
@@ -494,9 +495,9 @@ async function connect(scope: Scope, signal: AbortSignal) {
               desktop: !!desktop,
               generation,
               drafts,
-              requiresReview: (action) =>
+              requiresReview: (action, toggle) =>
                 owner.permissionMode === 'step' &&
-                (desktop ? critical(action) : controls.some((c) => c === action)),
+                (desktop ? critical(action, toggle) : controls.some((c) => c === action)),
               writesAllowed: scope.writes.allowed(owner.session, query.seq),
             })
           }

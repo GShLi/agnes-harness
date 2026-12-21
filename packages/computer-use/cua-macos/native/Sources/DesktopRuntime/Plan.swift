@@ -17,6 +17,17 @@ struct DevicePlan {
   let creation: NewDocument?
   let scroll: ScrollTarget?
 
+  // Only prepared commands and boolean setters can consume a Desktop review click.
+  // NSNumber also bridges numeric 0 and 1 to Bool, so check the wire type.
+  static func permitsReviewClick(_ request: Object) -> Bool {
+    guard let action = request["action"] as? String else { return false }
+    if action == "set_value" {
+      guard let value = request["value"] as? NSNumber else { return false }
+      return CFGetTypeID(value) == CFBooleanGetTypeID()
+    }
+    return ["invoke", "perform_action", "key", "click"].contains(action)
+  }
+
   func validateTarget(approvalClick: Bool = false) throws -> ElementState {
     let el = try observation.element(request)
     if observation.restrictedWrite && (action == "set_value" || action == "type") {
@@ -26,6 +37,10 @@ struct DevicePlan {
     }
     if let creation {
       try creation.check(NewDocument(el, shortcut: action == "key"))
+    } else if ["invoke", "click", "perform_action"].contains(action) {
+      guard AXCommand.supports(action: action, role: el.control.role),
+        el.catalog.command?.mechanism == mechanism
+      else { throw Refusal.stale }
     } else if let scroll {
       try scroll.check(ScrollTarget(ScrollRequest(request), element: el))
     } else if action == "type" && el.insertionPoint != el.control.insertionPoint {
@@ -51,7 +66,8 @@ extension Desktop {
     // can identify a creation command. Never trust a requested action alone.
     if verifiedCreation && ["key", "invoke", "click"].contains(action) { return false }
     return action == "key"
-      || (["invoke", "click", "perform_action"].contains(action) && role != kAXCheckBoxRole)
+      || (["invoke", "click", "perform_action"].contains(action)
+        && !AXCommand.supports(action: action, role: role))
   }
 
   func prepare(_ p: Object, _ lease: String, _ epoch: Int, _ grant: Int) throws -> Object {
@@ -111,7 +127,7 @@ extension Desktop {
     if ["invoke", "click", "perform_action"].contains(action) {
       if let command = el.catalog.command {
         try demand(!obs.restrictedWrite && !PixelControl.sensitive(obs.window.title))
-        try demand(action == "perform_action" || command.mechanism == kAXPressAction)
+        try demand(AXCommand.supports(action: action, role: el.control.role))
         mechanism = command.mechanism
       } else {
         try demand(action != "perform_action")
@@ -192,7 +208,9 @@ extension Desktop {
     // AX response or a lost IPC response must still be verified, never replayed.
     // Desktop edits have no local approval click. Preserve evidence of any
     // intervening user activity even if the caret and text were restored.
-    let editing = ["set_value", "type", "select_text"].contains(plan.action)
+    let editing =
+      ["set_value", "type", "select_text"].contains(plan.action)
+      && !DevicePlan.permitsReviewClick(plan.request)
     var activity = ownedSample || (authorizedDesktop && editing) ? plan.activity : access.activity
     let el: ElementState
     var clicked = false

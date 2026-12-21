@@ -116,15 +116,16 @@ extension Desktop {
           elements: elements, observation: obs?.id))
     }
     for (key, mechanism) in [
-      ("scalar", kAXValueAttribute), (kAXExpandedAttribute, kAXExpandedAttribute),
+      ("booleanOnly", kAXValueAttribute), ("numberOnly", kAXValueAttribute),
+      ("optionOnly", kAXValueAttribute), (kAXExpandedAttribute, kAXExpandedAttribute),
       (kAXDisclosingAttribute, kAXDisclosingAttribute),
     ] {
       guard let ids = controls[key] else { continue }
-      let scalar = key == "scalar"
+      let scalar = mechanism == kAXValueAttribute
       var row = MacCapability.row(
         scalar ? "set_value" : "perform_action", mechanism,
         reason: blocked ?? missing, elements: ids, observation: obs?.id)
-      if scalar { row["limits"] = ["scalarOnly": 1] }
+      if scalar { row["limits"] = ["scalarOnly": 1, key: 1] }
       items.append(row)
     }
     guard let target else { return items }
@@ -152,7 +153,7 @@ extension Observation {
       guard (try? el.validate(editing: editing)) != nil else { continue }
       allow("list_actions")
       let ordinary = currentContext && !restrictedWrite && !PixelControl.sensitive(window.title)
-      if ordinary && el.catalog.setting != nil { allow("scalar") }
+      if ordinary, let setting = el.catalog.setting { allow(setting.capabilityLimit) }
       if ordinary, let command = el.catalog.command {
         allow("get_action_schema")
         if command.mechanism == kAXPressAction {
