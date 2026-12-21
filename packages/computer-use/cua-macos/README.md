@@ -62,6 +62,47 @@ node tools/toolchain/run.mjs --filter @agnes/cli build:mac-cua
 
 每次写入都要在 Mac 弹窗单独确认，确认窗口约 7 秒后关闭。文本单行最多 512 个 UTF-8 字节。只支持可验证的 AXTextArea 和 AXCheckBox，应用也可能拒绝后台操作。支持菜单栏“停止控制”和终端 Ctrl+C。若操作超时、窗口变化或结果不确定，请先手动核对目标，再重新观察或配对。程序不会自动重试写入。
 
+## 无模型回归测试
+
+从仓库根目录运行。先按[签名说明](scripts/RELEASE.md)配置调试签名，确认辅助功能与屏幕录制有效。首次运行或修改 Swift 后构建并打包。复用已打包的调试应用时跳过前两条命令。
+
+```sh
+mise exec -- node tools/toolchain/run.mjs --filter @agnes/cua-macos build:native --configuration debug
+mise exec -- node tools/toolchain/run.mjs --filter @agnes/cua-macos stage --configuration debug
+mise exec -- node tools/toolchain/run.mjs --filter @agnes/cua-macos test:document
+mise exec -- node tools/toolchain/run.mjs --filter @agnes/cua-macos test:actions
+```
+
+两个测试入口先验证包，使用临时目录和独立的 AppKit 样例，不替换已安装的应用，不启动模型，也不写入真实备忘录。测试期间保持桌面解锁、停留在当前空间，暂缓键鼠输入。不要并发运行两套窗口测试。
+
+- `test:document` 通过本机运行时和签名 Helper 只按一次新建按钮。核对新增窗口、重新观察、确认唯一的新空白编辑器，再写入随机标记。Helper 逐字读回后才返回成功。测试还会检查另一窗口仍有原草稿。
+- `test:actions` 包含上述专项。通用矩阵通过内存中的模拟 Helper 覆盖全部 24 个动作的文本和视觉请求、审核、传输、撤权和重复许可拒绝。macOS 模型接口只公开其中 20 个动作。下表区分真机样例和其他验证路径。
+
+| 动作 | 验证范围 |
+| --- | --- |
+| `capabilities`、`list_apps`、`find_apps`、`get_app`、`list_windows` | 签名 Helper 的能力查询、查找、绑定已运行的样例和枚举窗口 |
+| `capture`、`wait`、`list_actions`、`get_action_schema` | AX、截图、控件标注、树变化、超时、取消、动作与参数查询 |
+| `invoke`、`perform_action`、`click`、`set_value`、`select_text`、`type`、`key`、`scroll` | 在真实 AppKit 控件上执行，核对原生回执。快捷键限用菜单解析的新建命令，滚动通过 AX 滚动条验证 |
+| `show_window`、`focus_app` | 样例通道应拒绝。Swift 单测另测恢复、激活、提升和歧义分支。实际切换窗口需 Desktop 授权通道 |
+| `handoff` | Host 接管并进入等待用户状态，不向 Helper 发送写指令 |
+| `launch_app`、`mouse_move`、`drag`、`paste` | 通用协议覆盖，macOS 模型接口不提供，样例拒绝执行 |
+
+仅检查通用协议时无需 GUI 或调试包。
+
+```sh
+mise exec -- node tools/toolchain/run.mjs exec vitest run packages/computer-use/cua/test/action-matrix.test.ts --maxWorkers=1
+```
+
+### 手动确认的真实备忘录专项
+
+**此命令会新建一条真实笔记，可能同步至 iCloud。** 仅在本人同意后单次执行。先在备忘录保留一个主窗口，选中一条有文字且无敏感内容的笔记。关闭其他含敏感信息的窗口。不要把环境变量持久化。
+
+```sh
+AGH_CUA_NOTES_WRITE=create-one mise exec -- node tools/toolchain/run.mjs exec vitest run packages/distribution/test/mac-install.e2e.test.ts -t 'creates one attended Notes document' --maxWorkers=1
+```
+
+核对本机选择器中的启动进程，选择 `com.apple.Notes`。依次核对并确认新建和写入两次“允许一次”，每次约 7 秒内完成。此调试会话独立于 Desktop 对话授权。笔记内容为“AGH 电脑控制验收 ”加随机后缀，测试结束后保留。若出现 `CHECK_EFFECT` 或无法确定结果，先人工检查笔记，不要直接重跑。CI 禁用此项。
+
 ## 使用 Desktop 开发版
 
 完成上面的本机构建后，从仓库根目录运行以下命令。

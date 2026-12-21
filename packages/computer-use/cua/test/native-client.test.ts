@@ -1,10 +1,8 @@
 import { createHash } from 'node:crypto'
-import { PassThrough } from 'node:stream'
-import type { Call, LaunchSpec, WireFrame } from '@agnes/cua-contract'
-import { packet, parseJson } from '@agnes/cua-contract/wire'
+import type { Call, LaunchSpec } from '@agnes/cua-contract'
 import { describe, expect, it, vi } from 'vitest'
-import { binding, codec, proof } from '../src/native-client/codec.js'
-import { createNativeDial, type TrustedTransport } from '../src/native-client.js'
+import { codec } from '../src/native-client/codec.js'
+import { nativePeer, stop } from './native-peer.js'
 
 const spec: LaunchSpec = {
   platform: 'linux',
@@ -31,7 +29,6 @@ const ctx: Call = {
 }
 const signal = new AbortController().signal
 const key = Buffer.alloc(32, 42)
-const stop = { epoch: 1, cleanup: 'clear', inFlight: [] }
 const op = {
   operationId: 'op',
   grantRevision: 2,
@@ -40,176 +37,83 @@ const op = {
   argumentDigest: 'args',
   targetDigest: 'target',
 }
-type Request = Extract<WireFrame, { kind: 'request' }>
 
 function fixture(fault = '') {
-  const work = new PassThrough(),
-    control = new PassThrough()
-  const closed = vi.fn(() => {
-    work.end()
-    control.end()
-  })
-  let transcript: Buffer
-  let rx: ReturnType<typeof codec>, priority: ReturnType<typeof codec>
-  let seq = 0,
-    controlSeq = 0
-  const seen: string[] = []
-  const transport: TrustedTransport = {
-    role: 'execution',
-    verifiedPeer: spec,
-    contractSha256: 'b'.repeat(64),
-    pairingKey: Buffer.from(key),
-    allowedActions: ['capture', 'list_apps', 'launch_app'],
-    grantCurrent: () => fault !== 'revoked',
-    close: closed,
-    work: {
-      incoming: work,
-      send(bytes) {
-        const raw = bytes.subarray(4)
-        if (!rx) {
-          const { header, payload } = parseJson(raw) as Request
-          const challenge = 'c'.repeat(64)
-          const reply = (data: unknown) =>
-            work.write(
-              packet(
-                Buffer.from(
-                  JSON.stringify({
-                    kind: 'response',
-                    seq: header.seq,
-                    requestId: header.requestId,
-                    ok: true,
-                    payload: data,
-                  }),
-                ),
-              ),
-            )
-          if (header.seq === 1) {
-            transcript = binding(raw, challenge, spec)
-            reply({
-              challenge,
-              proof: proof(fault === 'auth' ? Buffer.alloc(32) : key, 'helper', transcript),
-            })
-          } else {
-            expect(payload).toEqual({ proof: proof(key, 'host', transcript) })
-            rx = codec(key, transcript, 'work', 'helper')
-            priority = codec(key, transcript, 'control', 'helper')
-            reply({ proof: proof(key, 'ready', transcript) })
-          }
-          return
+  return nativePeer(
+    spec,
+    ['capture', 'list_apps', 'launch_app'],
+    ({ header, payload }, reply) => {
+      switch (header.method) {
+        case 'probe':
+          reply([])
+          break
+        case 'prepare':
+          reply({
+            planId: 'plan',
+            planRevision: 'rev',
+            helperBuild: '1',
+            way: 'background',
+            mechanism: 'launch',
+            effects: [],
+            capabilityRevision: 2,
+            targetDigest: 'target',
+            argumentDigest: 'args',
+            basis: (payload as { basis: unknown }).basis,
+            expiresInMs: 30000,
+          })
+          break
+        case 'execute':
+          if (fault === 'pending-write') break
+          reply({
+            actionId: 'id',
+            effectId: 'ef',
+            operationId: 'op',
+            way: 'background',
+            mechanism: 'launch',
+            code: 'OK',
+            dispatch: 'sent',
+            effect: 'confirmed',
+            business: 'not_applicable',
+            cleanup: 'clear',
+            next: 'continue',
+          })
+          break
+        case 'discover':
+          if (fault !== 'hang') reply({ data: { apps: [] } })
+          break
+        case 'observe': {
+          const image = Buffer.alloc(131072, 9)
+          const sha256 = createHash('sha256').update(image).digest('hex')
+          reply({
+            chunk: {
+              index: fault === 'order' ? 1 : 0,
+              total: image.length + (fault === 'short' ? 1 : 0),
+              bytes: image.toString('base64'),
+              grantRevision: fault === 'grant' ? 1 : 2,
+              sha256: fault === 'digest' ? 'a'.repeat(64) : sha256,
+            },
+          })
+          reply({
+            data: {
+              mode: 'vision',
+              observation: 'obs',
+              target: 'w',
+              validForMs: 1000,
+              integrity: 'complete',
+              truncated: false,
+              frame: 'frame',
+              width: 100,
+              height: 100,
+              mime: 'image/png',
+              redacted: true,
+              imageRef: 'img',
+            },
+          })
         }
-        const { header, payload } = rx.open(raw) as Request
-        seen.push(header.method)
-        const reply = (data: unknown) =>
-          work.write(
-            rx.seal({
-              kind: 'response',
-              requestId: header.requestId,
-              seq: ++seq,
-              ok: true,
-              payload: data,
-            } as WireFrame),
-          )
-        switch (header.method) {
-          case 'open':
-            reply({ id: 'lease', connection: header.connection, epoch: 1, ttlMs: 15000 })
-            break
-          case 'probe':
-            reply([])
-            break
-          case 'prepare':
-            reply({
-              planId: 'plan',
-              planRevision: 'rev',
-              helperBuild: '1',
-              way: 'background',
-              mechanism: 'launch',
-              effects: [],
-              capabilityRevision: 2,
-              targetDigest: 'target',
-              argumentDigest: 'args',
-              basis: (payload as { basis: unknown }).basis,
-              expiresInMs: 30000,
-            })
-            break
-          case 'execute':
-            if (fault === 'pending-write') break
-            reply({
-              actionId: 'id',
-              effectId: 'ef',
-              operationId: 'op',
-              way: 'background',
-              mechanism: 'launch',
-              code: 'OK',
-              dispatch: 'sent',
-              effect: 'confirmed',
-              business: 'not_applicable',
-              cleanup: 'clear',
-              next: 'continue',
-            })
-            break
-          case 'discover':
-            if (fault === 'eof') work.end(Buffer.from([0, 0]))
-            else if (fault === 'gap')
-              work.write(
-                rx.seal({
-                  kind: 'event',
-                  topic: 'activity',
-                  epoch: 1,
-                  streamSeq: 2,
-                  payload: { leaseId: 'lease', active: true },
-                }),
-              )
-            else if (fault !== 'hang') reply({ data: { apps: [] } })
-            break
-          case 'observe': {
-            const image = Buffer.alloc(131072, 9)
-            const sha256 = createHash('sha256').update(image).digest('hex')
-            reply({
-              chunk: {
-                index: fault === 'order' ? 1 : 0,
-                total: image.length + (fault === 'short' ? 1 : 0),
-                bytes: image.toString('base64'),
-                grantRevision: fault === 'grant' ? 1 : 2,
-                sha256: fault === 'digest' ? 'a'.repeat(64) : sha256,
-              },
-            })
-            reply({
-              data: {
-                mode: 'vision',
-                observation: 'obs',
-                target: 'w',
-                validForMs: 1000,
-                integrity: 'complete',
-                truncated: false,
-                frame: 'frame',
-                width: 100,
-                height: 100,
-                mime: 'image/png',
-                redacted: true,
-                imageRef: 'img',
-              },
-            })
-          }
-        }
-      },
+      }
     },
-    control: {
-      incoming: control,
-      send(bytes) {
-        const { header } = priority.open(bytes.subarray(4)) as Request
-        seen.push(header.method)
-        const id = { requestId: header.requestId, seq: ++controlSeq }
-        control.write(
-          priority.seal(
-            header.method === 'cancel'
-              ? ({ ...id, kind: 'cancelAck', result: stop } as WireFrame)
-              : { ...id, kind: 'response', ok: true, payload: header.method === 'ping' ? {} : stop },
-          ),
-        )
-      },
-    },
-  }
-  return { dial: createNativeDial(async () => transport), closed, seen, transport }
+    fault,
+  )
 }
 describe('private native client', () => {
   it('fails before open on bad peer identity or key proof', async () => {

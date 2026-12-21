@@ -4,13 +4,22 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { Action, Call, LaunchSpec, ReadOp, WriteOp } from '@agnes/cua-contract'
+import type { Action, Basis, Call, LaunchSpec, ReadOp, ReadResult, WriteOp } from '@agnes/cua-contract'
 import { expect, it } from 'vitest'
 import { createProvider, macDevelopmentDial } from '../src/index.js'
 
 const dir = fileURLToPath(new URL(`../dist/native/darwin-${process.arch}/`, import.meta.url))
 const sha = (data: Buffer) => createHash('sha256').update(data).digest('hex')
 const stage = (name: string) => readFileSync(join(dir, 'staged', name))
+
+function verifyImage({ data, privateImage }: ReadResult) {
+  try {
+    expect(data).toMatchObject({ mime: 'image/png', redacted: true })
+    expect(privateImage?.slice(0, 4)).toEqual(Buffer.from([137, 80, 78, 71]))
+  } finally {
+    privateImage?.fill(0)
+  }
+}
 
 it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
   'runs the signed app against two isolated AppKit windows and verifies background changes',
@@ -34,7 +43,7 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
         protocol: 1,
       }
       const ticket = randomUUID()
-      const allowedActions: Action[] = [
+      const supported: Action[] = [
         'list_apps',
         'find_apps',
         'get_app',
@@ -49,19 +58,23 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
         'wait',
         'select_text',
         'type',
+        'key',
+        'scroll',
       ]
+      // Let these reach the sample helper so the client allowlist can't mask a missing refusal.
+      const unsupported: Action[] = ['launch_app', 'show_window', 'focus_app', 'mouse_move', 'drag', 'paste']
       const install = {
         app,
         contractSha256: m.contractSha256,
         helperBuild: m.helperBuild,
         manifestDigest: sha(raw),
         executableSha256: sha(readFileSync(join(app, 'Contents/MacOS/AGH Computer Use'))),
-        allowedActions,
+        allowedActions: [...supported, ...unsupported],
         grantCurrent: () => true,
         consume: (_: unknown, op: { token: string }) => op.token === ticket,
       }
       const signal = AbortSignal.timeout(25000)
-      const provider = createProvider(macDevelopmentDial(install))
+      const provider = createProvider(macDevelopmentDial(install, { kind: 'sample' }))
       await expect(provider.connect({ ...spec, manifestDigest: '0'.repeat(64) }, signal)).rejects.toThrow(
         'UNVERIFIED_HELPER',
       )
@@ -86,58 +99,124 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
           lease,
           grantRevision: 1,
           cancelEpoch: 0,
-          scopes: ['ax', 'som', 'vision'],
+          scopes: ['ax'],
           targetDigest: 'target',
           argumentDigest: 'args',
         }
-        const reader = (lease: typeof bound.lease) => (request: ReadOp) =>
-          conn.read({ ...bound, lease, operationId: randomUUID(), request }, signal).catch((e) => {
-            throw new Error('conn.read ' + request.action + ' ' + e.message)
-          })
+        const reader =
+          (lease: typeof bound.lease) =>
+          (request: ReadOp, scopes = bound.scopes) =>
+            conn.read({ ...bound, lease, scopes, operationId: randomUUID(), request }, signal).catch((e) => {
+              throw new Error(`conn.read ${request.action} ${e.message}`)
+            })
         const read = reader(lease)
+        const prepare = (request: WriteOp, basis: Basis, operationId = randomUUID()) =>
+          conn.prepare({ ...bound, operationId, request, basis }, signal).catch((e) => {
+            throw new Error(`conn.prepare ${request.action} ${e.message}`)
+          })
         async function discover(read: ReturnType<typeof reader>) {
           const apps = await read({ action: 'list_apps' })
-          if (!('apps' in apps.data) || apps.data.apps.length !== 1) throw new Error('No isolated app')
-          const query = apps.data.apps[0].label
+          if (!('apps' in apps.data)) throw new Error('No apps')
+          expect(apps.data.apps).toHaveLength(1)
+          const [sample] = apps.data.apps
+          if (!sample) throw new Error('Missing sample')
+          expect(sample.running).toBe(true)
+          const query = sample.label.toLowerCase()
           expect((await read({ action: 'find_apps', query })).data).toEqual(apps.data)
+          expect((await read({ action: 'find_apps', query: randomUUID() })).data).toEqual({ apps: [] })
           const selected = await read({
             action: 'get_app',
-            app: apps.data.apps[0].app,
+            app: sample.app,
             ensureRunning: false,
             interaction: 'background',
           })
           if (!('instance' in selected.data)) throw new Error('No instance')
+          expect(selected.data).toMatchObject({ started: false, needsWindow: false })
           const list = await read({ action: 'list_windows', instance: selected.data.instance })
           if (!('windows' in list.data)) throw new Error('No windows')
-          return list.data.windows
+          return { ...list.data, app: sample.app, instance: selected.data.instance }
         }
-        const windows = await discover(read)
+        const { windows, app: sampleApp, instance, snapshot } = await discover(read)
         expect(windows.map((w) => w.label).sort()).toEqual(['Sample A', 'Sample B'])
         const target = windows.find((w) => w.label === 'Sample A')?.target ?? ''
         const other = windows.find((w) => w.label === 'Sample B')?.target ?? ''
+        expect(target).not.toBe(other)
+        for (const w of windows)
+          expect(w).toMatchObject({ visibility: 'available', onCurrentSpace: 'unknown' })
+        const refreshed = await read({ action: 'list_windows', instance })
+        expect(refreshed.data).toMatchObject({
+          windows: expect.arrayContaining(
+            windows.map(({ label, target }) => expect.objectContaining({ label, target })),
+          ),
+        })
+        await expect(
+          read({ action: 'wait', condition: 'windows', instance, after: snapshot, timeoutMs: 200 }),
+        ).rejects.toThrow('DENIED')
         const caps = await conn.probe(lease, target, signal)
-        expect(caps.map((item) => item.action)).toEqual(expect.arrayContaining(allowedActions))
+        expect(new Set(caps.map((item) => item.action))).toEqual(new Set(supported))
+        expect(
+          caps
+            .filter((c) => c.action === 'capture')
+            .map((c) => c.variant)
+            .sort(),
+        ).toEqual(['ax', 'som', 'vision'])
+        expect(caps.filter((c) => c.action === 'wait').map((c) => c.variant)).toEqual(['tree'])
+        const installation = { kind: 'installation', identity: sampleApp, catalogRevision: 1 } as const
+        const background = { app: sampleApp, interaction: 'background' } as const
+        await expect(
+          prepare({ action: 'launch_app', ...background, newInstance: true }, installation),
+        ).rejects.toThrow('DENIED')
+        await expect(
+          prepare({ action: 'get_app', ...background, ensureRunning: true }, installation),
+        ).rejects.toThrow('DENIED')
+        await expect(read({ action: 'capture', mode: 'vision', target, maxEdge: 320 })).rejects.toThrow(
+          'DENIED',
+        )
+        const limited = await read({ action: 'capture', mode: 'ax', target, limit: 1 })
+        expect(limited.data).toMatchObject({
+          integrity: 'partial',
+          truncated: true,
+          limits: ['elements'],
+          elements: [{ role: 'AXWindow' }],
+        })
         const capture = async (target: string) => {
           const shot = await read({ action: 'capture', mode: 'ax', target })
           if (!('elements' in shot.data) || !shot.rev) throw new Error('No tree')
+          expect(shot.rev).toMatchObject({
+            bindingId: target,
+            grantRevision: bound.grantRevision,
+            controlEpoch: lease.epoch,
+            fenceEpoch: lease.epoch,
+          })
+          expect(shot.privateImage).toBeUndefined()
           return { ...shot.data, rev: shot.rev }
         }
         const before = await capture(target)
+        expect(before).toMatchObject({
+          integrity: 'complete',
+          truncated: false,
+          limits: [],
+          hasUnreadableElements: false,
+        })
+        const windowBasis = { kind: 'window', rev: { ...before.rev, observationSeq: 0 } } as const
+        await expect(prepare({ action: 'show_window', target }, windowBasis)).rejects.toThrow('DENIED')
+        await expect(prepare({ action: 'focus_app', target }, windowBasis)).rejects.toThrow('DENIED')
         const protectedTree = await capture(other)
         const text = before.elements.find((e) => e.role === 'AXTextArea')
-        expect(text).toBeDefined()
-        const run = async (tree: typeof before, request: WriteOp, content?: string) => {
-          const basis = {
-            kind: 'observation' as const,
-            observation: tree.observation,
-            rev: tree.rev,
-            validUntilTick: Math.ceil(performance.now() + 9000),
-          }
+        if (!text) throw new Error('Missing blank editor')
+        expect(text.textRef).toBeUndefined()
+        const basisFor = (tree: typeof before) => ({
+          kind: 'observation' as const,
+          observation: tree.observation,
+          rev: tree.rev,
+          validUntilTick: Math.ceil(performance.now() + 9000),
+        })
+        const planWrite = async (tree: typeof before, request: WriteOp, content?: string) => {
+          const basis = basisFor(tree)
           const operationId = randomUUID()
-          const plan = await conn.prepare({ ...bound, operationId, request, basis }, signal).catch((e) => {
-            throw new Error('conn.prepare ' + request.action + ' ' + e.message)
-          })
-          const op = {
+          const plan = await prepare(request, basis, operationId)
+          expect(plan).toMatchObject({ way: 'background', effects: [request.action] })
+          return {
             planId: plan.planId,
             planRevision: plan.planRevision,
             basis,
@@ -149,39 +228,53 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
             effectId: randomUUID(),
             ...(content ? { content } : {}),
           }
+        }
+        const run = async (tree: typeof before, request: WriteOp, content?: string) => {
+          const op = await planWrite(tree, request, content)
           const result = await conn.execute(lease, op, signal).catch((e) => {
-            throw new Error('conn.execute ' + request.action + ' ' + e.message)
+            throw new Error(`conn.execute ${request.action} ${e.message}`)
           })
           expect(result).toMatchObject({
             code: 'OK',
             effect: 'confirmed',
             dispatch: 'sent',
             cleanup: 'clear',
+            next: 'continue',
           })
-          await expect(
-            conn.execute(lease, op, signal).catch((e) => {
-              throw new Error('conn.execute ' + request.action + ' ' + e.message)
-            }),
-          ).rejects.toThrow()
+          await expect(conn.execute(lease, op, signal)).rejects.toThrow('INVALID_REQUEST')
         }
         const write = {
           action: 'set_value',
           target,
           observation: before.observation,
-          element: text?.element ?? '',
+          element: text.element,
           textRef: 'draft',
         } as const
         await run(before, write, 'Hello 👩🏽‍🔬\n世界')
         await expect(run(before, write, 'duplicate')).rejects.toThrow('STALE_TARGET')
         const after = await capture(target)
         const editor = after.elements.find((e) => e.role === 'AXTextArea')
-        expect(editor?.textRef).toBeTruthy()
-        await run(after, {
+        if (!editor?.textRef) throw new Error('Missing text reference')
+        const selection = {
           action: 'select_text',
           target,
           observation: after.observation,
-          element: editor?.element ?? '',
-          textRef: editor?.textRef ?? '',
+          element: editor.element,
+          selection: 'cursor_before',
+        } as const
+        await expect(prepare({ ...selection, textRef: randomUUID() }, basisFor(after))).rejects.toThrow(
+          'DENIED',
+        )
+        await run(after, { ...selection, textRef: editor.textRef })
+        const start = await capture(target)
+        const first = start.elements.find((e) => e.role === 'AXTextArea')
+        if (!first?.textRef) throw new Error('Missing text after moving cursor')
+        await run(start, {
+          action: 'select_text',
+          target,
+          observation: start.observation,
+          element: first.element,
+          textRef: first.textRef,
           selection: 'text',
         })
         const cursor = await capture(target)
@@ -210,33 +303,79 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
         const append = { ...typing, observation: insert.observation, element: focused.element }
         await expect(run(insert, append, '\t')).rejects.toThrow('DENIED')
         await run(insert, append, ' 确认✓')
-        const fresh = await capture(target)
-        const checkbox = fresh.elements.find((e) => e.role === 'AXCheckBox')
-        if (!checkbox) throw new Error('Missing checkbox')
-        await run(fresh, {
-          action: 'invoke',
-          target,
-          observation: fresh.observation,
-          element: checkbox.element,
-        })
         const checkBoxRef = (tree: typeof before) => {
           const box = tree.elements.find((e) => e.role === 'AXCheckBox')
           if (!box) throw new Error('Missing checkbox')
           return { target, observation: tree.observation, element: box.element }
         }
+        const fresh = await capture(target)
+        const oldRef = checkBoxRef(fresh)
+        const retired = await planWrite(fresh, { action: 'invoke', ...oldRef })
+        // A masked history frame must preserve the reviewed AX observation.
+        const history = await read({ action: 'capture', mode: 'vision', target, maxEdge: 320 }, [
+          'vision',
+          'historyScreenshots',
+        ])
+        verifyImage(history)
+        expect((await read({ action: 'list_actions', ...oldRef })).data).toMatchObject({
+          actions: [{ name: 'AXPress' }],
+        })
+        const renewed = await capture(target)
+        expect(renewed.rev.observationSeq).toBeGreaterThan(fresh.rev.observationSeq)
+        await expect(conn.execute(lease, retired, signal)).rejects.toThrow('STALE_TARGET')
+        await expect(read({ action: 'list_actions', ...oldRef })).rejects.toThrow('STALE_TARGET')
+        await run(renewed, { action: 'invoke', ...checkBoxRef(renewed) })
         const observed = await capture(target)
         const ref = checkBoxRef(observed)
+        const input = { ...ref, interaction: 'background' } as const
+        const plane = {
+          target,
+          observation: ref.observation,
+          space: 'relative',
+          interaction: 'background',
+        } as const
+        // Prepare only. The checkbox is not a scroll area and Cmd+A is never a creation shortcut.
+        const refusals: [WriteOp, 'DENIED' | 'STALE_TARGET'][] = [
+          [{ action: 'mouse_move', ...input }, 'STALE_TARGET'],
+          [
+            { action: 'drag', ...plane, from: [100, 100], to: [200, 200], button: 'left', durationMs: 200 },
+            'STALE_TARGET',
+          ],
+          [{ action: 'paste', ...input, format: 'text', textRef: 'draft' }, 'STALE_TARGET'],
+          [{ action: 'scroll', ...plane, point: [500, 500], deltaLinesX: 0, deltaLinesY: 1 }, 'STALE_TARGET'],
+          [{ action: 'key', ...input, key: 'a', modifiers: ['meta'] }, 'DENIED'],
+          [{ action: 'click', ...input, button: 'right', count: 1 }, 'DENIED'],
+          [{ action: 'click', ...input, button: 'left', count: 2 }, 'DENIED'],
+          [{ action: 'set_value', ...ref, value: true }, 'DENIED'],
+        ]
+        for (const [request, code] of refusals) {
+          await expect(prepare(request, basisFor(observed)), request.action).rejects.toThrow(code)
+        }
         const actions = await read({ action: 'list_actions', ...ref })
         if (!('actions' in actions.data)) throw new Error('Missing actions')
-        const { actionRef, schemaRevision } = actions.data.actions[0]
+        const [pressAction] = actions.data.actions
+        if (!pressAction) throw new Error('Missing AXPress')
+        const { actionRef, schemaRevision } = pressAction
+        await expect(read({ action: 'get_action_schema', ...ref, actionRef: randomUUID() })).rejects.toThrow(
+          'DENIED',
+        )
         const schema = await read({ action: 'get_action_schema', ...ref, actionRef })
-        expect(schema.data).toMatchObject({ name: 'AXPress', schemaRevision, actionRef })
+        expect(schema.data).toMatchObject({
+          name: 'AXPress',
+          schemaRevision,
+          actionRef,
+          schema: { type: 'object', additionalProperties: false },
+        })
         const press = { action: 'perform_action', ...ref, actionRef, schemaRevision } as const
         await expect(run(observed, { ...press, schemaRevision: randomUUID() })).rejects.toThrow('DENIED')
         await run(observed, press)
         const watcher = await conn.open({ ...call, lane: 'monitor' }, signal)
         const watch = reader(watcher)
-        const watching = (await discover(watch)).find((w) => w.label === 'Sample A')?.target ?? ''
+        await expect(watch({ action: 'get_app', ...background, ensureRunning: false })).rejects.toThrow(
+          'DENIED',
+        )
+        await expect(watch({ action: 'list_windows', instance })).rejects.toThrow('STALE_TARGET')
+        const watching = (await discover(watch)).windows.find((w) => w.label === 'Sample A')?.target ?? ''
         expect(watching).not.toBe(target)
         await expect(watch({ action: 'capture', mode: 'ax', target })).rejects.toThrow('STALE_TARGET')
         const prior = await watch({ action: 'capture', mode: 'ax', target: watching })
@@ -249,16 +388,20 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
           count: 1,
           interaction: 'background',
         })
-        const changed = await watch({
+        const watchTree = {
           action: 'wait',
           target: watching,
           after: prior.data.observation,
           condition: 'tree',
           timeoutMs: 1000,
-        })
+        } as const
+        const changed = await watch(watchTree)
         expect(changed.data).toMatchObject({ matched: true, changed: true, timedOut: false })
-        await conn.close(watcher, signal)
+        await expect(watch(watchTree)).rejects.toThrow('STALE_TARGET')
+        expect(await conn.close(watcher, signal)).toMatchObject({ cleanup: 'clear', inFlight: [] })
+        await expect(watch({ action: 'list_apps' })).rejects.toThrow('INVALID_REQUEST')
         const untouched = protectedTree.elements.find((e) => e.role === 'AXTextArea')
+        expect(untouched?.textRef).toBeTruthy()
         await expect(
           run(
             protectedTree,
@@ -271,13 +414,23 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
             'overwrite',
           ),
         ).rejects.toThrow('DENIED')
-        const image = await read({ action: 'capture', mode: 'som', target, maxEdge: 640 })
-        expect(image.privateImage?.slice(0, 4)).toEqual(Buffer.from([137, 80, 78, 71]))
-        image.privateImage?.fill(0)
-        const vision = await read({ action: 'capture', mode: 'vision', target, maxEdge: 640 })
+        const image = await read({ action: 'capture', mode: 'som', target, maxEdge: 640 }, [
+          'som',
+          'readPixels',
+          'publishModel',
+        ])
+        verifyImage(image)
+        expect(image.data).toMatchObject({
+          elements: expect.arrayContaining([expect.objectContaining({ role: 'AXCheckBox' })]),
+        })
+        const vision = await read({ action: 'capture', mode: 'vision', target, maxEdge: 640 }, [
+          'vision',
+          'readPixels',
+          'publishModel',
+        ])
+        verifyImage(vision)
+        expect(vision.data).toMatchObject({ integrity: 'partial' })
         expect(vision.data).not.toHaveProperty('elements')
-        expect(vision.privateImage?.slice(0, 4)).toEqual(Buffer.from([137, 80, 78, 71]))
-        vision.privateImage?.fill(0)
         if (!('observation' in vision.data)) throw new Error('Missing observation')
         await expect(
           read({
@@ -288,18 +441,57 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
             timeoutMs: 350,
           }),
         ).rejects.toThrow('STALE_TARGET')
+        // Cmd+N must resolve the sample's actual File menu item. No synthetic keystrokes.
+        const source = await capture(target)
+        const anchor = source.elements.find((e) => e.role === 'AXWindow')
+        if (!anchor) throw new Error('No window anchor')
+        await run(source, {
+          action: 'key',
+          target,
+          observation: source.observation,
+          element: anchor.element,
+          key: 'n',
+          modifiers: ['meta'],
+          interaction: 'background',
+        })
+        const added = await read({ action: 'list_windows', instance })
+        if (!('windows' in added.data)) throw new Error('No created window')
+        expect(added.data.windows.map((w) => w.label).sort()).toEqual(['Sample A', 'Sample B', 'Sample C'])
+        const created = added.data.windows.find((w) => w.label === 'Sample C')
+        if (!created) throw new Error('No new document')
+        const page = await capture(created.target)
+        expect(page.elements.some((e) => e.role === 'AXScrollArea')).toBe(true)
+        // The helper re-reads normalized AXValue and confirms both direction and destination.
+        await run(page, {
+          action: 'scroll',
+          target: created.target,
+          observation: page.observation,
+          space: 'relative',
+          point: [800, 500],
+          deltaLinesX: 0,
+          deltaLinesY: -1,
+          interaction: 'background',
+        })
         const current = await capture(target)
         const wait = { action: 'wait', target, after: current.observation, condition: 'tree' } as const
+        for (const condition of ['pixels', 'state', 'focus'] as const) {
+          await expect(read({ ...wait, condition, timeoutMs: 200 })).rejects.toThrow('STALE_TARGET')
+        }
+        await expect(
+          read({ ...wait, condition: 'stable', source: 'tree', quietMs: 100, timeoutMs: 200 }),
+        ).rejects.toThrow('DENIED')
         expect((await read({ ...wait, timeoutMs: 200 })).data).toMatchObject({
           changed: false,
           matched: false,
           timedOut: true,
         })
+        const revoked = await planWrite(current, { action: 'invoke', ...checkBoxRef(current) })
         const pending = expect(read({ ...wait, timeoutMs: 4000 })).rejects.toThrow('CANCELLED')
         await new Promise((resolve) => setTimeout(resolve, 100))
         const stop = await conn.interrupt({ leaseId: lease.id, epoch: 1 }, 'revoke', signal)
         await pending
-        expect(stop).toMatchObject({ cleanup: 'clear', inFlight: [] })
+        expect(stop).toMatchObject({ epoch: 1, cleanup: 'clear', inFlight: [] })
+        await expect(conn.execute(lease, revoked, signal)).rejects.toThrow('INVALID_REQUEST')
         await expect(capture(target)).rejects.toThrow()
         await conn.close(lease, signal)
       } finally {

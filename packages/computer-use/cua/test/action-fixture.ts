@@ -1,0 +1,348 @@
+import { createHash, randomUUID } from 'node:crypto'
+import type {
+  Action,
+  ActionVariant,
+  Basis,
+  Capability,
+  Data,
+  Execute,
+  Handoff,
+  LaunchSpec,
+  Plan,
+  ReadOp,
+  Request,
+  Rev,
+  WireFrame,
+} from '@agnes/cua-contract'
+import { syntheticCall, syntheticDesktop } from '@agnes/cua-testkit'
+import { createRuntime, digest } from '../src/index.js'
+import { nativePeer } from './native-peer.js'
+
+export const signal = new AbortController().signal
+export const content = '🪟'.repeat(1024)
+const spec: LaunchSpec = {
+  platform: 'darwin',
+  arch: 'arm64',
+  device: syntheticCall.device,
+  desktop: syntheticCall.desktop,
+  helperBuild: 'fixture',
+  manifestDigest: 'a'.repeat(64),
+  protocol: 1,
+}
+
+// These routes are expectations independent of isRead() and of the wire validator.
+export const routes = {
+  capabilities: 'probe',
+  list_apps: 'discover',
+  find_apps: 'discover',
+  get_app: 'discover',
+  launch_app: 'prepare',
+  list_windows: 'discover',
+  show_window: 'prepare',
+  focus_app: 'prepare',
+  capture: 'observe',
+  list_actions: 'observe',
+  get_action_schema: 'observe',
+  perform_action: 'prepare',
+  invoke: 'prepare',
+  set_value: 'prepare',
+  select_text: 'prepare',
+  mouse_move: 'prepare',
+  click: 'prepare',
+  drag: 'prepare',
+  scroll: 'prepare',
+  type: 'prepare',
+  paste: 'prepare',
+  key: 'prepare',
+  wait: 'observe',
+  handoff: 'park',
+} as const satisfies Record<Action, 'probe' | 'discover' | 'observe' | 'prepare' | 'park'>
+const actions = Object.keys(routes) as Action[]
+const mechanisms: Partial<Record<Action, string>> = {
+  show_window: 'AXMinimized',
+  focus_app: 'AXRaise',
+  key: 'AXPress',
+  scroll: 'AXValue',
+  invoke: 'AXPress',
+  perform_action: 'AXPress',
+  set_value: 'AXValue',
+  select_text: 'AXSelectedTextRange',
+  type: 'AXSelectedText',
+  click: 'AXPress',
+}
+type Variant = ActionVariant[keyof ActionVariant]
+type Frame = Extract<WireFrame, { kind: 'request' }>
+export type View = 'text' | 'vision'
+
+function revision(target: string, observationSeq: number): Rev {
+  return {
+    bindingId: target,
+    desktopEpoch: 1,
+    controlEpoch: syntheticCall.cancelEpoch,
+    grantRevision: 1,
+    targetRevision: 1,
+    geometryRevision: 1,
+    fenceEpoch: syntheticCall.cancelEpoch,
+    observationSeq,
+    routeRevision: 1,
+  }
+}
+
+function basisFor(r: Request, observation: string): Basis | undefined {
+  if ('app' in r) return { kind: 'installation', identity: r.app, catalogRevision: 1 }
+  if ('instance' in r && r.instance)
+    return { kind: 'instance', instance: r.instance, startedAt: 'start', desktopEpoch: 1 }
+  if (r.action === 'focus_app' || (r.action === 'show_window' && 'target' in r))
+    return { kind: 'window', rev: revision(r.target, 0) }
+  if ('observation' in r || 'frame' in r)
+    return {
+      kind: 'observation',
+      observation,
+      rev: revision(r.target, 1),
+      validUntilTick: Math.ceil(performance.now()) + 10000,
+    }
+}
+
+export function workspace() {
+  const app = { app: randomUUID(), label: '编辑器', running: true, identityStrength: 'strong' } as const
+  const instance = randomUUID()
+  const target = randomUUID()
+  const action = {
+    actionRef: randomUUID(),
+    name: 'Expand',
+    schemaRevision: randomUUID(),
+    risk: 'ordinary',
+  } as const
+  const tree = {
+    hasUnreadableElements: false,
+    limits: [],
+    elements: [
+      {
+        element: randomUUID(),
+        label: 'Details',
+        role: 'AXButton',
+        enabled: true,
+        actions: [action.actionRef],
+      },
+      {
+        element: randomUUID(),
+        label: 'Draft',
+        role: 'AXTextArea',
+        enabled: true,
+        actions: [],
+        textRef: randomUUID(),
+      },
+    ],
+  }
+  const pixels = {
+    frame: randomUUID(),
+    focusRef: randomUUID(),
+    imageRef: randomUUID(),
+    redacted: true,
+    mime: 'image/png',
+  } as const
+  const observation = randomUUID()
+  function read(r: ReadOp): Data {
+    switch (r.action) {
+      case 'list_apps':
+      case 'find_apps':
+        return { apps: [app] }
+      case 'get_app':
+        return { instance, started: false, needsWindow: false }
+      case 'list_windows':
+        return {
+          snapshot: randomUUID(),
+          windows: [
+            {
+              target,
+              label: 'Draft',
+              visibility: 'visible',
+              onCurrentSpace: true,
+              focused: true,
+              geometryRevision: 1,
+            },
+          ],
+        }
+      case 'capture': {
+        const base = {
+          target,
+          observation,
+          validForMs: 10000,
+          integrity: 'complete',
+          truncated: false,
+        } as const
+        if (r.mode === 'ax') return { ...base, mode: r.mode, ...tree }
+        const image = { ...pixels, width: r.maxEdge ?? 1456, height: 8 }
+        return r.mode === 'vision'
+          ? { ...base, mode: r.mode, ...image }
+          : { ...base, mode: r.mode, ...tree, ...image }
+      }
+      case 'list_actions':
+        return { actions: [action] }
+      case 'get_action_schema':
+        return { ...action, schema: { type: 'object', additionalProperties: false } }
+      case 'wait':
+        return { matched: false, timedOut: true, changed: false }
+      case 'capabilities':
+        throw new Error('Expected a probe')
+    }
+  }
+  return { read, observation, target, field: tree.elements[1]?.element }
+}
+
+// Every row forks the same synthetic desktop snapshot. A successful mutation cannot
+// leave a later row using a reference invalidated by that mutation.
+export async function scenario(
+  world: ReturnType<typeof workspace>,
+  view: View,
+  request: Request,
+  variant?: Variant,
+) {
+  const { action } = request
+  const route = action === 'get_app' && request.ensureRunning ? 'prepare' : routes[action]
+  const call = { ...syntheticCall, toolUseId: randomUUID() }
+  const { ports, state } = syntheticDesktop(call)
+  const basis = basisFor(request, world.observation)
+  const way = action === 'show_window' || action === 'focus_app' ? 'focus' : 'background'
+  const mechanism = mechanisms[action] ?? 'fixture'
+  const cap = {
+    action,
+    ...(variant ? { variant } : {}),
+    way,
+    mechanism,
+    backend: 'macos',
+    status: 'supported',
+    canRequest: true,
+    canExecute: true,
+    limits: {},
+  } as Capability
+  const effects = action === 'show_window' ? [action, 'focus_app'] : [action]
+  const scopes =
+    action === 'capture' && request.mode !== 'ax' ? [request.mode, 'readPixels', 'publishModel'] : ['ax']
+  const binding = {
+    argumentDigest: digest(request),
+    targetDigest: digest(basis ?? action),
+    operationId: randomUUID(),
+  }
+  const { basis: _, ...defaults } = state.facts
+  state.facts = {
+    ...defaults,
+    ...binding,
+    ...(basis ? { basis } : {}),
+    view,
+    admitted: actions,
+    readModes: scopes,
+    allowClipboard: action === 'paste',
+  }
+  state.subject = { ...state.subject, ...binding, effects, risk: 'ordinary' }
+  if (state.grant.access !== 'granted') throw new Error('Expected test grant')
+  state.grant = { ...state.grant, scope: { ...state.grant.scope, readModes: scopes } }
+
+  const frames: Frame[] = []
+  const parked: Handoff[] = []
+  const resolved: string[] = []
+  const images: Uint8Array[] = []
+  const options = { caps: [cap], content, partial: false }
+  const output = route === 'observe' || route === 'discover' ? world.read(request as ReadOp) : undefined
+  const readback =
+    action === 'get_app' || action === 'launch_app'
+      ? { instance: randomUUID(), started: true, needsWindow: false }
+      : {
+          changed: true,
+          actualEffects: effects,
+          observationInvalidated: true,
+          verification: 'confirmed' as const,
+        }
+  ports.readback = async () => readback
+  ports.resolveContent = async (_, ref) => {
+    resolved.push(ref)
+    return options.content
+  }
+  ports.park = async (_, record) => {
+    parked.push(record)
+    return { handoffId: record.id }
+  }
+  ports.publish = async (_, raw) => {
+    if (raw.privateImage) images.push(raw.privateImage)
+    return raw.data
+  }
+
+  const peer = nativePeer(spec, actions, (frame, reply) => {
+    frames.push(frame)
+    switch (frame.header.method) {
+      case 'probe':
+        reply(options.caps)
+        break
+      case 'discover':
+      case 'observe': {
+        if (action === 'capture' && request.mode !== 'ax') {
+          const bytes = Buffer.from('synthetic pixels')
+          reply({
+            chunk: {
+              index: 0,
+              total: bytes.length,
+              bytes: bytes.toString('base64'),
+              grantRevision: 1,
+              sha256: createHash('sha256').update(bytes).digest('hex'),
+            },
+          })
+        }
+        reply({ data: output, ...(action === 'capture' ? { rev: revision(request.target, 1) } : {}) })
+        break
+      }
+      case 'prepare':
+        if (!basis) throw new Error('Missing plan binding')
+        reply({
+          planId: randomUUID(),
+          planRevision: randomUUID(),
+          basis,
+          helperBuild: spec.helperBuild,
+          capabilityRevision: 1,
+          way,
+          mechanism,
+          effects,
+          targetDigest: binding.targetDigest,
+          argumentDigest: binding.argumentDigest,
+          expiresInMs: 5000,
+        } satisfies Plan)
+        break
+      case 'execute': {
+        const { actionId, effectId, operationId } = frame.payload as Execute
+        reply({
+          actionId,
+          effectId,
+          operationId,
+          way,
+          mechanism,
+          dispatch: 'sent',
+          business: 'not_applicable',
+          cleanup: 'clear',
+          ...(options.partial
+            ? { code: 'PARTIAL', effect: 'partial', next: 'stop' }
+            : { code: 'OK', effect: 'confirmed', next: 'continue' }),
+        })
+        break
+      }
+      default:
+        throw new Error('Unexpected method')
+    }
+  })
+  const conn = await peer.dial(spec, signal)
+  const runtime = createRuntime(ports, conn)
+  return {
+    runtime,
+    call,
+    state,
+    options,
+    route,
+    basis,
+    cap,
+    frames,
+    parked,
+    resolved,
+    images,
+    scopes,
+    output,
+    readback,
+  }
+}

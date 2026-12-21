@@ -5,7 +5,7 @@
   final class SampleWindow: NSWindow {
     private var created: SampleWindow?
 
-    @objc private func newDocument(_ sender: NSButton) {
+    @objc func newDocument(_ sender: Any) {
       let window = SampleWindow("Sample C", 120)
       created = window
       window.makeKeyAndOrderFront(nil)
@@ -16,7 +16,7 @@
     let toggle = NSButton(checkboxWithTitle: "Reviewed", target: nil, action: nil)
     init(_ name: String, _ offset: CGFloat) {
       super.init(
-        contentRect: NSRect(x: 90 + offset, y: 100 + offset, width: 360, height: 160),
+        contentRect: NSRect(x: 90 + offset, y: 100 + offset, width: name == "Sample C" ? 560 : 360, height: 160),
         // Standard zoom controls can publish detached AX groups while the OS
         // builds its tiling menu. This fixture only needs document controls.
         styleMask: [.titled], backing: .buffered, defer: false)
@@ -35,6 +35,16 @@
         button.frame = NSRect(x: 200, y: 10, width: 145, height: 32)
         contentView?.addSubview(button)
       }
+      if name == "Sample C" {
+        let scroll = NSScrollView(frame: NSRect(x: 365, y: 10, width: 180, height: 140))
+        scroll.scrollerStyle = .legacy
+        scroll.hasVerticalScroller = true
+        let page = NSView(frame: NSRect(x: 0, y: 0, width: 140, height: 1140))
+        scroll.documentView = page
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 1000))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        contentView?.addSubview(scroll)
+      }
       orderBack(nil)
     }
   }
@@ -44,6 +54,14 @@
     app.setActivationPolicy(.regular)
     app.finishLaunching()
     let windows = [SampleWindow("Sample A", 0), SampleWindow("Sample B", 60)]
+    let menu = NSMenu()
+    menu.addItem(withTitle: "Sample", action: nil, keyEquivalent: "").submenu = NSMenu()
+    let file = NSMenu(title: "File")
+    file.addItem(
+      withTitle: "New Document", action: #selector(SampleWindow.newDocument(_:)), keyEquivalent: "n"
+    ).target = windows[0]
+    menu.addItem(withTitle: "File", action: nil, keyEquivalent: "").submenu = file
+    app.mainMenu = menu
     let owner = getppid()
     guard owner > 1 else { exit(1) }
     Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { _ in
