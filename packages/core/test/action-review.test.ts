@@ -66,7 +66,10 @@ async function run(scenario: string, denial = 'private-failure-detail') {
       grants++
       return true
     },
-    recheck: async () => (scenario === 'drift' ? { ...ready, planRevision: 'changed' } : prepared),
+    recheck: async () => {
+      if (scenario === 'recheck') throw new Error(denial)
+      return scenario === 'drift' ? { ...ready, planRevision: 'changed' } : prepared
+    },
     commitCheck: () => scenario !== 'revoked',
     issuePermit: async (_, proof) => {
       proofs.push(proof)
@@ -209,19 +212,28 @@ it.each([
   ['UNAVAILABLE', /unavailable.*stop/i],
   ['TIMEOUT', /timed out.*stop/i],
   ['UNKNOWN_OUTCOME', /verify.*do not repeat/i],
-  ['private-failure-detail', /stop/i],
-] as const)('gives safe recovery guidance for %s without dispatch', async (code, hint) => {
-  const r = await run('deny', code)
-  expect(r.result).toMatchObject({ isError: true })
-  const feedback = JSON.stringify(r.result)
-  expect(feedback).toMatch(hint)
-  expect(feedback).not.toMatch(/private-failure-detail|pairing/i)
-  expect(r.grants).toBe(0)
-  expect(r.approvals).toEqual([])
-  expect(r.intent).toBeUndefined()
-  expect(r.proofs).toEqual([])
-  expect(r.sent).toEqual([])
-})
+  ['private-failure-detail', /stop/i, /check the target again/i],
+  ['USER_BUSY private-failure-detail', /stop/i, /check the target again/i],
+] as const)(
+  'gives safe recovery guidance for %s without dispatch',
+  async (code, hint, recheckHint = hint) => {
+    for (const phase of ['deny', 'recheck']) {
+      const r = await run(phase, code)
+      expect(r.result).toMatchObject({
+        isError: true,
+        code: phase === 'deny' ? 'ACTION_REVIEW_DENIED' : 'STALE_REVIEW',
+      })
+      const feedback = JSON.stringify(r.result)
+      expect(feedback).toMatch(phase === 'deny' ? hint : recheckHint)
+      expect(feedback).not.toMatch(/private-failure-detail|pairing/i)
+      expect(r.grants).toBe(0)
+      expect(r.approvals).toEqual(phase === 'deny' ? [] : [ready.summary])
+      expect(r.intent).toBeUndefined()
+      expect(r.proofs).toEqual([])
+      expect(r.sent).toEqual([])
+    }
+  },
+)
 
 it('binds a visible draft from the same assistant message to the current direct input', async () => {
   const { sources } = await run('draft')

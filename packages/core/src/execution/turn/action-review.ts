@@ -135,9 +135,12 @@ const reviewHints = new Map([
   ],
 ])
 class ReviewRefusal extends Error {}
-export function actionReviewFeedback(error: unknown) {
+export function actionReviewFeedback(error: unknown, phase: 'prepare' | 'recheck') {
   const hint = error instanceof ReviewRefusal ? reviewHints.get(error.message) : undefined
-  return hint ?? 'Action review failed before dispatch. Stop. Do not infer that the target app denied access.'
+  if (hint) return hint
+  return phase === 'recheck'
+    ? 'Action changed. Check the target again.'
+    : 'Action review failed before dispatch. Stop. Do not infer that the target app denied access.'
 }
 
 function stale(): never {
@@ -308,15 +311,19 @@ export async function prepareAction(s: SessionImpl, call: PlannedCall, signal: A
       }
     },
     async recheck() {
+      alive()
+      let fresh: ActionReady
       try {
+        fresh = await port.recheck(identity, ready.reviewId, signal)
+      } catch (error) {
         alive()
-        const fresh = await port.recheck(identity, ready.reviewId, signal)
-        alive()
-        if (canonicalJson(ready) !== canonicalJson(fresh)) stale()
-        validate(ready, call, s.d.clock())
-      } catch {
+        const code = error instanceof Error ? error.message : undefined
+        if (typeof code === 'string' && reviewHints.has(code)) throw new ReviewRefusal(code)
         stale()
       }
+      alive()
+      if (canonicalJson(ready) !== canonicalJson(fresh)) stale()
+      validate(ready, call, s.d.clock())
     },
     commitCheck,
     async bind(

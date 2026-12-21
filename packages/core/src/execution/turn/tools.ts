@@ -466,7 +466,7 @@ export async function approveAndExecute(
             s,
             call.toolUseId,
             'ACTION_REVIEW_DENIED',
-            actionReviewFeedback(error),
+            actionReviewFeedback(error, 'prepare'),
             decisionId,
           ),
         }
@@ -995,13 +995,13 @@ export async function approveAndExecute(
     if (action) {
       try {
         await action.recheck()
-      } catch {
+      } catch (error) {
         return {
           result: await refuse(
             s,
             call.toolUseId,
             'STALE_REVIEW',
-            'Action changed. Check the target again.',
+            actionReviewFeedback(error, 'recheck'),
             decisionId,
             settled(),
           ),
