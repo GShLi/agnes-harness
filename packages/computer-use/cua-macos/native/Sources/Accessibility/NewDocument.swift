@@ -113,7 +113,8 @@ struct NewDocument {
     guard let previous = app.read(kAXWindowsAttribute) as? [AXUIElement],
       previous.contains(where: { CFEqual($0, window.ax) })
     else { throw Refusal.stale }
-    let priorDocument = window.ax.read(kAXDocumentAttribute) as? String
+    let priorDocument = try window.ax.checkedRead(kAXDocumentAttribute) as? String
+    let priorRows = priorDocument == nil ? DocumentRows.before(observation) : nil
     try beforeSend()
     guard AXUIElementPerformAction(node, kAXPressAction as CFString) == .success else {
       return nil
@@ -126,12 +127,13 @@ struct NewDocument {
         focused.belongs(to: window.owner.pid),
         let created = try? CreatedEditor(
           window: WindowIdentity(WindowRef(owner: window.owner, ax: focused)), editor: editor,
-          activity: activity, revision: observation.revision),
+          activity: activity, revision: observation.revision,
+          rows: CFEqual(focused, window.ax) ? priorRows?.inserted(in: window) : nil),
         created.current(activity),
         (CFEqual(focused, window.ax) || !previous.contains(where: { CFEqual($0, focused) })),
         Self.changed(
           newWindow: !CFEqual(focused, window.ax), before: priorDocument,
-          after: created.document)
+          after: created.document) || (created.document == nil && created.rows != nil)
       {
         guard let windows = app.read(kAXWindowsAttribute) as? [AXUIElement],
           windows.contains(where: { CFEqual($0, focused) })
@@ -157,24 +159,30 @@ struct CreatedEditor {
   let activity: Int
   let revision: [String: Int]
   let document: String?
+  let rows: DocumentRows?
   let expires = ContinuousClock.now + .seconds(60)
 
-  init(window: WindowIdentity, editor: AXUIElement, activity: Int, revision: [String: Int]) {
+  init(window: WindowIdentity, editor: AXUIElement, activity: Int, revision: [String: Int],
+       rows: DocumentRows?) throws {
     self.window = window
     self.editor = editor
     self.activity = activity
     self.revision = revision
-    document = window.window.ax.read(kAXDocumentAttribute) as? String
+    self.rows = rows
+    document = try window.window.ax.checkedRead(kAXDocumentAttribute) as? String
   }
 
   func current(_ activity: Int) -> Bool {
     let w = window.window
     let app = AXUIElementCreateApplication(w.owner.pid)
     var writable = DarwinBoolean(false)
+    do {
+      guard try w.ax.checkedRead(kAXDocumentAttribute) as? String == document,
+        rows?.current(in: w) != false else { return false }
+    } catch { return false }
     return .now < expires && self.activity == activity && (try? window.check()) != nil
       && app.same(kAXFocusedWindowAttribute, w.ax)
       && app.same(kAXFocusedUIElementAttribute, editor)
-      && (w.ax.read(kAXDocumentAttribute) as? String) == document
       && editor.belongs(to: w.owner.pid) && editor.same(kAXWindowAttribute, w.ax)
       && editor.read(kAXRoleAttribute) as? String == kAXTextAreaRole
       && (try? editor.subrole() != kAXSecureTextFieldSubrole) == true

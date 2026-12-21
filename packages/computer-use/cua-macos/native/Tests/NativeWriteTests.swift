@@ -11,6 +11,14 @@ final class NativeWriteTests: XCTestCase {
   }
 
   func testNewDocumentNeedsAnExactKnownConsequenceAndOneShortcut() throws {
+    let prior = [1, 2]
+    XCTAssertTrue(DocumentRows.provesInsertion(prior, [3, 1, 2], selected: [3]))
+    XCTAssertFalse(DocumentRows.provesInsertion(prior, [1, 2], selected: [2]))
+    XCTAssertFalse(DocumentRows.provesInsertion(prior, [3, 1, 2], selected: [2]))
+    XCTAssertFalse(DocumentRows.provesInsertion(prior, [3, 1, 2], selected: [3, 1]))
+    XCTAssertFalse(DocumentRows.provesInsertion(prior, [3, 1, 2, 4], selected: [3]))
+    XCTAssertFalse(DocumentRows.provesInsertion(prior, [3, 1, 4], selected: [3]))
+    XCTAssertFalse(DocumentRows.provesInsertion(prior, [3, 1, 1], selected: [3]))
     // An editor newly visible in a partial snapshot does not prove a new document.
     XCTAssertFalse(NewDocument.changed(newWindow: false, before: nil, after: nil))
     XCTAssertFalse(NewDocument.changed(newWindow: false, before: "same", after: "same"))

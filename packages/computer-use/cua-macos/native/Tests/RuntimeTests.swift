@@ -208,6 +208,11 @@ final class RuntimeTests: XCTestCase {
         process: process, ownedSample: false, build: "test",
         access: fence, key: SymmetricKey(size: .bits256), model: true, authorizedDesktop: true)
       _ = try desktop.discover(["action": "list_windows", "instance": desktop.instance])
+      if ProcessInfo.processInfo.environment["AGH_CUA_NOTES_NO_WINDOW"] == "1" {
+        XCTAssertTrue(desktop.windows.isEmpty)
+        XCTAssertTrue(desktop.observations.isEmpty)
+        return
+      }
       let target = try XCTUnwrap(desktop.windows.keys.first)
       let request: Object = [
         "action": "capture", "mode": "ax", "target": target, "depth": 4, "limit": 45,
@@ -224,6 +229,9 @@ final class RuntimeTests: XCTestCase {
         })
       _ = try NewDocument(button, shortcut: false)
       XCTAssertTrue(observation.elements.contains { $0.control.role == kAXTextAreaRole })
+      if observation.window.window.ax.read(kAXDocumentAttribute) == nil {
+        XCTAssertNotNil(DocumentRows.before(observation))
+      }
     }
 
     @MainActor
