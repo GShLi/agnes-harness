@@ -29,7 +29,9 @@ const hash = (value: string | Buffer) => createHash('sha256').update(value).dige
 
 // Real Desktop socket, signing, admission, grant and permit. The native peer
 // and OS effects are synthetic so these cases never touch another application.
-it.skipIf(process.platform !== 'darwin').each(['running', 'launch', 'cancel', 'lost', 'readback', 'stale'])(
+it
+  .skipIf(process.platform !== 'darwin')
+  .each(['running', 'launch', 'resume', 'cancel', 'lost', 'readback', 'stale'])(
   'binds get_app to one approved selection (%s)',
   async (scenario) => {
     const home = mkdtempSync(join(tmpdir(), 'agh-launch-'))
@@ -59,6 +61,7 @@ it.skipIf(process.platform !== 'darwin').each(['running', 'launch', 'cancel', 'l
       const [pipe, peer] = duplexPair()
       const offer = JSON.stringify({
         protocol: 3,
+        resume: scenario === 'resume' || undefined,
         challenge: hash(randomUUID()),
         apps: [{ name: 'Editor', bundle: 'org.editor', strong: true, running, identity: hash('installed') }],
       })
@@ -87,7 +90,10 @@ it.skipIf(process.platform !== 'darwin').each(['running', 'launch', 'cancel', 'l
       await redeem(
         running
           ? 'agh-desktop-v3|' + hash(offer) + '|0|app'
-          : 'agh-desktop-select-v3|' + hash(offer) + '|0|app|Editor',
+          : (scenario === 'resume' ? 'agh-resume-v1|' : '') +
+              'agh-desktop-select-v3|' +
+              hash(offer) +
+              '|0|app|Editor',
         selection.signature,
       )
       await (await pending)()
@@ -220,7 +226,11 @@ it.skipIf(process.platform !== 'darwin').each(['running', 'launch', 'cancel', 'l
       expect(result).toMatchObject({
         ok: true,
         phase: scenario === 'running' ? 'read' : 'write',
-        data: { instance: 'instance', started: scenario === 'launch', needsWindow: true },
+        data: {
+          instance: 'instance',
+          started: scenario === 'launch' || scenario === 'resume',
+          needsWindow: true,
+        },
       })
       expect(await run(get)).toMatchObject({ phase: 'read', data: { started: false } })
       expect(launches).toBe(scenario === 'running' ? 0 : 1)

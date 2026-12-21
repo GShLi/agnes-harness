@@ -120,10 +120,12 @@ extension WindowPlan {
         // Consume the signed plan, but never reserve an input slot or upgrade
         // a stale no-op into a write.
         try access.check(lease, epoch)
-        guard try resolve() == .satisfied, deadline > .now, access.activity == activity
+        try access.checkInput(activity)
+        guard try resolve() == .satisfied, deadline > .now
         else { throw Refusal.stale }
         try Task.checkCancellation()
         try access.check(lease, epoch)
+        try access.checkInput(activity)
         attempt.focusChanged = false
         attempt.onCurrentSpace = true
         let code = action == "focus_app" ? "ALREADY_ACTIVE" : "ALREADY_APPLIED"
@@ -147,6 +149,9 @@ extension WindowPlan {
       }
       if error is CancellationError || (try? access.check(lease, epoch)) == nil {
         return receipt("CANCELLED", "not_sent", "not_attempted", "stop")
+      }
+      if error is UserBusy || error is InputYield {
+        return receipt("USER_BUSY", "not_sent", "not_attempted", "wait_user")
       }
       return receipt("STALE_TARGET", "not_sent", "not_attempted", "reobserve")
     }

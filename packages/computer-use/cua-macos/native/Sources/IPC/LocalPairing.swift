@@ -25,9 +25,24 @@
       let client = URL(fileURLWithPath: String(cString: buffer))
       let candidates = ProcessRef.running().filter { $0.pid != parent && $0.pid != getpid() }
       guard model || !candidates.isEmpty else { throw Refusal.unavailable }
+      // Reserve only once the local decision arrives, before any approved
+      // launch. Pass the same descriptor into the authenticated session.
+      // Never hold the login lock while the user decides. Refuse a decision
+      // made before a different helper recorded a new takeover.
+      let pendingResume = try LoginLock.pendingResume()
+      var reservation: LoginLock?
+      var peer: pid_t?
+      func reserve() throws {
+        if reservation == nil { reservation = try LoginLock() }
+        guard let reservation, reservation.current else { throw Refusal.stale }
+        try reservation.marker.validate(pendingResume)
+      }
       let selection: DesktopApproval.Selection
       if desktop && model {
-        selection = try DesktopApproval.select(candidates) {
+        selection = try DesktopApproval.select(
+          candidates, resume: !pendingResume.isEmpty, verified: { peer = $0 }
+        ) {
+          try reserve()
           try demand(getppid() == parent && desktopAvailable() && Permissions.probe().ready)
         }
       } else {
@@ -61,11 +76,14 @@
         guard alert.runModal() == .alertSecondButtonReturn, picker.indexOfSelectedItem > 0,
           getppid() == parent, desktopAvailable()
         else { throw Refusal.forbidden }
+        try reserve()
         selection = .running(candidates[picker.indexOfSelectedItem - 1])
       }
       guard getppid() == parent, desktopAvailable(), Permissions.probe().ready else {
         throw Refusal.forbidden
       }
+      guard let reservation, reservation.current else { throw Refusal.unavailable }
+      let desktopPID = peer
       let target: NSRunningApplication?
       let pending: DesktopLaunch?
       let bundle: String
@@ -90,8 +108,9 @@
       try ready.close()
       DispatchQueue.global().async {
         do {
-          try DiagnosticSession.run(
-            target: target, bootstrap: bootstrap, model: model, authorizedDesktop: desktop && model,
+          try DiagnosticSession.serve(
+            reservation: reservation, desktopPID: desktopPID, target: target,
+            bootstrap: bootstrap, model: model, authorizedDesktop: desktop && model,
             pending: pending)
         } catch { exit(77) }
       }

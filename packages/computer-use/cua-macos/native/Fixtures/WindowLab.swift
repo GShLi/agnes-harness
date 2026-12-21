@@ -1,6 +1,6 @@
 import AppKit
 
-// A disposable AppKit document. The parent can request one minimization via
+// A disposable AppKit document. The parent can request a label change and minimization via
 // stdin. Only the caller under test can restore the window, through AX.
 let app = NSApplication.shared
 app.setActivationPolicy(.regular)
@@ -38,7 +38,16 @@ window.makeKey()
 DispatchQueue.main.async {
   notify(1)
   DispatchQueue.global().async {
-    guard FileHandle.standardInput.readData(ofLength: 1) == Data([1]) else { exit(1) }
+    var command = FileHandle.standardInput.readData(ofLength: 1)
+    if command == Data([2]) {
+      DispatchQueue.main.async {
+        label.stringValue = "External fixture update"
+        label.setAccessibilityLabel("External fixture update")
+        notify(4)
+      }
+      command = FileHandle.standardInput.readData(ofLength: 1)
+    }
+    guard command == Data([1]) else { exit(1) }
     DispatchQueue.main.async { window.miniaturize(nil) }
     guard FileHandle.standardInput.readData(ofLength: 1) == Data([2]) else { exit(1) }
     DispatchQueue.main.async {

@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, createPublicKey, verify } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createConnection, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -297,6 +297,29 @@ it('binds saved approvals to verified identities, mode and actor, and rejects la
   stopped.commit()
   expect(await stopped.openOnce('a'.repeat(64))).toEqual({ error: 'ACCESS_CANCELLED' })
   expect(await reopened.authorize(request('new', true, 'other'), signal)).toHaveProperty('error')
+  const resume = request('new')
+  resume.offer = JSON.stringify({ ...JSON.parse(resume.offer), resume: true })
+  expect(await reopened.authorize(resume, signal)).toEqual({ error: 'ACCESS_CANCELLED' })
+  term = 'session'
+  const retry = request('new')
+  retry.offer = JSON.stringify({ ...JSON.parse(retry.offer), resume: true })
+  const fresh = await reopened.authorize(retry, signal)
+  expect(fresh).toHaveProperty('signature')
+  const key = createPublicKey({
+    format: 'jwk',
+    key: { kty: 'OKP', crv: 'Ed25519', x: Buffer.from(fresh.publicKey, 'base64').toString('base64url') },
+  })
+  const subject = [
+    'agh-resume-v1',
+    'agh-desktop-v3',
+    createHash('sha256').update(retry.offer).digest('hex'),
+    fresh.index,
+    fresh.mode,
+  ].join('|')
+  expect(verify(null, Buffer.from(subject), key, Buffer.from(fresh.signature, 'base64'))).toBe(true)
+  fresh.commit()
+  expect(reopened.snapshot().grants).toHaveLength(1)
+  term = 'cancel'
   const launch = request('new', true, 'unsaved')
   const offer = JSON.parse(launch.offer)
   offer.apps[0].running = false
