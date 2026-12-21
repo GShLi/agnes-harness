@@ -1217,8 +1217,15 @@ it('offers only missing Mac grants and manages approved permissions without anot
     canEffect: () => true,
   } as unknown as PluginView
   const permissions = { accessibility: true, screenRecording: false }
+  let finishGuide!: () => void
+  const guide = new Promise<void>((resolve) => {
+    finishGuide = resolve
+  })
   const settings = vi.fn(async (action: string, value?: string) => {
-    if (action === 'permissions' && value === 'screenRecording') permissions.screenRecording = true
+    if (action === 'permissions' && value === 'screenRecording') {
+      await guide
+      permissions.screenRecording = true
+    }
     return {
       enabled: true,
       installed: true,
@@ -1259,6 +1266,9 @@ it('offers only missing Mac grants and manages approved permissions without anot
     expect(request()).toHaveLength(1)
     await act(async () => request()[0]!.click())
     expect(settings).toHaveBeenCalledWith('permissions', 'screenRecording')
+    expect(panel.textContent).toMatch(/等待授权|Waiting for access/)
+    expect(panel.querySelector('[data-tone="loading"]')).toBeNull()
+    await act(async () => finishGuide())
     expect(request()).toHaveLength(0)
     expect(grants()).toHaveLength(2)
     expect(help()).toBeUndefined()

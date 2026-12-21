@@ -282,16 +282,9 @@ export function ComputerPage({ view }: { view: PluginView | undefined }) {
             </SettingsItem>
           )}
         </SettingsGroup>
-        {(failed || (busy && busy !== 'status')) && (
+        {(failed || (busy && busy !== 'status' && busy !== 'permissions')) && (
           <SettingsState tone={failed ? 'error' : 'loading'}>
-            {failed
-              ? status
-              : busy === 'permissions'
-                ? t(
-                    '请在系统设置中打开对应开关，生效后引导将自动关闭。',
-                    'Grant access in System Settings. The guide closes automatically.',
-                  )
-                : t('正在应用更改…', 'Applying changes…')}
+            {failed ? status : t('正在应用更改…', 'Applying changes…')}
           </SettingsState>
         )}
         <h3 className="plugins-page-builtin-label">{t('系统权限', 'System permissions')}</h3>
