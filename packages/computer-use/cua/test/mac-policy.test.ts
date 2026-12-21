@@ -1,0 +1,160 @@
+import { ok } from 'node:assert/strict'
+import type { Action, Request } from '@agnes/cua-contract'
+import { proof } from '@agnes/cua-testkit'
+import { Check } from '@sinclair/typebox/value'
+import { describe, expect, it } from 'vitest'
+import { macModelSchema, parseMacRequest, parseRequest } from '../src/tool/index.js'
+import { scenario, signal, workspace } from './action-fixture.js'
+
+type Fields<R> = R extends Request ? Omit<R, 'action'> : never
+
+// Cover the full contract even when a platform has not enabled a variant yet.
+// Unlike revoking the grant, narrowing admission leaves the session grant valid.
+function vectors(world: ReturnType<typeof workspace>) {
+  const { target, observation, field } = world
+  ok(field)
+  const element = { target, observation, element: field }
+  const interaction = 'background'
+  const aim = { ...element, interaction } as const
+  const app = { app: 'editor', interaction } as const
+  const catalog = { ...element, actionRef: 'expand' }
+  const textRef = 'draft'
+  return {
+    capabilities: { target },
+    list_apps: {},
+    find_apps: { query: '文档' },
+    get_app: { ...app, ensureRunning: false },
+    launch_app: { ...app, newInstance: true },
+    focus_app: { target },
+    list_windows: { instance: 'instance' },
+    show_window: { target },
+    capture: { target, mode: 'ax' },
+    list_actions: element,
+    get_action_schema: catalog,
+    perform_action: { ...catalog, schemaRevision: 'v1' },
+    invoke: element,
+    set_value: { ...element, textRef },
+    select_text: { ...element, textRef: 'location', selection: 'cursor_after' },
+    mouse_move: aim,
+    click: { ...aim, button: 'left', count: 1 },
+    drag: {
+      target,
+      observation,
+      interaction,
+      button: 'left',
+      durationMs: 120,
+      from: { element: field },
+      to: { element: 'destination' },
+    },
+    scroll: {
+      target,
+      observation,
+      interaction,
+      space: 'relative',
+      point: [12, 90],
+      deltaLinesX: -1,
+      deltaLinesY: 0,
+    },
+    type: { ...aim, textRef },
+    paste: { ...aim, textRef, format: 'text' },
+    key: { ...aim, key: 'n', modifiers: ['meta'] },
+    wait: { target, after: observation, timeoutMs: 50 },
+    handoff: { target, reason: 'verification' },
+  } as const satisfies { [A in Action]: Fields<Extract<Request, { action: A }>> }
+}
+
+const world = workspace()
+const inputs = vectors(world)
+// §7 phase B is gated per capability. A newly enabled action still runs
+// the same checks without changing a platform-specific action count.
+const gated = new Set<Action>([
+  'launch_app',
+  'get_action_schema',
+  'perform_action',
+  'select_text',
+  'mouse_move',
+  'drag',
+  'paste',
+])
+const variants = { capture: 'ax', drag: 'element_element', wait: 'tree' } as const
+
+describe.each(['text', 'vision'] as const)('Mac %s view', (view) => {
+  const schema = macModelSchema(view)
+  it.each(Object.keys(inputs) as Action[])('blocks %s if removed between review and use', async (action) => {
+    const request = parseRequest({ action, ...inputs[action] }, view)
+    // The Mac parser accepts legacy flat inputs too. Neither form may
+    // restore authority fields or bypass an unavailable action.
+    const advertised = Check(schema, { request })
+    if (!gated.has(action)) expect(advertised).toBe(true)
+    for (const wrap of [(r: unknown) => r, (r: unknown) => ({ request: r })]) {
+      if (advertised) expect(parseMacRequest(wrap(request))).toEqual(request)
+      else expect(() => parseMacRequest(wrap(request))).toThrow('INVALID_REQUEST')
+      expect(() => parseMacRequest(wrap({ ...request, permit: 'injected' }))).toThrow('INVALID_REQUEST')
+    }
+    const variant =
+      action === 'capture' || action === 'drag' || action === 'wait' ? variants[action] : undefined
+    const row = await scenario(world, view, request, variant)
+    const { runtime, call, state, frames } = row
+    try {
+      const ready = await runtime.prepare(call, request, signal)
+      ok('reviewId' in ready)
+      const permit = proof(ready, call)
+      const before = state.facts
+      state.facts = { ...before, admitted: before.admitted.filter((a) => a !== action) }
+      const start = frames.length
+      expect(await runtime.invokeOnce(call, permit, signal)).toMatchObject({
+        phase: 'preflight',
+        ok: false,
+        code: 'BLOCKED',
+        next: 'stop',
+      })
+      state.facts = before
+      await expect(runtime.invokeOnce(call, permit, signal)).rejects.toThrow('STALE_REVIEW')
+      expect(frames.slice(start)).toEqual([])
+      expect([...row.parked, ...row.images, ...row.resolved]).toEqual([])
+    } finally {
+      await runtime.close()
+    }
+  })
+})
+
+describe.each(['vision', 'som'] as const)('pending %s capture', (mode) => {
+  it.each(['text only', 'local only'] as const)(
+    'withholds pixels after narrowing access to %s',
+    async (restriction) => {
+      const request = { action: 'capture', mode, target: world.target } as const
+      expect(Check(macModelSchema('text'), { request })).toBe(false)
+      const { runtime, call, state, frames, images } = await scenario(world, 'vision', request, mode)
+      try {
+        const ready = await runtime.prepare(call, request, signal)
+        ok(ready.kind === 'read' && state.grant.access === 'granted')
+        const grant = state.grant
+        if (restriction === 'text only') state.facts = { ...state.facts, view: 'text' }
+        else state.grant = { ...grant, scope: { ...grant.scope, destinations: ['local'] } }
+        expect(await runtime.invokeOnce(call, proof(ready, call), signal)).toMatchObject({
+          ok: false,
+          phase: 'preflight',
+          code: restriction === 'text only' ? 'INVALID_REQUEST' : 'BLOCKED',
+        })
+        expect(frames.some((f) => f.header.method === 'observe')).toBe(false)
+        expect(images).toEqual([])
+      } finally {
+        await runtime.close()
+      }
+    },
+  )
+})
+
+it.each([
+  { action: 'click', ...inputs.click, button: 'right', count: 2 },
+  { action: 'drag', ...inputs.drag, to: inputs.drag.from },
+  { action: 'scroll', ...inputs.scroll, frame: 'pixel-frame' },
+  { action: 'perform_action', ...inputs.perform_action, function: 'AXPress' },
+  { action: 'paste', ...inputs.paste, format: 'html' },
+  { action: 'key', ...inputs.key, key: 'KeyV' },
+  { action: 'key', ...inputs.key, phase: 'down' },
+  { action: 'mouseUp', ...inputs.mouse_move },
+  { action: 'sendKeyEvent', ...inputs.key },
+])('rejects $action combinations in both Mac argument formats', (request) => {
+  for (const raw of [request, { request }]) expect(() => parseMacRequest(raw)).toThrow('INVALID_REQUEST')
+})
