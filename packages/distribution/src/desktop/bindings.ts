@@ -132,7 +132,9 @@ export function createDesktopBindings(options: Authority) {
       allowSystemInput: false,
       helperBuild: options.helperBuild,
       capabilityRevision: 1,
-      readModes: pixels ? [r.mode, 'readPixels', 'publishModel'] : ['ax'],
+      readModes: pixels
+        ? [...(r.mode === 'som' ? ['ax'] : []), r.mode, 'readPixels', 'publishModel']
+        : ['ax'],
       destinations: [options.destination ?? 'model'],
       platform: 'darwin',
       backend: 'macos',
@@ -198,7 +200,7 @@ export function createDesktopBindings(options: Authority) {
     },
     async publish(call, raw, revision, signal) {
       signal.throwIfAborted()
-      const { facts: f, revision: expected } = lookup(call)
+      const { facts: f, revision: expected, request } = lookup(call)
       check(revision === expected)
       if (raw.privateImage) check(f.view === 'vision')
       const { data, rev } = raw
@@ -221,15 +223,20 @@ export function createDesktopBindings(options: Authority) {
       }
       if ('mode' in data) {
         check(
-          windows.has(data.target) &&
+          request.action === 'capture' &&
+            request.mode === data.mode &&
+            request.target === data.target &&
+            windows.has(data.target) &&
             rev &&
             rev.bindingId === data.target &&
+            rev.geometryRevision === windows.get(data.target) &&
             rev.grantRevision === revision &&
             rev.controlEpoch === call.cancelEpoch,
         )
         if (data.mode !== 'ax') {
           check(
             f.view === 'vision' &&
+              (data.mode !== 'som' || (data.marks?.length && f.readModes.includes('ax'))) &&
               data.redacted &&
               raw.privateImage &&
               data.mime === 'image/png' &&

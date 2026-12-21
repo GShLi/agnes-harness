@@ -12,6 +12,7 @@ import { macApproval } from './mac-approval.js'
 import { allowedActions, controls, macCapabilities, summaryConnection } from './mac-capabilities.js'
 import { acquireMacDevice } from './mac-device.js'
 import { createMacHandoffs } from './mac-handoff.js'
+import { macHistoryPorts } from './mac-history.js'
 import { macInput, macWriteGuard } from './mac-input.js'
 import { type MacPayload, macArchitecture } from './mac-install.js'
 import { macOutbox } from './mac-outbox.js'
@@ -338,7 +339,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
   check(origin.mountIdentity)
   const route = scope.summary
     ? undefined
-    : macApproval(scope.home, id, scope.query, identity.integrity, scope.stop)
+    : macApproval(scope.home, id, scope.query, identity.integrity, scope.stop, profile)
   const desktop = scope.sample ? undefined : route
   if (!scope.summary && scope.payload.channel === 'release' && !desktop) throw Error('DESKTOP_UNAVAILABLE')
   const { verified, release, inspect } = await acquireMacDevice(scope.payload, signal, scope.summary)
@@ -401,16 +402,34 @@ async function connect(scope: Scope, signal: AbortSignal) {
   const critical = (action: string, toggle: boolean) =>
     (action === 'set_value' && toggle) ||
     ['invoke', 'perform_action', 'click', 'key', 'show_window', 'focus_app'].includes(action)
+  const history = macHistoryPorts(
+    scope.home,
+    (p) =>
+      current() &&
+      !!desktop &&
+      p.actor === owner.actor &&
+      p.session === owner.session &&
+      p.lane === owner.lane &&
+      p.profile === owner.profile &&
+      p.generation === owner.generation,
+    () => desktop?.history?.(),
+    allowed,
+  )
+  function readable() {
+    if (!current()) return false
+    const state = inspect()
+    return state.accessibility && state.screen && !state.locked
+  }
   const bindings = createDesktopBindings({
     pixels,
     vision: (call) => queries.get(call.toolUseId)?.vision === true,
     async publishImage(call, bytes, mimeType) {
-      check(pixels(call) && imageInput)
+      check(pixels(call) && imageInput && readable())
       const publish = imageInput
       imageInput = undefined
       const result = await publish({ bytes, mimeType, name: 'computer-use.png' })
       const part = result.content.find((x) => x.type === 'image')
-      check(!result.isError && part && pixels(call))
+      check(!result.isError && part && pixels(call) && readable())
       image = part
     },
     owner,
@@ -451,7 +470,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
       revoke: unavailable,
       changeGrant: unavailable,
       park: (...args) => store().park(...args),
-      evidence: { append: unavailable, list: unavailable, fetch: unavailable, invalidate: unavailable },
+      evidence: history.evidence,
     },
   })
   try {
@@ -586,6 +605,20 @@ async function connect(scope: Scope, signal: AbortSignal) {
       },
       {
         ...conn,
+        async read(op, signal) {
+          const r = op.request
+          if (r.action === 'capture' && r.mode !== 'ax') {
+            signal.throwIfAborted()
+            check(desktop && readable())
+            const evidenceOnly = op.scopes.includes('historyScreenshots')
+            history.reserve(owner, evidenceOnly)
+            if (!evidenceOnly) {
+              check(imageOwner && app && imageInput)
+              return history.observe(owner, imageOwner, app, conn, op, signal)
+            }
+          }
+          return conn.read(op, signal)
+        },
         async open(call, signal) {
           lane = await conn.open(call, signal)
           return lane
@@ -728,7 +761,15 @@ async function connect(scope: Scope, signal: AbortSignal) {
       clearImage,
       async allowImage(toolUseId: string, signal: AbortSignal) {
         clearImage()
-        if (!desktop || !(await desktop.confirm('pixels', signal)) || !current()) return false
+        if (
+          !desktop ||
+          !readable() ||
+          !(await desktop.confirm('readPixels', signal)) ||
+          !current() ||
+          !(await desktop.confirm('pixels', signal)) ||
+          !readable()
+        )
+          return false
         imageOwner = toolUseId
         return true
       },
@@ -790,6 +831,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
           })
         } finally {
           route?.close()
+          history.close()
           bindings.close()
           release()
         }
@@ -797,6 +839,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
     }
   } catch (error) {
     route?.close()
+    history.close()
     bindings.close()
     release()
     throw error

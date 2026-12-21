@@ -11,6 +11,7 @@ type Grant = {
   readPixels: boolean
   historyScreenshots: boolean
   retentionMs?: number
+  expiresAt?: number
   sensitive?: boolean
 }
 export interface EvidenceAuthority {
@@ -122,7 +123,7 @@ export function createDesktopEvidence(authority: EvidenceAuthority) {
     if (now() >= row.expires) return 'expired'
     const g = grant(s, binding.step)
     if (!g || g.revision !== row.consent || g.sensitive) return 'revoked'
-    if (now() >= binding.at + g.duration) return 'expired'
+    if (now() >= Math.min(binding.at + g.duration, g.expiresAt ?? Infinity)) return 'expired'
     if (row.state === 'pending' && now() - binding.at > 30000) return 'failed'
     return row.state
   }
@@ -159,6 +160,7 @@ export function createDesktopEvidence(authority: EvidenceAuthority) {
     const at = now()
     const expires = Math.min(
       at + (g?.duration ?? day),
+      g?.expiresAt ?? Infinity,
       requested ? Date.parse(requested.expiresAt) : Infinity,
     )
     check(expires > at && Number.isSafeInteger(expires))

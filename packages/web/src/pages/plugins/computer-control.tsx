@@ -33,6 +33,7 @@ type State = {
   probeFailed: boolean
   guiding?: Permission
   mode: 'app' | 'step'
+  history?: { id: string; until: number }[]
   grants: { id: string; name: string; bundle: string }[]
 }
 type Operation = 'status' | 'enable' | 'disable' | 'permissions' | 'settings' | 'mode' | 'revoke'
@@ -395,6 +396,21 @@ export function ComputerPage({ view }: { view: PluginView | undefined }) {
             </SettingsSelect>
           </SettingsItem>
         </SettingsGroup>
+        {!!state?.history?.length && (
+          <SettingsGroup>
+            {state.history.map((item) => (
+              <SettingsItem
+                key={item.id}
+                label={t('会话脱敏图证', 'Masked chat screenshots')}
+                description={t('到期时间 ', 'Expires ') + new Date(item.until).toLocaleString()}
+              >
+                <Button disabled={disabled} onClick={() => void run('revoke', item.id)}>
+                  {t('撤销图证权限', 'Revoke history')}
+                </Button>
+              </SettingsItem>
+            ))}
+          </SettingsGroup>
+        )}
         <h3 className="plugins-page-builtin-label">{t('已保存的应用权限', 'Saved app permissions')}</h3>
         <SettingsGroup>
           {state?.grants.length ? (

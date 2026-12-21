@@ -402,6 +402,8 @@ function session(
           undefined,
           (value) => {
             requireWire(state.epoch === op.cancelEpoch)
+            if (value && typeof value === 'object' && 'chunk' in value)
+              requireWire(t.grantCurrent(state.lease, op.grantRevision) === true)
             const result = image.accept(value)
             if (!result) return undefined
             if ('items' in result.data) result.data.items = capabilities(result.data.items)

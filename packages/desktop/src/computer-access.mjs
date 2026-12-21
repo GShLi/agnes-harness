@@ -1,5 +1,5 @@
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto'
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 function check(ok) {
@@ -26,6 +26,36 @@ export function computerAccess(home, storage, settings, ask, visible) {
   let state
   let generation = 0
   const sessions = new Set()
+  const history = new Map()
+  // Settings can revoke a grant without receiving the private receipt.
+  const revokeRef = (id) => hash('history-revoke|' + id)
+  const receipts = join(home, 'desktop-history.json')
+  function historyEpoch(owner, create) {
+    check(typeof owner === 'string' && /^[a-f0-9]{64}$/.test(owner))
+    const path = join(home, 'desktop-history-' + owner + '.epoch')
+    if (!existsSync(path)) {
+      if (!create) return
+      writeFileSync(path, randomBytes(32), { mode: 0o600, flag: 'wx' })
+    }
+    const file = lstatSync(path)
+    check(
+      file.isFile() &&
+        file.size === 32 &&
+        file.nlink === 1 &&
+        file.uid === process.getuid() &&
+        !(file.mode & 0o7077),
+    )
+    return readFileSync(path).toString('hex')
+  }
+  function activeReceipts() {
+    if (!existsSync(receipts)) return []
+    const rows = JSON.parse(readFileSync(receipts, 'utf8'))
+    check(Array.isArray(rows) && rows.length <= 128)
+    return rows.filter((r) => r.until > Date.now() && r.epoch && r.epoch === historyEpoch(r.owner, false))
+  }
+  function updateReceipts(rows) {
+    save(receipts, JSON.stringify(rows))
+  }
   const cancelled = new Set()
   const connections = new Set()
   // One active debug sample only. No persistent grant or permission change.
@@ -59,6 +89,11 @@ export function computerAccess(home, storage, settings, ask, visible) {
     sessions.clear()
     cancelled.clear()
     for (const client of connections) client.destroy()
+  }
+  function disable() {
+    stop()
+    history.clear()
+    if (existsSync(receipts)) updateReceipts([])
   }
   async function authorize(request, signal) {
     const { session, actor, query, offer } = request
@@ -139,6 +174,7 @@ export function computerAccess(home, storage, settings, ask, visible) {
           {
             session,
             mode,
+            history: request.history === true,
             choices: choices.map(({ name, bundle, strong, running, index }) => ({
               name,
               bundle,
@@ -158,6 +194,7 @@ export function computerAccess(home, storage, settings, ask, visible) {
     const selected = choices.find((item) => item.index === choice.index)
     check(selected && (choice.term === 'session' || (choice.term === 'persistent' && selected.strong)))
     const { index, id, name, bundle } = selected
+    const historyScope = hash(JSON.stringify([request.historyOwner, session, id]))
     const installed = !selected.running
     const subject = [hash(offer), index, mode].join('|')
     const signed = (message) => sign(null, Buffer.from(message), privateKey).toString('base64')
@@ -207,7 +244,7 @@ export function computerAccess(home, storage, settings, ask, visible) {
       },
       async confirm(reason) {
         check(
-          ['login', 'verification', 'user_action', 'pixels'].includes(reason) &&
+          ['login', 'verification', 'user_action', 'readPixels', 'pixels'].includes(reason) &&
             visible(session) &&
             generation === revision,
         )
@@ -224,11 +261,39 @@ export function computerAccess(home, storage, settings, ask, visible) {
           prompt.abort()
         }
       },
+      historyReceipt() {
+        if (request.history !== true || !committed) return
+        const token = history.get(historyScope)
+        if (token && activeReceipts().some((row) => row.id === token)) return token
+      },
       commit() {
         check(!committed)
         committed = true
         card.abort()
         check(generation === revision && !signal.aborted && visible(session))
+        if (request.history === true && !remembered) {
+          const rows = activeReceipts()
+          const keep = rows.filter((r) => r.scope !== historyScope)
+          history.delete(historyScope)
+          if (choice.readPixels === true && [1, 24].includes(choice.historyHours)) {
+            check(keep.length < 128)
+            const token = randomBytes(32).toString('hex')
+            const revision = Math.max(Date.now(), ...rows.map((r) => r.revision + 1))
+            const duration = choice.historyHours * 3600000
+            keep.push({
+              id: token,
+              app: id,
+              scope: historyScope,
+              owner: request.historyOwner,
+              epoch: historyEpoch(request.historyOwner, true),
+              revision,
+              duration,
+              until: Date.now() + duration,
+            })
+            history.set(historyScope, token)
+          }
+          if (rows.length || keep.length) updateReceipts(keep)
+        }
         if (choice.term === 'persistent') {
           write({ ...read(), grants: [...read().grants.filter((g) => g.id !== id), { id, name, bundle }] })
         } else sessions.add(session + '|' + id)
@@ -256,6 +321,7 @@ export function computerAccess(home, storage, settings, ask, visible) {
       let data = '',
         phase = 'initial',
         confirm,
+        historyReceipt,
         openOnce
       function register(result, accepted) {
         const key = result.challenge
@@ -323,7 +389,7 @@ export function computerAccess(home, storage, settings, ask, visible) {
             check(phase === 'authorized' && req.accepted === true)
             phase = 'live'
             client.setTimeout(0)
-            client.write('{"live":true}\n')
+            client.write(JSON.stringify({ live: true, history: historyReceipt?.() }) + '\n')
             return
           }
           phase = 'pending'
@@ -376,6 +442,7 @@ export function computerAccess(home, storage, settings, ask, visible) {
           })
           openOnce = result.openOnce
           confirm = result.confirm
+          historyReceipt = result.historyReceipt
           client.write(JSON.stringify({ ...result, endpoint }) + '\n')
         } catch {
           client.destroy()
@@ -421,19 +488,27 @@ export function computerAccess(home, storage, settings, ask, visible) {
       )
         sample.click = { id, expires: performance.now() + 5000 }
     },
-    stop,
-    snapshot: () =>
-      existsSync(file) ? { mode: read().mode, grants: read().grants } : { mode: 'app', grants: [] },
+    stop: disable,
+    snapshot() {
+      const snapshot = { mode: read().mode, grants: read().grants }
+      const rows = activeReceipts()
+      if (rows.length) snapshot.history = rows.map(({ id, until }) => ({ id: revokeRef(id), until }))
+      return snapshot
+    },
     mode(mode) {
       check(mode === 'app' || mode === 'step')
       if (mode === read().mode) return
-      stop()
+      disable()
       write({ ...read(), mode, grants: [] })
       publish()
     },
     revoke(id) {
-      check(read().grants.some((g) => g.id === id))
+      const rows = activeReceipts()
+      const receipt = rows.some((r) => revokeRef(r.id) === id)
+      check(receipt || read().grants.some((g) => g.id === id))
       stop()
+      if (rows.length) updateReceipts(rows.filter((r) => revokeRef(r.id) !== id && r.app !== id))
+      if (receipt) return
       write({ ...read(), grants: read().grants.filter((g) => g.id !== id) })
     },
   }

@@ -61,7 +61,8 @@ final class Desktop {
   var captures = [ContinuousClock.Instant]()
   init(
     process: ProcessRef, ownedSample: Bool, build: String, access: SessionFence, key: SymmetricKey,
-    model: Bool = false, authorizedDesktop: Bool = false, sampleStep: Bool = false, app: String = ref()
+    model: Bool = false, authorizedDesktop: Bool = false, sampleStep: Bool = false,
+    app: String = ref()
   )
     throws
   {
@@ -120,6 +121,8 @@ final class Desktop {
     // A private history frame records the reviewed observation. It must not replace
     // or retire it between prepare and execute. Ordinary recaptures retire it even on failure.
     let history = scopes.contains("historyScreenshots")
+    // Leave headroom inside the 5s work RPC for AX validation and transport.
+    let deadline = ContinuousClock.now + .seconds(4)
     if action == "capture" && !history {
       if tracksObservations { try access.observeActivity(access.activity) }
       observations[target] = nil
@@ -127,6 +130,13 @@ final class Desktop {
     }
     guard let identity = windows[target], !minimizedTargets.contains(target) else {
       throw Refusal.stale
+    }
+    // A stale history read cannot leave a plan usable if the window has
+    // changed, even if its coordinates later revert.
+    defer {
+      if history && ((try? identity.check()) == nil || (!ownedSample && !identity.screenCurrent)) {
+        invalidateWindows()
+      }
     }
     try identity.check()
     if action == "wait" {
@@ -192,47 +202,72 @@ final class Desktop {
     try demand(["ax", "vision", "som"].contains(mode) && scopes.contains(mode))
     let depth = r["depth"] == nil ? 8 : try r.number("depth")
     let limit = r["limit"] == nil ? 200 : try r.number("limit")
+    if history && scopes.contains("reuse") {
+      guard authorizedDesktop, mode == "vision", (r["maxEdge"] as? Int) == 320,
+        let current = observations[target], let visual = current.visual,
+        let copy = visual.thumbnail,
+        scopes == ["vision", "readPixels", "historyScreenshots", "reuse", current.id, visual.id],
+        current.revision["grantRevision"] == grant, current.revision["controlEpoch"] == epoch,
+        .now < current.expires, identity.screenCurrent, Permissions.probe().ready,
+        desktopAvailable()
+      else { throw Refusal.stale }
+      let result: Object = [
+        "mode": "vision", "target": target, "observation": current.id, "frame": visual.id,
+        "width": copy.width, "height": copy.height, "mime": "image/png", "imageRef": ref(),
+        "redacted": true, "validForMs": 1, "integrity": "partial", "truncated": true,
+      ]
+      try access.check(lease, epoch)
+      return Reply(
+        payload: ["data": result, "rev": current.rev], image: try copy.take(), grant: grant)
+    }
     if history {
       try demand(
-        ownedSample && mode == "vision" && scopes == ["vision", "historyScreenshots"]
+        (ownedSample || authorizedDesktop) && mode == "vision"
+          && scopes == ["vision", "readPixels", "historyScreenshots"]
           && (r["maxEdge"] as? Int) == 320 && r["depth"] == nil && r["limit"] == nil)
     }
     try demand((1...12).contains(depth) && (1...200).contains(limit))
     let check = { [access] in
+      guard mode == "ax" || .now < deadline else { throw Refusal.unavailable }
       try access.check(lease, epoch)
       try demand(desktopAvailable() && Permissions.probe().ready)
     }
-    let context = AXContext(identity.window, read: mode != "vision")
+    try check()
+    let context = AXContext(identity.window, read: !history)
     var limits = [String]()
     var unreadable = false
     let inspection: PixelInspection?
     let controls: [Control]
-    if mode != "ax" && !ownedSample {
+    if mode != "ax" {
       try demand(
-        Self.permitsPixels(mode: mode, scopes: scopes, authorizedDesktop: authorizedDesktop))
+        history
+          || Self.permitsPixels(
+            mode: mode, scopes: scopes, authorizedDesktop: authorizedDesktop || ownedSample)
+      )
+    }
+    if mode != "ax" && !ownedSample {
+      guard identity.screenCurrent else { throw Refusal.stale }
       let inspected = try PixelInspection(identity, check: check)
       inspection = inspected
       if mode == "som" {
-        if inspected.controls.count > limit { limits.append("elements") }
-        if inspected.controls.contains(where: { $0.depth > depth }) { limits.append("depth") }
+        try demand(
+          inspected.controls.count <= limit && inspected.controls.allSatisfy { $0.depth <= depth })
       }
       controls =
-        mode == "vision" ? [] : Array(inspected.controls.prefix(limit).prefix { $0.depth <= depth })
+        mode == "vision" ? [] : inspected.controls
     } else {
       inspection = nil
-      if mode == "vision" && !history {
-        controls = []
-      } else {
-        let tree = try identity.window.snapshotResult(depth: depth, limit: limit) {
-          try self.access.check(lease, epoch)
-        }
-        controls = tree.controls
-        limits = tree.limits
-        unreadable = tree.hasUnreadableElements
+      let tree = try identity.window.snapshotResult(depth: depth, limit: limit) {
+        try self.access.check(lease, epoch)
       }
+      controls = tree.controls
+      limits = tree.limits
+      unreadable = tree.hasUnreadableElements
+      if mode == "som" { try demand(limits.isEmpty && !unreadable) }
     }
     let nodes = try controls.map { control in
       try access.check(lease, epoch)
+      if mode != "ax" { try check() }
       if authorizedDesktop {
         try demand(
           control.node.belongs(to: process.pid)
@@ -255,12 +290,13 @@ final class Desktop {
       try demand(mode == "ax" && nodes.filter { !$0.locations.fragments.isEmpty }.count == 1)
     }
     var frame: Frame?
+    var sampleMark: String?
     if mode != "ax" {
       captures.removeAll { $0 + .seconds(3600) <= .now }
       try demand(captures.count < 120)
       captures.append(.now)
       var reveal: CGRect?
-      if history {
+      if ownedSample {
         // The isolated sample contains exactly one non-sensitive checkbox.
         // No text, window decorations or other pixels may leave this process.
         let boxes = nodes.filter { $0.control.role == kAXCheckBoxRole }
@@ -271,28 +307,32 @@ final class Desktop {
           })
         else { throw Refusal.forbidden }
         reveal = rect
+        sampleMark = boxes[0].id
       }
       let policy: CaptureSource
       if let inspection {
         policy = .authorized(identity, inspection)
       } else {
-        try demand(ownedSample)
+        guard ownedSample, let reveal else { throw Refusal.forbidden }
         policy = .sample(reveal: reveal)
       }
       frame = try identity.window.captureBlocking(
-        maxEdge: r["maxEdge"] == nil ? 1456 : try r.number("maxEdge"), policy: policy, check: check)
+        maxEdge: r["maxEdge"] == nil ? 1456 : try r.number("maxEdge"), policy: policy,
+        numbered: mode == "som",
+        thumbnail: authorizedDesktop && scopes.contains("prepareThumbnail"), check: check)
       try identity.check()
       for el in nodes {
-        try access.check(lease, epoch)
+        try check()
         try el.validate()
       }
     }
     try check()
-    sequence += 1
+    if !history { sequence += 1 }
     let duration = mode == "ax" ? (model ? 30000 : 15000) : 8000
     let rev = [
       "desktopEpoch": 1, "controlEpoch": epoch, "grantRevision": grant, "targetRevision": 1,
-      "geometryRevision": 1, "fenceEpoch": epoch, "observationSeq": sequence, "routeRevision": 1,
+      "geometryRevision": 1, "fenceEpoch": epoch, "observationSeq": max(1, sequence),
+      "routeRevision": 1,
     ]
     let complete = mode != "vision" && limits.isEmpty && !unreadable
     let editor = mode == "ax" ? createdEditor : nil
@@ -349,7 +389,31 @@ final class Desktop {
       result["hasUnreadableElements"] = unreadable
     }
     if let frame {
-      result["frame"] = ref()
+      let geometry = FrameGeometry(bounds: frame.bounds, width: frame.width, height: frame.height)
+      let focus =
+        history
+        ? nil
+        : inspection.flatMap {
+          FrameBinding.verifiedFocus(identity, context, $0)
+        }
+      let visual = FrameBinding(
+        window: frame.window, geometry: geometry, regions: frame.regions, focus: focus,
+        thumbnail: frame.thumbnail)
+      if !history { obs.visual = visual }
+      if mode == "som" {
+        if let sampleMark {
+          result["marks"] = [["number": 1, "element": sampleMark]]
+        } else {
+          guard let inspection, nodes.count == inspection.facts.count else { throw Refusal.stale }
+          result["marks"] = try inspection.regions.enumerated().map { number, region -> Object in
+            let node = nodes[region.index]
+            guard node.frame == inspection.facts[region.index].frame else { throw Refusal.stale }
+            return ["number": number + 1, "element": node.id]
+          }
+        }
+      }
+      result["focusRef"] = focus?.id
+      result["frame"] = visual.id
       result["width"] = frame.width
       result["height"] = frame.height
       result["imageRef"] = ref()
@@ -363,6 +427,17 @@ final class Desktop {
     }
     try identity.check()
     try check()
+    if let frame {
+      try demand(frame.captured + .seconds(3) > .now)
+      if !ownedSample {
+        try WindowLayer.requireVisible(id: frame.window, pid: process.pid, bounds: identity.rect)
+      }
+    }
+    if let focus = obs.visual?.focus {
+      try context.check(identity.window)
+      try demand(
+        context.focus == focus.element && focus.element.read(kAXFocusedAttribute) as? Bool == true)
+    }
     if !history { observations[target] = obs }
     return Reply(payload: payload, image: frame?.png, grant: grant)
   }

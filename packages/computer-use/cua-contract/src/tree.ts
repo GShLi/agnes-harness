@@ -1,4 +1,4 @@
-import type { ReadOp, Tree } from './index.js'
+import type { CaptureResult, ReadOp, Tree } from './index.js'
 import {
   array,
   bool,
@@ -55,6 +55,24 @@ function validProjection(tree: Tree, limit: number, depth: number): boolean {
     }
   }
   return true
+}
+
+function validMarks(data: CaptureResult): boolean {
+  if (data.mode === 'ax') return true
+  const refs = [data.target, data.observation, data.frame, data.imageRef]
+  if (data.focusRef) refs.push(data.focusRef)
+  if (new Set(refs).size !== refs.length) return false
+  if (data.mode !== 'som') return true
+  const ids = new Set(data.elements.map((e) => e.element))
+  if (refs.some((id) => ids.has(id))) return false
+  // Accept legacy unnumbered v1 payloads for other backends. macOS requires
+  // numbered and complete coverage at publication.
+  if (!data.marks) return true
+  return (
+    data.integrity === 'complete' &&
+    data.marks.length > 0 &&
+    data.marks.every((m, i) => m.number === i + 1 && ids.delete(m.element))
+  )
 }
 
 const actionRow = {
@@ -203,18 +221,18 @@ export function treeRead(
                 ),
               }
             : { focusRef: ref }),
+          ...(r.mode === 'som' ? { marks: array(shape({ number: int(1, 200), element: ref }), 200) } : {}),
           ...(r.mode === 'vision'
             ? {}
             : { hasUnreadableElements: bool, limits: array(one('depth', 'elements'), 2) }),
         },
       )
-      return r.mode === 'vision'
-        ? capture
-        : (x) =>
-            object(x) &&
-            capture(x) &&
-            validTreeCoverage(x) &&
-            validProjection(x as Tree, r.limit ?? 200, r.depth ?? 12)
+      return (x) =>
+        object(x) &&
+        capture(x) &&
+        validMarks(x as CaptureResult) &&
+        (r.mode === 'vision' ||
+          (validTreeCoverage(x) && validProjection(x as Tree, r.limit ?? 200, r.depth ?? 12)))
     }
   }
 }

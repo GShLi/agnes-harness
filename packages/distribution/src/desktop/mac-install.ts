@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs'
+import { lstatSync, mkdirSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { AGH_DIR } from '@agnes/protocol'
@@ -201,6 +201,23 @@ export function macInstaller(
     })
   }
 
+  // Invalidate only this installation owner's history, including pending tickets.
+  // A later install creates a fresh random epoch even if Desktop is still running.
+  function retireHistory() {
+    const path = join(scope.home, 'desktop-history-' + owner + '.epoch')
+    if (!present(path)) return
+    directory(scope.home)
+    const file = lstatSync(path)
+    requireSafe(
+      file.isFile() &&
+        file.size === 32 &&
+        file.uid === process.getuid?.() &&
+        file.nlink === 1 &&
+        !(file.mode & 0o7077),
+    )
+    unlinkSync(path)
+  }
+
   function uninstall(proof?: Removal) {
     return checked(() => {
       installed()
@@ -223,10 +240,12 @@ export function macInstaller(
         const owners = state.owners.filter((id) => id !== owner)
         const next = { ...state, revision: state.revision + 1, owners }
         if (owners.length) {
+          retireHistory()
           save(next)
           return 'retained'
         }
         idle(app)
+        retireHistory()
         activate(dir, app, state, save, check, undefined, { ...next, current: null })
         return 'removed'
       })

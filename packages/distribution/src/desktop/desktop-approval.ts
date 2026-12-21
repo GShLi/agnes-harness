@@ -38,6 +38,7 @@ export function desktopApproval(
   integrity: string,
   stop: () => void,
   route: {
+    historyOwner?: string
     endpoint: { kind: string; address: string }
     mode: 'app' | 'step'
     token: string
@@ -48,6 +49,7 @@ export function desktopApproval(
   const { endpoint, mode, token } = route
   let client: Duplex | undefined
   let live = false
+  let historyId: string | undefined
   let launchPipe: Duplex | undefined
   const close = () => {
     live = false
@@ -125,7 +127,11 @@ export function desktopApproval(
         throw error
       }
     },
-    async confirm(reason: 'pixels' | 'login' | 'verification' | 'user_action', signal: AbortSignal) {
+    history: () => (live && !client?.destroyed ? historyId : undefined),
+    async confirm(
+      reason: 'readPixels' | 'pixels' | 'login' | 'verification' | 'user_action',
+      signal: AbortSignal,
+    ) {
       const channel = client
       if (!live || !channel || channel.destroyed) throw Error('PAIRING_INCOMPLETE')
       const timed = AbortSignal.any([signal, AbortSignal.timeout(90000)])
@@ -145,7 +151,18 @@ export function desktopApproval(
       if (JSON.parse(offer).protocol !== 3) throw Error('DESKTOP_UPDATE_REQUIRED')
       const channel = open(signal)
       const actor = JSON.stringify([id.org, id.actor, integrity])
-      channel.write(JSON.stringify({ token, actor, session: id.session, query, offer }) + '\n')
+      channel.write(
+        JSON.stringify({
+          token,
+          actor,
+          session: id.session,
+          query,
+          offer,
+          ...(endpoint.kind === 'macos-unix' && route.historyOwner
+            ? { history: true, historyOwner: route.historyOwner }
+            : {}),
+        }) + '\n',
+      )
       const reply = JSON.parse(await line(channel, signal))
       if (reply.error === 'ACCESS_CANCELLED' || reply.error === 'APP_NOT_RUNNING') throw Error(reply.error)
       if (
@@ -162,7 +179,14 @@ export function desktopApproval(
       if (!launchPipe) pipe.end()
       return async () => {
         channel.write('{"accepted":true}\n')
-        if (JSON.parse(await line(channel, signal)).live !== true) throw Error('PAIRING_INCOMPLETE')
+        const accepted = JSON.parse(await line(channel, signal))
+        if (accepted.live !== true) throw Error('PAIRING_INCOMPLETE')
+        if (
+          endpoint.kind === 'macos-unix' &&
+          typeof accepted.history === 'string' &&
+          /^[a-f0-9]{64}$/.test(accepted.history)
+        )
+          historyId = accepted.history
         signal.removeEventListener('abort', close)
         signal.throwIfAborted()
         live = true

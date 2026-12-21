@@ -402,7 +402,7 @@ it.skipIf(process.platform !== 'darwin')(
       () => {},
       async (card: object) => {
         expect(card).not.toHaveProperty('fingerprint')
-        return { index: 0, term: choice }
+        return { index: 0, term: choice, readPixels: true, historyHours: 1 }
       },
       () => visible,
     )
@@ -458,6 +458,21 @@ it.skipIf(process.platform !== 'darwin')(
     expect(await verify(result)).toBe('')
     expect(JSON.parse(await send(client, { accepted: true }))).toEqual({ live: true })
     client.destroy()
+    expect(access.snapshot()).not.toHaveProperty('history')
+    const history = connect()
+    const selected = JSON.parse(
+      await send(history, { ...request('history'), history: true, historyOwner: 'a'.repeat(64) }),
+    )
+    expect(selected).not.toHaveProperty('history')
+    expect(await verify(selected)).toBe('1')
+    const receipt = JSON.parse(await send(history, { accepted: true })).history
+    expect(receipt).toMatch(/^[a-f0-9]{64}$/)
+    const revoke = access.snapshot().history[0].id
+    expect(revoke).not.toBe(receipt)
+    expect(JSON.stringify(access.snapshot())).not.toContain(receipt)
+    expect(access.snapshot().grants).toEqual([])
+    access.revoke(revoke)
+    expect(access.snapshot()).not.toHaveProperty('history')
     const stopped = connect()
     const discovery = request('stopped')
     const catalog = JSON.parse(discovery.offer)
