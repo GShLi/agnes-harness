@@ -165,7 +165,8 @@ struct WindowRef {
     try validate(budget: budget)
     // Leave room for the same mandatory window checks after traversal.
     budget.reserved = initial - budget.calls
-    let result = try reader.snapshot(depth: depth, limit: limit, budget: budget) {
+    let path = try focusPath(budget: budget)
+    let result = try reader.snapshot(depth: depth, limit: limit, budget: budget, focusPath: path) {
       Control(window: self, node: $0, role: $1, depth: $2)
     }
     budget.reserved = 0
@@ -235,14 +236,20 @@ struct Control {
 
   func select(expected: String, text: String, mode: Selection, beforeSend: () throws -> Void) throws
   {
-    let range = try selectionRange(text, in: expected, selection: mode)
+    try select(
+      expected: expected, range: selectionRange(text, in: expected, selection: mode),
+      beforeSend: beforeSend)
+  }
+
+  func select(expected: String, range: NSRange, beforeSend: () throws -> Void) throws {
     var location = CFRange(location: range.location, length: range.length)
     guard try editableValue().utf16.elementsEqual(expected.utf16),
       let payload = AXValueCreate(.cfRange, &location)
     else { throw Refusal.stale }
     try node.write(kAXSelectedTextRangeAttribute, payload, beforeSend: beforeSend)
     guard let result = try? editableValue(), result.utf16.elementsEqual(expected.utf16),
-      (try? selectedRange(in: result)) == range
+      (try? selectedRange(in: result)) == range,
+      AXUIElementCreateApplication(window.owner.pid).same(kAXFocusedUIElementAttribute, node)
     else { throw Refusal.unconfirmed }
   }
 }
@@ -270,7 +277,8 @@ extension Control {
     else { throw Refusal.stale }
     try node.write(kAXSelectedTextAttribute, text as CFString, beforeSend: beforeSend)
     guard let actual = try? editableValue(), TextWrite.matches(actual, result),
-      AXUIElementCreateApplication(window.owner.pid).same(kAXFocusedUIElementAttribute, node) else {
+      AXUIElementCreateApplication(window.owner.pid).same(kAXFocusedUIElementAttribute, node)
+    else {
       throw Refusal.unconfirmed
     }
   }
@@ -283,12 +291,13 @@ enum TextWrite {
 
   static func allowed(role: String, subrole: String?, value: String, action: String) -> Bool {
     guard subrole == nil, value.utf8.count <= 65536,
-      role == kAXTextAreaRole || (role == kAXTextFieldRole && value.isEmpty)
+      role == kAXTextAreaRole
+        || (role == kAXTextFieldRole && (value.isEmpty || action == "select_text"))
     else { return false }
     switch action {
     case "set_value": return value.isEmpty
     case "type": return true
-    case "select_text": return role == kAXTextAreaRole && !value.isEmpty
+    case "select_text": return !value.isEmpty
     default: return false
     }
   }
@@ -298,8 +307,9 @@ enum TextWrite {
       !text.isEmpty && text.utf8.count <= 4096
         && !text.unicodeScalars.contains {
           if $0 == "\n" { return !multiline }
-          return $0 != "\u{200D}" && (CharacterSet.controlCharacters.contains($0)
-            || CharacterSet.newlines.contains($0))
+          return $0 != "\u{200D}"
+            && (CharacterSet.controlCharacters.contains($0)
+              || CharacterSet.newlines.contains($0))
         })
   }
 

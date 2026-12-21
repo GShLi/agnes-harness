@@ -64,6 +64,9 @@ function match(c: Capability, r: Request, f: TargetFacts, plan?: Plan) {
   return (
     eligible(c, f) &&
     c.action === r.action &&
+    (r.action !== 'set_value' ||
+      c.backend !== 'macos' ||
+      ('textRef' in r ? c.limits.scalarOnly !== 1 : !c.limits.textBytes || c.limits.scalarOnly === 1)) &&
     (c.ensureRunning === undefined || (r.action === 'get_app' && c.ensureRunning === r.ensureRunning)) &&
     c.variant === variant(r) &&
     (!c.observation ||

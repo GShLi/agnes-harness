@@ -73,7 +73,9 @@ struct AXTreeReader<Node: Equatable> {
     }
   }
 
-  private func children(_ node: Node, room: Int, budget: AXReadBudget, required: Bool = false)
+  private func children(
+    _ node: Node, room: Int, budget: AXReadBudget, required: Bool = false, preferred: Node? = nil
+  )
     throws
     -> (nodes: [Node], total: Int)
   {
@@ -85,7 +87,11 @@ struct AXTreeReader<Node: Equatable> {
         return ([], 0)
       }
       guard let nodes = list as? [Node] else { throw BranchFailure() }
-      return (Array(nodes.prefix(room)), nodes.count)
+      var chosen = Array(nodes.prefix(room))
+      if let preferred, room > 0, !chosen.contains(preferred), nodes.contains(preferred) {
+        chosen[room - 1] = preferred
+      }
+      return (chosen, nodes.count)
     }
 
     func size() throws -> Int {
@@ -134,9 +140,13 @@ struct AXTreeReader<Node: Equatable> {
 
   func snapshot<Element>(
     depth: Int, limit: Int, budget: AXReadBudget = AXReadBudget(),
-    make: (Node, String, Int) -> Element
+    focusPath: [Node] = [], make: (Node, String, Int) -> Element
   ) throws -> AXSnapshot<Element> {
     guard (0...12).contains(depth), (1...500).contains(limit) else { throw Refusal.forbidden }
+    // Reserve slots only for the chain back to this root. Every edge must
+    // still occur in the actual children of a fully verified parent.
+    let path = Array(focusPath.prefix(min(depth, limit - 1)))
+    var reserved = path.count
     var queue = [(root, 0)]
     var result = AXSnapshot<Element>()
     var index = 0
@@ -161,14 +171,27 @@ struct AXTreeReader<Node: Equatable> {
           }
         }
         verifiedRole = role
-        let room = level < depth ? limit - queue.count : 0
-        let list = try children(node, room: room, budget: budget)
+        let onPath = level < path.count && (level == 0 || node == path[level - 1])
+        let preferred = onPath ? path[level] : nil
+        if onPath { reserved = path.count - level - 1 }
+        let room = level < depth ? max(0, limit - queue.count - reserved) : 0
+        let list = try children(node, room: room, budget: budget, preferred: preferred)
+        if let preferred, !list.nodes.contains(preferred) {
+          reserved = 0
+          result.hasUnreadableElements = true
+        }
         if list.total > room {
           let reason = level == depth ? "depth" : "elements"
           if !result.limits.contains(reason) { result.limits.append(reason) }
         }
         if list.nodes.count < min(room, list.total) { result.hasUnreadableElements = true }
-        queue += list.nodes.map { ($0, level + 1) }
+        for child in list.nodes {
+          if queue.contains(where: { $0.0 == child }) {
+            result.hasUnreadableElements = true
+          } else {
+            queue.append((child, level + 1))
+          }
+        }
       } catch let failure as BranchFailure {
         if level == 0 { throw failure.reason }
         result.hasUnreadableElements = true

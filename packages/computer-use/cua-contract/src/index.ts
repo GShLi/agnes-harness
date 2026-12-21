@@ -44,7 +44,13 @@ export type Request =
   | ({ action: 'focus_app' } & WindowRef)
   | ({ action: 'capture' } & WindowRef &
       (
-        | { mode: 'ax'; depth?: number; limit?: number }
+        | {
+            mode: 'ax'
+            depth?: number
+            limit?: number
+            includeMenu?: boolean
+            locate?: [number, number, number, number]
+          }
         | { mode: 'vision'; maxEdge?: number }
         | { mode: 'som'; depth?: number; limit?: number; maxEdge?: number }
       ))
@@ -427,9 +433,9 @@ export type ActionData = {
   launch_app: { instance: Ref; started: boolean; needsWindow: boolean }
   list_windows: { snapshot: Ref; windows: readonly WindowRow[] }
   capture: CaptureResult
-  list_actions: { actions: readonly ActionRow[] }
+  list_actions: { actions: readonly ActionRow[]; setter?: Setter }
   get_action_schema: ActionRow & { schema: Json }
-  wait: { changed: boolean; observation?: Ref; snapshot?: Ref } & (
+  wait: { delta?: TreeDelta; changed: boolean; observation?: Ref; snapshot?: Ref } & (
     | { matched: true; timedOut: false }
     | { matched: false; timedOut: true }
   )
@@ -455,13 +461,36 @@ export type ActionRow = { actionRef: Ref; name: string; schemaRevision: Ref; ris
 type TreeCoverage =
   | { hasUnreadableElements: boolean; limits: readonly ('depth' | 'elements')[] }
   | { hasUnreadableElements?: never; limits?: never }
+type Setter =
+  | { type: 'boolean'; value: boolean }
+  | { type: 'number'; minimum: number; maximum: number; value: number }
+  | { type: 'enum'; optionRef: Ref; options: readonly { optionRef: Ref; label: string }[] }
+type TreeDelta = {
+  added: number
+  removed: number
+  updated: readonly Ref[]
+  reordered: boolean
+  partial: boolean
+}
 export type Tree = TreeCoverage & {
+  application?: {
+    app: Ref
+    instance: Ref
+    windowFocused?: boolean
+    menu?: { headings: readonly string[]; truncated: boolean }
+  }
   elements: readonly {
     element: Ref
     role: string
     label: string
     enabled: boolean
     actions: readonly Ref[]
+    depth?: number
+    parent?: Ref
+    checked?: boolean
+    expanded?: boolean
+    focused?: boolean
+    locations?: readonly { textRef: Ref; offset: number; length: number }[]
     textRef?: Ref
     edit?: 'set_value' | 'type'
   }[]

@@ -61,7 +61,7 @@ extension Desktop {
     try basis.fields(["kind", "observation", "rev", "validUntilTick"])
     let target = try r.string("target")
     let action = try r.string("action")
-    guard let mechanism = Self.writes[action], let obs = observations[target],
+    guard var mechanism = Self.writes[action], let obs = observations[target],
       obs.revision["grantRevision"] == grant, obs.revision["controlEpoch"] == epoch,
       basis["kind"] as? String == "observation", basis["observation"] as? String == obs.id,
       (basis["rev"] as? NSDictionary)?.isEqual(to: obs.rev) == true, desktopAvailable()
@@ -88,27 +88,36 @@ extension Desktop {
     case "scroll":
       scroll = try ScrollTarget(ScrollRequest(r), element: el)
     case "set_value":
-      try r.fields(common.union(["textRef"]))
-      _ = try r.string("textRef")
+      try MacRequest.validate(r, method: "prepare")
+      if r["textRef"] == nil {
+        guard !obs.restrictedWrite, !PixelControl.sensitive(obs.window.title),
+          let setting = el.catalog.setting
+        else { throw Refusal.forbidden }
+        _ = try setting.resolve(r, ids: el.optionIDs)
+      }
     case "type":
       try r.fields(common.union(["textRef", "interaction"]))
       _ = try r.string("textRef")
       try demand(r["interaction"] as? String == "background")
       try demand(el.insertionPoint != nil && el.control.insertionPoint == el.insertionPoint)
     case "select_text":
-      try r.fields(common.union(["textRef", "selection"]))
-      try demand(!obs.restrictedWrite && el.selectable && r["textRef"] as? String == el.location)
-      try demand(["text", "cursor_before", "cursor_after"].contains(try r.string("selection")))
+      try MacRequest.validate(r, method: "prepare")
+      guard !obs.restrictedWrite, el.selectable, let value = el.value else {
+        throw Refusal.forbidden
+      }
+      _ = try el.locations.resolve(r, whole: el.location, in: value)
     default: throw Refusal.forbidden
     }
     if ["invoke", "click", "perform_action"].contains(action) {
-      if el.control.role == kAXCheckBoxRole {
-        try demand(el.pressed && el.value != nil)
+      if let command = el.catalog.command {
+        try demand(!obs.restrictedWrite && !PixelControl.sensitive(obs.window.title))
+        try demand(action == "perform_action" || command.mechanism == kAXPressAction)
+        mechanism = command.mechanism
       } else {
         try demand(action != "perform_action")
         creation = try NewDocument(el, shortcut: false)
       }
-    } else if ["type", "set_value", "select_text"].contains(action) {
+    } else if r["textRef"] != nil && ["type", "set_value", "select_text"].contains(action) {
       guard el.enabled, let value = el.value,
         !PixelControl.sensitive(obs.window.title),
         action == "select_text" || el.text?.purpose == action,
@@ -132,7 +141,8 @@ extension Desktop {
     }
     plans[id] = prepared
     return [
-      "planId": id, "planRevision": version, "capabilityRevision": capabilityEpoch.revision, "basis": basis,
+      "planId": id, "planRevision": version, "capabilityRevision": capabilityEpoch.revision,
+      "basis": basis,
       "helperBuild": build,
       "way": "background", "mechanism": mechanism, "effects": [action],
       "targetDigest": try p.string("targetDigest"),
@@ -161,7 +171,7 @@ extension Desktop {
     else { throw Refusal.stale }
     try verifyToken(
       p, connection, lease, id, plan.version, plan.operation, effect, actionID, plan.epoch, content)
-    if plan.action == "type" || plan.action == "set_value" {
+    if plan.action == "type" || (plan.action == "set_value" && plan.request["textRef"] != nil) {
       guard let content else { throw Refusal.forbidden }
       let field = plan.observation.elements.first { $0.id == plan.request["element"] as? String }
       try TextWrite.validate(
@@ -251,22 +261,16 @@ extension Desktop {
         if let scroll = plan.scroll {
           return try scroll.send(beforeSend: beforeSend)
         }
-        if el.control.role == kAXCheckBoxRole && plan.mechanism == "AXPress" {
-          try el.control.invoke(beforeSend: beforeSend)
-          guard let newValue = ElementState(el.control).value else { return false }
-          return newValue != el.value
+        if plan.action == "set_value" && plan.request["textRef"] == nil {
+          return try el.setScalar(plan.request, beforeSend: beforeSend)
+        }
+        if let command = el.catalog.command {
+          return try el.executeCommand(command, beforeSend: beforeSend)
         }
         guard let expected = el.value else { return false }
         if plan.action == "select_text" {
-          let mode: Selection
-          switch plan.request["selection"] as? String {
-          case "text": mode = .text
-          case "cursor_before": mode = .before
-          case "cursor_after": mode = .after
-          default: return false
-          }
-          try el.control.select(
-            expected: expected, text: expected, mode: mode, beforeSend: beforeSend)
+          let range = try el.locations.resolve(plan.request, whole: el.location, in: expected)
+          try el.control.select(expected: expected, range: range, beforeSend: beforeSend)
         } else {
           guard let content else { return false }
           if plan.action == "type" {
@@ -281,10 +285,12 @@ extension Desktop {
       } catch { return false }
     }
     observations[plan.observation.target] = nil
+    comparisons[plan.observation.target] = plan.observation
     if plan.creation != nil {
       needsCreatedEditor = true
       createdEditor = nil
       observations.removeAll()
+      comparisons.removeAll()
     }
     let confirmed = try access.dispatch(
       lease, epoch: plan.epoch, action: actionID, activity: activity, body: send)
@@ -292,6 +298,7 @@ extension Desktop {
       createdEditor = nil
       needsCreatedEditor = false
       observations.removeAll()
+      comparisons.removeAll()
     }
     return [
       "actionId": actionID, "effectId": effect, "operationId": plan.operation, "way": "background",

@@ -54,7 +54,15 @@ function catalog(vision: boolean): Record<Action, TProperties[]> {
     show_window: [target, { instance: ref }],
     focus_app: [target],
     capture: [
-      { ...target, mode: Type.Literal('ax'), ...tree },
+      {
+        ...target,
+        mode: Type.Literal('ax'),
+        ...tree,
+        includeMenu: Type.Optional(Type.Boolean()),
+        locate: Type.Optional(
+          Type.Tuple([integer(0, 65535), integer(1, 65536), integer(0, 65536), integer(0, 65536)]),
+        ),
+      },
       ...(vision
         ? [
             { ...target, mode: Type.Literal('vision'), ...image },
@@ -177,6 +185,8 @@ export function macActions(view: View = 'text') {
     'list_actions',
     'get_action_schema',
     'perform_action',
+    'set_value',
+    'select_text',
     'handoff',
   ] as const
   return Type.Union([
@@ -224,14 +234,7 @@ export function macActions(view: View = 'text') {
     closed({ ...scroll, deltaLinesX: delta, deltaLinesY: Type.Literal(0) }),
     closed({ ...scroll, deltaLinesX: Type.Literal(0), deltaLinesY: delta }),
     closed({ action: Type.Literal('type'), ...element, ...background, textRef: ref }),
-    closed({ action: Type.Literal('set_value'), ...element, textRef: ref }),
     closed({ action: Type.Literal('invoke'), ...element }),
-    closed({
-      action: Type.Literal('select_text'),
-      ...element,
-      textRef: ref,
-      selection: choices('text', 'cursor_before', 'cursor_after'),
-    }),
   ])
 }
 

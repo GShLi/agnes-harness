@@ -207,6 +207,11 @@ function createRow(
             return { kind: 'deny', code: 'NO_DRAFT' }
           throw error
         }
+        if (
+          (r.action === 'list_actions' || r.action === 'get_action_schema') &&
+          !writes.allowed(id.session, source.seq)
+        )
+          return { kind: 'deny', code: 'VERIFY_REQUIRED' }
         if (r.action === 'capabilities') active.describe(id, r.target, source.seq)
         const launch = r.action === 'get_app' && r.ensureRunning && active.installation(r.app)
         if (launch && !writes.prepare(id.session, source.seq, id.toolUseId))

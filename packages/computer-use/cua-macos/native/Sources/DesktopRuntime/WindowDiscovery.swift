@@ -51,6 +51,7 @@ extension Desktop {
     windows.removeAll()
     minimizedTargets.removeAll()
     observations.removeAll()
+    comparisons.removeAll()
     plans.removeAll()
     windowPlans.removeAll()
   }
@@ -129,6 +130,7 @@ extension Desktop {
     guard !rows.isEmpty else { throw Refusal.unavailable }
     minimizedTargets = minimized
     windows = next
+    comparisons = comparisons.filter { next[$0.key] != nil }
     observations = observations.filter { next[$0.key] != nil }
     plans = plans.filter { next[$0.value.observation.target] != nil }
     windowPlans = windowPlans.filter { next[$0.value.target] != nil }
