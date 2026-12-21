@@ -16,16 +16,13 @@ export function HandoffCard({
   const waiting = handoff.state === 'waiting_for_user'
   return (
     <section aria-live="polite">
-      <p>
-        {waiting ? t(`desktop.${handoff.reason}`, { app: handoff.appName }) : t(`desktop.${handoff.state}`)}
-      </p>
-      {waiting && <p>{t('desktop.handoffSafety')}</p>}
-      {handoff.state === 'paused' && <p>{t('desktop.pausedHint')}</p>}
+      {waiting ? t(handoff.reason, { app: handoff.appName }) : t(handoff.state)}{' '}
+      {waiting && t('handoffSafety')}{' '}
       {waiting &&
         (interactive && Controls ? (
           <Controls key={handoff.revision} revision={handoff.revision} />
         ) : (
-          <p>{t('desktop.local')}</p>
+          t('local')
         ))}
     </section>
   )

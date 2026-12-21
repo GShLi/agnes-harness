@@ -1,4 +1,6 @@
 import type { LifecycleView, SystemPermission } from '@agnes/cua-contract/lifecycle'
+import type { ClientContext } from '@agnes/web-client'
+import { useSyncExternalStore } from 'react'
 
 export function object(value: unknown): value is Record<string, unknown> {
   return (
@@ -120,4 +122,21 @@ export function decodePublicState(raw: unknown): PublicState {
 export function decodeManaged(raw: unknown) {
   check(object(raw) && member(raw.state, ['starting', 'ready', 'stopping', 'failed', 'stopped']))
   return raw.state
+}
+
+// Settings and conversation cards share the same owner and activation boundary.
+export function useDesktopScope(ctx: ClientContext) {
+  const {
+    availability,
+    session: { readiness },
+  } = ctx
+  const session = useSyncExternalStore(readiness.subscribe, readiness.getSnapshot)
+  const binding = useSyncExternalStore(availability.subscribe, availability.getSnapshot)
+  const origin = JSON.stringify([binding?.owner, session.sessionId])
+  return {
+    session,
+    binding: binding?.availability === 'active' && binding.lifetime === 'profile' ? binding : undefined,
+    origin,
+    key: JSON.stringify([origin, binding?.activationId, session.epoch]),
+  }
 }
