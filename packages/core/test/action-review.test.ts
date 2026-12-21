@@ -199,7 +199,7 @@ it.each(['drift', 'revoked', 'deny', 'unpaired', 'reject', 'mandatory', 'expired
 )
 
 it.each([
-  ['STALE_TARGET', /observe.*again/i],
+  ['STALE_TARGET', /observe.*again.*list_windows/i],
   ['EXPIRED_PLAN', /new plan/i],
   ['STALE_REVIEW', /new plan/i],
   ['PERMISSION_REQUIRED', /system permissions/i],

@@ -251,6 +251,13 @@ it('binds window plans and masked model images to the live window and grant', as
     revision,
     signal,
   )
+  const handoff = { action: 'handoff', target: 'w', reason: 'user_action' } as const
+  await expect(ports.resolveTarget(ctx('handoff'), handoff, signal)).resolves.toMatchObject({
+    identity: 'a',
+  })
+  await expect(ports.resolveTarget(ctx('wrong'), { ...handoff, target: 'i' }, signal)).rejects.toThrow(
+    'STALE_TARGET',
+  )
   const show = { action: 'show_window', target: 'w' } as const
   const { basis } = await ports.resolveTarget(ctx('restore'), show, signal)
   if (basis?.kind !== 'window') throw Error('missing window')
@@ -294,6 +301,7 @@ it('binds window plans and masked model images to the live window and grant', as
   revoke = true
   await expect(ports.publish(ctx('next'), raw, revision, signal)).rejects.toThrow('STALE_REVIEW')
   binding.invalidateWindows()
-  await expect(ports.resolveTarget(ctx('stale'), show, signal)).rejects.toThrow('STALE_REVIEW')
+  await expect(ports.resolveTarget(ctx('stale'), show, signal)).rejects.toThrow('STALE_TARGET')
+  await expect(ports.resolveTarget(ctx('expired'), handoff, signal)).rejects.toThrow('STALE_TARGET')
   binding.close()
 })

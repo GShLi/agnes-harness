@@ -86,7 +86,7 @@ function validRef(value: unknown): value is string {
 // Never expose exceptions or arbitrary provider denial strings to the model.
 const verifyOutcome = 'Verify the result on the original target with the user. Do not repeat the action.'
 const reviewHints = new Map([
-  ['STALE_TARGET', 'The target changed. Observe the window again and use fresh references.'],
+  ['STALE_TARGET', 'The target changed. Observe the window again with list_windows and use a fresh target.'],
   ['EXPIRED_PLAN', 'The plan expired. Check the target and prepare a new plan.'],
   ['STALE_REVIEW', 'The review changed. Check the target and prepare a new plan for review.'],
   ['PERMISSION_REQUIRED', 'Ask the user to check system permissions in Computer Use before continuing.'],

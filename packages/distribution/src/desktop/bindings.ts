@@ -63,8 +63,9 @@ export function createDesktopBindings(options: Authority) {
       r.action === 'list_apps' || r.action === 'find_apps' || (r.action === 'capabilities' && !r.target)
     const ref = 'target' in r ? r.target : 'instance' in r ? r.instance : 'app' in r ? r.app : undefined
     const identity = ref ? references.get(ref) : undefined
-    check(discovery || identity)
     const focus = r.action === 'show_window' || r.action === 'focus_app'
+    if ((focus || r.action === 'handoff') && (!ref || !windows.has(ref))) throw new Error('STALE_TARGET')
+    check(discovery || identity)
     const pixels = r.action === 'capture' && r.mode !== 'ax'
     if (pixels) check(options.pixels?.(call) && options.publishImage)
     let basis: Basis | undefined =
