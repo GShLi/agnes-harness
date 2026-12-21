@@ -16,7 +16,7 @@
 
     private func reply(
       _ offer: DesktopOffer, index: Int = 0, query: String? = nil,
-      resume: Bool = false, extra: Object = [:]
+      resume: Bool = false, paste: Bool = false, extra: Object = [:]
     ) throws -> Data {
       var response: Object = [
         "index": index, "mode": "step", "socket": "/tmp/agh-control-ABCD12/owner.sock",
@@ -29,10 +29,29 @@
         response["query"] = query
         response["launch"] = false
       }
+      if paste {
+        input = "agh-clipboard-v1|" + input
+        response["clipboard"] = true
+      }
       if resume { input = "agh-resume-v1|" + input }
       response["signature"] = try key.signature(for: Data(input.utf8)).base64EncodedString()
       response.merge(extra) { _, new in new }
       return try JSONSerialization.data(withJSONObject: response)
+    }
+
+    func testClipboardRequiresAnExplicitSignedRunningSelection() throws {
+      let strong = DesktopOffer.App(name: "Editor", bundle: "org.example.editor",
+        identity: String(repeating: "a", count: 64), strong: true, running: true)
+      let offer = try DesktopOffer(apps: [strong, running, installed])
+      XCTAssertEqual(try offer.authorize(reply(offer, paste: true)) { _ in }, 0)
+      for data in [
+        try reply(offer, extra: ["clipboard": true]),
+        try reply(offer, paste: true, extra: ["clipboard": 1]),
+        try reply(offer, index: 1, paste: true),
+        try reply(offer, index: 2, query: "Example", paste: true),
+      ] {
+        XCTAssertThrowsError(try offer.authorize(data) { _ in XCTFail("unexpected approval") })
+      }
     }
 
     func testBootstrapAcceptsOnlyTheCompiledHelperChannel() throws {

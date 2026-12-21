@@ -11,13 +11,13 @@ struct DevicePlan {
   let observation: Observation
   let request: Object
   let basis: Object
-  let deadline: ContinuousClock.Instant
+  var deadline: ContinuousClock.Instant
   let activity: Int
   let fence: SessionFence
   let creation: NewDocument?
   let scroll: ScrollTarget?
   let keyboard: KeyboardPlan?
-  var way: String { mechanism == "CGEventToPid" ? "focus" : "background" }
+  var way: String { action == "paste" || mechanism == "CGEventToPid" ? "focus" : "background" }
 
   var submission: Submission? {
     guard let draft = observation.submission, draft.element.id == request["element"] as? String,
@@ -57,6 +57,7 @@ struct DevicePlan {
     } else if action == "type" && el.insertionPoint != el.control.insertionPoint {
       throw Refusal.stale
     }
+    if action == "paste" { _ = try observation.pasteCode(el, activity: fence.activity) }
     try keyboard?.check(el, observation)
     return el
   }
@@ -64,7 +65,7 @@ struct DevicePlan {
 
 extension Desktop {
   static let writes = [
-    "key": "AXPress", "scroll": "AXValue",
+    "paste": "NSPasteboard", "key": "AXPress", "scroll": "AXValue",
     "invoke": "AXPress", "perform_action": "AXPress", "set_value": "AXValue",
     "select_text": "AXSelectedTextRange", "type": "AXSelectedText", "click": "AXPress",
   ]
@@ -130,6 +131,10 @@ extension Desktop {
         else { throw Refusal.forbidden }
         _ = try setting.resolve(r, ids: el.optionIDs)
       }
+    case "paste":
+      try MacRequest.validate(r, method: "prepare")
+      try demand(clipboard && access.pressMarker != nil)
+      _ = try obs.pasteCode(el, activity: activity)
     case "type":
       try r.fields(common.union(["textRef", "interaction"]))
       _ = try r.string("textRef")
@@ -211,11 +216,11 @@ extension Desktop {
     else { throw Refusal.stale }
     try verifyToken(
       p, connection, lease, id, plan.version, plan.operation, effect, actionID, plan.epoch, content)
-    if plan.action == "type" || (plan.action == "set_value" && plan.request["textRef"] != nil) {
+    if plan.action == "paste" || plan.action == "type" || (plan.action == "set_value" && plan.request["textRef"] != nil) {
       guard let content else { throw Refusal.forbidden }
       let field = plan.observation.elements.first { $0.id == plan.request["element"] as? String }
       try TextWrite.validate(
-        content, multiline: plan.action == "set_value" && field?.control.role == kAXTextAreaRole)
+        content, multiline: ["paste", "set_value"].contains(plan.action) && field?.control.role == kAXTextAreaRole)
     } else {
       try demand(p["content"] == nil)
     }
@@ -233,7 +238,7 @@ extension Desktop {
     // Desktop edits have no local approval click. Preserve evidence of any
     // intervening user activity even if the caret and text were restored.
     let editing =
-      ["set_value", "type", "select_text"].contains(plan.action)
+      ["set_value", "type", "paste", "select_text"].contains(plan.action)
       && !DevicePlan.permitsReviewClick(plan.request)
       || (plan.action == "key" && plan.creation == nil)
     let submissionActivity = try plan.submission.map { _ in
@@ -297,6 +302,11 @@ extension Desktop {
     var keyResult = KeyGuardian.Result.refused
     let send: () -> Bool = {
       do {
+        if plan.action == "paste" {
+          guard self.clipboard, let content else { return false }
+          keyResult = try plan.paste(content, into: el, action: actionID, validate: beforeSend)
+          return keyResult == .completed
+        }
         if let submissionActivity {
           try el.control.invoke {
             try beforeSend()
@@ -362,8 +372,10 @@ extension Desktop {
     }
     let confirmed = try access.dispatch(
       lease, epoch: plan.epoch, action: actionID, activity: activity, body: send)
-    if plan.mechanism == "CGEventToPid" {
-      if keyResult == .refused { return stopped("STALE_TARGET", "reobserve") }
+    if plan.action == "paste" || plan.mechanism == "CGEventToPid" {
+      if keyResult == .refused {
+        return plan.action == "paste" ? stopped("UNAVAILABLE", "stop") : stopped("STALE_TARGET", "reobserve")
+      }
       if keyResult == .isolated {
         access.takeover()
         return [
@@ -374,7 +386,7 @@ extension Desktop {
         ]
       }
     }
-    if confirmed && needsCreatedEditor && (plan.action == "set_value" || plan.action == "type") {
+    if confirmed && needsCreatedEditor && ["set_value", "type", "paste"].contains(plan.action) {
       createdEditor = nil
       needsCreatedEditor = false
       observations.removeAll()

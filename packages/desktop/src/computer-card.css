@@ -76,7 +76,8 @@
   .agh-access-card * {
     box-sizing: border-box;
   }
-  .agh-access-card select[hidden] {
+  .agh-access-card select[hidden],
+  .agh-access-card label[hidden] {
     display: none;
   }
 }

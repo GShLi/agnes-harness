@@ -397,7 +397,7 @@ it.each(['text', 'vision'] as const)(
     }
     for (const input of focus) {
       await run(input)
-      await run({ ...input, action: 'paste', format: 'text' })
+      await run({ ...input, action: 'paste', format: 'text', interaction: 'focus' })
       const { textRef: _, ...aim } = input
       await run({ ...aim, action: 'key', key: 'n', modifiers: ['meta'] })
     }
@@ -441,7 +441,7 @@ it.each(['text', 'vision'] as const)(
       'probe',
     )
     assertCoverage((toolSchema(view) as TSchema).anyOf, passed)
-    const genericOnly = ['launch_app', 'mouse_move', 'drag', 'paste']
+    const genericOnly = ['launch_app', 'mouse_move', 'drag']
     expect(new Set(mac.map((r) => r.action))).toEqual(
       new Set(Object.keys(routes).filter((a) => !genericOnly.includes(a))),
     )

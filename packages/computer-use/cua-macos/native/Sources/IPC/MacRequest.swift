@@ -17,7 +17,7 @@ enum MacRequest {
         try demand(
           ref.utf16.count <= 1024 && !ref.contains { $0.isWhitespace || $0 == "/" || $0 == "\\" })
       }
-      if required.contains("interaction") && action != "key" {
+      if required.contains("interaction") && action != "key" && action != "paste" {
         try demand(r["interaction"] as? String == "background")
       }
     }
@@ -70,6 +70,9 @@ enum MacRequest {
       } else {
         try fields(anchor.union([r["optionRef"] == nil ? "textRef" : "optionRef"]))
       }
+    case ("prepare", "paste"):
+      try fields(anchor.union(["textRef", "interaction", "format"]))
+      try demand(r["format"] as? String == "text" && r["interaction"] as? String == "focus")
     case ("prepare", "type"): try fields(anchor.union(["textRef", "interaction"]))
     case ("prepare", "select_text"):
       try fields(anchor.union(["textRef", "selection"]), ["prefixRef", "suffixRef"])

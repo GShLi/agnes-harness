@@ -260,7 +260,7 @@ final class LoginLock {
     let lock = try LoginLock()
     return try withExtendedLifetime(lock) { try lock.marker.snapshot() }
   }
-  init() throws {
+  init(clipboard: Bool = false) throws {
     guard let session = CGSessionCopyCurrentDictionary() as? Object,
       let id = session["kCGSSessionAuditIDKey"] as? NSNumber
     else { throw Refusal.unavailable }
@@ -268,7 +268,7 @@ final class LoginLock {
     let length = confstr(_CS_DARWIN_USER_TEMP_DIR, &buffer, buffer.count)
     guard length > 0, length <= buffer.count else { throw Refusal.unavailable }
     let path = URL(fileURLWithPath: String(cString: buffer)).appendingPathComponent(
-      "agh-desktop-\(getuid())-\(id).lock")
+      "agh-desktop-\(getuid())-\(id)\(clipboard ? "-clipboard" : "").lock")
     let fd = Darwin.open(path.path, O_CREAT | O_CLOEXEC | O_RDWR | O_NOFOLLOW, 0o600)
     var attrs = stat()
     guard fd >= 0, fstat(fd, &attrs) == 0, attrs.st_uid == getuid(), attrs.st_nlink == 1,

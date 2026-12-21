@@ -57,7 +57,7 @@ function vectors(world: ReturnType<typeof workspace>) {
       deltaLinesY: 0,
     },
     type: { ...aim, textRef },
-    paste: { ...aim, textRef, format: 'text' },
+    paste: { ...aim, interaction: 'focus', textRef, format: 'text' },
     key: { ...aim, key: 'n', modifiers: ['meta'] },
     wait: { target, after: observation, timeoutMs: 50 },
     handoff: { target, reason: 'verification' },
@@ -75,7 +75,6 @@ const gated = new Set<Action>([
   'select_text',
   'mouse_move',
   'drag',
-  'paste',
 ])
 const variants = { capture: 'ax', drag: 'element_element', wait: 'tree' } as const
 
@@ -152,6 +151,15 @@ it.each([
   { action: 'scroll', ...inputs.scroll, frame: 'pixel-frame' },
   { action: 'perform_action', ...inputs.perform_action, function: 'AXPress' },
   { action: 'paste', ...inputs.paste, format: 'html' },
+  {
+    action: 'paste',
+    target: 'w',
+    frame: 'f',
+    focusRef: 'focus',
+    format: 'text',
+    interaction: 'focus',
+    textRef: 'draft',
+  },
   { action: 'key', ...inputs.key, key: 'KeyV' },
   { action: 'key', ...inputs.key, phase: 'down' },
   { action: 'mouseUp', ...inputs.mouse_move },

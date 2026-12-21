@@ -288,6 +288,20 @@ if (process.isMainFrame && location.origin === trustedOrigin && process.argv.inc
         ),
       )
     }
+    let option, clipboard
+    if (card.clipboard === true && !card.reason) {
+      option = add(panel, 'label', '')
+      clipboard = add(option, 'input', '')
+      clipboard.type = 'checkbox'
+      add(
+        option,
+        'span',
+        t(
+          '仅本次连接，允许在本地文稿中粘贴纯文本。会临时替换剪贴板，其他应用可能读取正文。',
+          'Allow plain text paste in local documents for this connection. Replaces clipboard temporarily. Other apps may read the text.',
+        ),
+      )
+    }
     const footer = add(panel, 'footer', '')
     let submitted = false
     function answer(term, event) {
@@ -298,8 +312,15 @@ if (process.isMainFrame && location.origin === trustedOrigin && process.argv.inc
         term !== 'cancel' && pixels?.checked && retention.value !== '0'
           ? { readPixels: true, historyHours: Number(retention.value) }
           : {}
+      const paste = term !== 'cancel' && clipboard?.checked && !option.hidden
       current.verify()
-      ipcRenderer.send('agh:control:answer', { id: card.id, term, index, ...history })
+      ipcRenderer.send('agh:control:answer', {
+        id: card.id,
+        term,
+        index,
+        ...history,
+        ...(paste ? { clipboard: true } : {}),
+      })
     }
     function button(term, label) {
       const el = add(footer, 'button', label)
@@ -332,6 +353,11 @@ if (process.isMainFrame && location.origin === trustedOrigin && process.argv.inc
           ' 应用未运行，打开前会单独询问。',
           ' App stopped. Opening it requires separate approval.',
         )
+      if (clipboard) {
+        option.hidden = !app?.strong || !app.running
+        clipboard.disabled = option.hidden
+        clipboard.checked = false
+      }
       always.disabled = !app?.strong
       allow.disabled = !app
     }
@@ -405,6 +431,7 @@ if (process.isMainFrame && location.origin === trustedOrigin && process.argv.inc
     current = {
       id: card.id,
       verify() {
+        if (clipboard) clipboard.disabled = true
         always.disabled = allow.disabled = cancel.disabled = picker.disabled = true
         submitted = true
         if (pixels) pixels.disabled = retention.disabled = true

@@ -38,14 +38,14 @@ enum MacCapability {
       }
     case "click": limits = ["leftOnly": 1, "count": 1]
     case "scroll": limits = ["axes": 1, "point": 999, "deltaLines": 10]
-    case "set_value", "type": limits["textBytes"] = 4096
+    case "set_value", "type", "paste": limits["textBytes"] = 4096
     case "select_text": limits["contextRefs"] = 2
     case "perform_action": limits["arguments"] = 0
     default: break
     }
     var row: Object = [
       "action": action, "mechanism": mechanism, "backend": "macos",
-      "way": mechanism == "CGEventToPid" ? "focus" : WindowOperation(rawValue: mechanism)?.way ?? "background",
+      "way": ["NSPasteboard", "CGEventToPid"].contains(mechanism) ? "focus" : WindowOperation(rawValue: mechanism)?.way ?? "background",
       "limits": limits,
       "canRequest": ![
         "USER_BUSY", "NO_MATCHING_CONTROL", "WINDOW_MINIMIZED", "UNAVAILABLE", "RATE_LIMIT",
@@ -124,7 +124,16 @@ extension Desktop {
       "list_actions": "AXActions", "get_action_schema": "AXActions",
     ]) { a, _ in a }
     for action in routes.keys.sorted() {
-      let elements = controls[action] ?? []
+      if action == "paste" && (!clipboard || access.pressMarker == nil) { continue }
+      var elements = controls[action] ?? []
+      if action == "paste", let obs, let first = elements.first, blocked == nil {
+        if Clipboard.permitted, let el = obs.elements.first(where: { $0.id == first }),
+          let code = try? obs.pasteCode(el, activity: access.activity),
+          let watch = try? KeyWatch(obs.window.window.owner, code: code, shift: false,
+            hold: 1, child: access.watchLauncher(), paste: true) {
+          watch.end()
+        } else { elements = [] }
+      }
       let reason =
         (Self.writes[action] == nil && action != "get_action_schema" ? nil : blocked) ?? missing
         ?? (elements.isEmpty ? "NO_MATCHING_CONTROL" : nil)
@@ -231,6 +240,7 @@ extension Observation {
       guard editing, el.enabled, !PixelControl.sensitive(window.title), let value = el.value else {
         continue
       }
+      if (try? pasteCode(el, activity: activity)) != nil { allow("paste") }
       if !restrictedWrite && el.selectable {
         allow("select_text")
         if el.insertionPoint != nil {

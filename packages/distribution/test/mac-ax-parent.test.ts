@@ -8,7 +8,7 @@ vi.mock('@agnes/cua-macos', async (load) => ({
   ...(await load<typeof import('@agnes/cua-macos')>()),
   macDevelopmentDial: vi.fn(),
 }))
-const fake = vi.hoisted(() => ({ mode: 'step', screen: false, release: vi.fn() }))
+const fake = vi.hoisted(() => ({ mode: 'step', screen: false, clipboard: false, release: vi.fn() }))
 vi.mock('../src/desktop/mac-device.js', () => ({
   acquireMacDevice: async () => ({
     verified: { helperBuild: 'fixture', manifestDigest: 'a'.repeat(64) },
@@ -19,7 +19,7 @@ vi.mock('../src/desktop/mac-device.js', () => ({
 
 vi.mock('../src/desktop/mac-install.js', () => ({ macArchitecture: () => 'arm64' }))
 vi.mock('../src/desktop/mac-approval.js', () => ({
-  macApproval: () => ({ mode: fake.mode, current: () => true, close() {} }),
+  macApproval: () => ({ mode: fake.mode, clipboard: () => fake.clipboard, current: () => true, close() {} }),
 }))
 
 const toggle = { action: 'set_value', value: true } as const
@@ -30,6 +30,13 @@ const scalar = { scalarOnly: 1 }
 const checkbox = { ...scalar, booleanOnly: 1 }
 
 it.each([
+  [
+    'step',
+    { action: 'paste', interaction: 'focus', format: 'text', textRef: 'draft' },
+    { role: 'AXTextArea', edit: 'set_value', focused: true },
+    { textBytes: 4096 },
+    'ordinary',
+  ],
   ['step', { action: 'invoke' }, press, {}, 'critical'],
   ['step', { action: 'click', button: 'left', count: 1, interaction: 'background' }, press, {}, 'critical'],
   ['step', perform, press, {}, 'critical'],
@@ -59,8 +66,15 @@ it.each([
   async (mode, request, control, limits, risk) => {
     fake.mode = mode
     const { action } = request
+    fake.clipboard = action === 'paste'
     const mechanism =
-      action === 'set_value' ? 'AXValue' : control.role === 'AXRow' ? 'AXDisclosing' : 'AXPress'
+      action === 'paste'
+        ? 'NSPasteboard'
+        : action === 'set_value'
+          ? 'AXValue'
+          : control.role === 'AXRow'
+            ? 'AXDisclosing'
+            : 'AXPress'
     const approval = mode === 'step' && risk === 'critical' ? 'human_once' : 'covered'
     const { origin, id } = setup()
     const { helper, state } = syntheticDesktop()
@@ -80,14 +94,22 @@ it.each([
       { ...base, action: 'get_app', ensureRunning: false },
       { ...base, action: 'list_windows' },
       { ...base, action: 'capture', variant: 'ax' },
-      { ...base, action, mechanism, limits, elements: ['e'], observation: 'obs' },
+      {
+        ...base,
+        action,
+        way: action === 'paste' ? 'focus' : 'background',
+        mechanism,
+        limits,
+        elements: ['e'],
+        observation: 'obs',
+      },
     ]
     helper.prepare = async (op) => ({
       planId: crypto.randomUUID(),
       planRevision: crypto.randomUUID(),
       basis: op.basis,
       helperBuild: 'fixture',
-      way: 'background',
+      way: action === 'paste' ? 'focus' : 'background',
       mechanism,
       capabilityRevision: 1,
       effects: [op.request.action],
@@ -98,7 +120,18 @@ it.each([
     helper.read = async ({ request }) => {
       switch (request.action) {
         case 'find_apps':
-          return { data: { apps: [{ app: 'a', label: 'Editor', running: true, identityStrength: 'weak' }] } }
+          return {
+            data: {
+              apps: [
+                {
+                  app: 'a',
+                  label: 'Editor',
+                  running: true,
+                  identityStrength: action === 'paste' ? 'strong' : 'weak',
+                },
+              ],
+            },
+          }
         case 'get_app':
           return { data: { instance: 'i', started: false, needsWindow: false } }
         case 'list_windows':
@@ -125,13 +158,16 @@ it.each([
               validForMs: 15000,
               integrity: 'complete',
               truncated: false,
+              ...(action === 'paste'
+                ? { application: { app: 'a', instance: 'i', windowFocused: true } }
+                : {}),
               elements: [
                 {
                   element: 'e',
                   ...control,
                   label: 'Title',
                   enabled: true,
-                  actions: action === 'set_value' ? [] : ['press'],
+                  actions: action === 'set_value' || action === 'paste' ? [] : ['press'],
                 },
               ],
             },
@@ -140,8 +176,26 @@ it.each([
           throw Error('unexpected read')
       }
     }
-    vi.mocked(macDevelopmentDial).mockImplementation((_, target) => async () => {
+    vi.mocked(macDevelopmentDial).mockImplementation((install, target) => async () => {
       helper.dispose = async () => target?.onExit()
+      helper.execute = async (lease, op) => {
+        if (action !== 'paste' || !install.consume(lease, op) || op.content !== 'sample')
+          throw Error('unexpected execution')
+        state.accepted.push(op.operationId)
+        return {
+          actionId: op.actionId,
+          effectId: op.effectId,
+          operationId: op.operationId,
+          way: 'focus',
+          mechanism,
+          code: 'OK',
+          dispatch: 'sent',
+          effect: 'confirmed',
+          business: 'not_applicable',
+          cleanup: 'clear',
+          next: 'continue',
+        }
+      }
       return helper
     })
     const mount = macNativeAction(
@@ -155,8 +209,14 @@ it.each([
     const signal = AbortSignal.timeout(5000)
     const run = async (request: Record<string, string | boolean | number>) => {
       const call = { ...id, generation: review.generation, toolUseId: crypto.randomUUID() }
-      const ready = await review.prepare(call, { request }, signal, { seq: 1, text: '输入「sample」' })
-      if (ready.kind !== 'read') return ready
+      const ready = await review.prepare(call, { request }, signal, {
+        seq: 1,
+        text: action === 'paste' ? '粘贴「sample」' : '输入「sample」',
+      })
+      if (ready.kind === 'write' && request.action === 'paste') {
+        expect(ready).toMatchObject({ kind: 'write', risk, approval })
+        await review.recheck(call, ready.reviewId, signal)
+      } else if (ready.kind !== 'read') return ready
       const handle = await review.issuePermit(
         call,
         {
@@ -205,9 +265,18 @@ it.each([
           code: 'UNSUPPORTED',
         })
       }
-      expect(
-        await run({ ...request, ...target, ...(draft ? { textRef: draft.textRef } : {}) }),
-      ).toMatchObject({ kind: 'write', risk, approval })
+      const write = { ...request, ...target, ...(draft ? { textRef: draft.textRef } : {}) }
+      if (action !== 'paste') {
+        expect(await run(write)).toMatchObject({ kind: 'write', risk, approval })
+      } else {
+        const result = await run(write)
+        expect(result).toMatchObject({ ok: true, phase: 'write', data: { verification: 'confirmed' } })
+        expect(JSON.stringify(result)).not.toContain('sample')
+        expect(state.accepted).toHaveLength(1)
+        expect(draft).toMatchObject({ purpose: 'paste' })
+        expect(JSON.stringify(capture)).not.toContain('sample')
+        expect(await run(write)).toEqual({ kind: 'deny', code: 'NO_DRAFT' })
+      }
     } finally {
       fake.screen = false
       await lifecycle.close('exit')
