@@ -2,7 +2,8 @@ import AppKit
 import ApplicationServices
 
 extension AXUIElement {
-  fileprivate func checkedRead(_ attr: String) throws -> CFTypeRef? {
+  func checkedRead(_ attr: String, budget: AXReadBudget? = nil) throws -> CFTypeRef? {
+    try budget?.spend(2)
     try requireAXSuccess(AXUIElementSetMessagingTimeout(self, 0.25))
     var out: CFTypeRef?
     let status = AXUIElementCopyAttributeValue(self, attr as CFString, &out)
@@ -98,16 +99,18 @@ struct ProcessRef {
     else { throw Refusal.stale }
     return app
   }
-  func windows() throws -> [WindowRef] {
+  func windows(budget: AXReadBudget? = nil) throws -> [WindowRef] {
     guard AXIsProcessTrusted() else { throw AXPermissionDenied() }
     _ = try validate()
     let app = AXUIElementCreateApplication(pid)
-    guard let list = try app.checkedRead(kAXWindowsAttribute) as? [AXUIElement]
+    guard let list = try app.checkedRead(kAXWindowsAttribute, budget: budget) as? [AXUIElement]
     else { throw Refusal.unavailable }
     return try list.prefix(128).filter {
+      try budget?.spend()
       var owner: pid_t = 0
       try requireAXSuccess(AXUIElementGetPid($0, &owner))
-      return try owner == pid && $0.checkedRead(kAXRoleAttribute) as? String == kAXWindowRole
+      guard owner == pid else { return false }
+      return try $0.checkedRead(kAXRoleAttribute, budget: budget) as? String == kAXWindowRole
     }
     .map { WindowRef(owner: self, ax: $0) }
   }
@@ -116,18 +119,24 @@ struct ProcessRef {
 struct WindowRef {
   let owner: ProcessRef
   let ax: AXUIElement
-  func validate(minimized: Bool = false) throws {
-    guard try owner.windows().contains(where: { CFEqual($0.ax, ax) }),
-      try ax.checkedRead(kAXSubroleAttribute) as? String == kAXStandardWindowSubrole,
-      try ax.checkedRead(kAXMinimizedAttribute) as? Bool == minimized,
-      let children = try ax.checkedRead(kAXChildrenAttribute) as? [AXUIElement],
-      try !children.contains(where: {
-        guard let role = try $0.checkedRead(kAXRoleAttribute) as? String else {
-          throw Refusal.unavailable
-        }
-        return role == kAXSheetRole
-      })
-    else { throw Refusal.stale }
+  func validate(minimized: Bool = false, budget: AXReadBudget = AXReadBudget()) throws {
+    do {
+      try budget.spend(0)
+      guard try owner.windows(budget: budget).contains(where: { CFEqual($0.ax, ax) }),
+        try ax.checkedRead(kAXSubroleAttribute, budget: budget) as? String == kAXStandardWindowSubrole,
+        try ax.checkedRead(kAXMinimizedAttribute, budget: budget) as? Bool == minimized
+      else { throw Refusal.stale }
+      // Partial reads cannot rule out a modal sheet.
+      for child in try reader.windowChildren(budget: budget) {
+        guard let role = try child.checkedRead(kAXRoleAttribute, budget: budget) as? String,
+          !role.isEmpty
+        else { throw Refusal.unavailable }
+        if role == kAXSheetRole { throw Refusal.stale }
+      }
+      try budget.spend(0)
+    } catch is AXReadBudget.Exhausted {
+      throw Refusal.unavailable
+    }
   }
   func restore(beforeSend: () throws -> Void) throws {
     try validate(minimized: true)
@@ -137,30 +146,20 @@ struct WindowRef {
   func snapshot(depth: Int, limit: Int) throws -> [Control] {
     try snapshotResult(depth: depth, limit: limit).controls
   }
-  func snapshotResult(depth: Int, limit: Int, check: () throws -> Void = {}) throws
+  func snapshotResult(depth: Int, limit: Int, check: @escaping () throws -> Void = {}) throws
     -> AXSnapshot<Control>
   {
-    try check()
-    try validate()
-    let reader = AXTreeReader(
-      root: ax,
-      verify: { node in
-        var pid: pid_t = 0
-        let status = AXUIElementGetPid(node, &pid)
-        guard status == .success else { return status }
-        guard pid == owner.pid else { return .invalidUIElement }
-        return AXUIElementSetMessagingTimeout(node, 0.25)
-      },
-      attribute: { node, name in
-        var raw: CFTypeRef?
-        let status = AXUIElementCopyAttributeValue(node, name as CFString, &raw)
-        return (status, raw)
-      })
-    let result = try reader.snapshot(depth: depth, limit: limit, check: check) {
+    guard (0...12).contains(depth), (1...500).contains(limit) else { throw Refusal.forbidden }
+    let budget = AXReadBudget(check: check)
+    let initial = budget.calls
+    try validate(budget: budget)
+    // Leave room for the same mandatory window checks after traversal.
+    budget.reserved = initial - budget.calls
+    let result = try reader.snapshot(depth: depth, limit: limit, budget: budget) {
       Control(window: self, node: $0, role: $1, depth: $2)
     }
-    try check()
-    try validate()
+    budget.reserved = 0
+    try validate(budget: budget)
     return result
   }
 }

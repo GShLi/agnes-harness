@@ -28,55 +28,198 @@ struct AXSnapshot<Element> {
   var complete: Bool { !hasUnreadableElements && limits.isEmpty }
 }
 
+final class AXReadBudget {
+  private(set) var calls: Int
+  var reserved = 0
+  let deadline: ContinuousClock.Instant
+  let check: () throws -> Void
+
+  init(
+    calls: Int = 4096, deadline: ContinuousClock.Instant = .now + .seconds(2),
+    check: @escaping () throws -> Void = {}
+  ) {
+    self.calls = calls
+    self.deadline = deadline
+    self.check = check
+  }
+
+  func spend(_ cost: Int = 1) throws {
+    try Task.checkCancellation()
+    try check()
+    guard calls - reserved >= cost, ContinuousClock.now < deadline else { throw Exhausted() }
+    calls -= cost
+  }
+
+  struct Exhausted: Error {}
+}
+
 struct AXTreeReader<Node: Equatable> {
   let root: Node
   let verify: (Node) -> AXError
   let attribute: (Node, String) -> (AXError, Any?)
+  var count: (Node) -> (AXError, Int?)
+  var range: (Node, Range<Int>) -> (AXError, [Node]?)
+
+  // Only an AX failure can be local to one branch. Never catch an error from the
+  // lease check as a local failure, even when it has the same refusal code.
+  private struct BranchFailure: Error {
+    let reason: Refusal
+    init(_ reason: Refusal = .unavailable) { self.reason = reason }
+  }
+
+  private func value<T>(_ response: (AXError, T?)) throws -> T? {
+    do { return try axValue(response) } catch let refusal as Refusal {
+      throw BranchFailure(refusal)
+    }
+  }
+
+  private func children(_ node: Node, room: Int, budget: AXReadBudget, required: Bool = false)
+    throws
+    -> (nodes: [Node], total: Int)
+  {
+    try budget.spend()
+    let raw = attribute(node, kAXChildrenAttribute)
+    guard raw.0 == .failure || raw.0 == .cannotComplete else {
+      guard let list = try value(raw) else {
+        if required { throw BranchFailure() }
+        return ([], 0)
+      }
+      guard let nodes = list as? [Node] else { throw BranchFailure() }
+      return (Array(nodes.prefix(room)), nodes.count)
+    }
+
+    func size() throws -> Int {
+      try budget.spend()
+      guard let n = try value(count(node)), n >= 0 else { throw BranchFailure() }
+      return n
+    }
+    let total = try size()
+    var slices = [(Range<Int>, [Node])]()
+    func collect(_ indices: Range<Int>) throws {
+      guard !indices.isEmpty else { return }
+      try budget.spend()
+      let response = range(node, indices)
+      if response.0 == .failure || response.0 == .cannotComplete {
+        guard indices.count > 1 else { return }
+        let middle = indices.lowerBound + indices.count / 2
+        try collect(indices.lowerBound..<middle)
+        try collect(middle..<indices.upperBound)
+        return
+      }
+      guard let nodes = try value(response), nodes.count == indices.count else {
+        throw BranchFailure()
+      }
+      slices.append((indices, nodes))
+    }
+    try collect(0..<min(total, room))
+    // The list may have shifted between calls, even if its length did not change.
+    // Publish only actual node identities, never a saved positional reference.
+    guard try size() == total else { throw BranchFailure() }
+    for (indices, nodes) in slices {
+      try budget.spend()
+      guard try value(range(node, indices)) == nodes else { throw BranchFailure() }
+    }
+    return (slices.flatMap { $0.1 }, total)
+  }
+
+  func windowChildren(budget: AXReadBudget) throws -> [Node] {
+    do {
+      let list = try children(root, room: 500, budget: budget, required: true)
+      guard list.nodes.count == list.total else { throw Refusal.unavailable }
+      return list.nodes
+    } catch let failure as BranchFailure {
+      throw failure.reason
+    }
+  }
 
   func snapshot<Element>(
-    depth: Int, limit: Int, check: () throws -> Void = {},
+    depth: Int, limit: Int, budget: AXReadBudget = AXReadBudget(),
     make: (Node, String, Int) -> Element
   ) throws -> AXSnapshot<Element> {
     guard (0...12).contains(depth), (1...500).contains(limit) else { throw Refusal.forbidden }
-    let end = ContinuousClock.now + .seconds(2)
     var queue = [(root, 0)]
     var result = AXSnapshot<Element>()
     var index = 0
     while index < queue.count {
-      try Task.checkCancellation()
-      try check()
-      guard ContinuousClock.now < end else { throw Refusal.unavailable }
       let (node, level) = queue[index]
       index += 1
       func read(_ name: String) throws -> Any? {
-        try axValue(attribute(node, name))
+        try budget.spend()
+        return try value(attribute(node, name))
       }
+      var verifiedRole: String?
       do {
-        try requireAXSuccess(verify(node))
-        guard try level == 0 || read(kAXWindowAttribute) as? Node == root,
+        try budget.spend(2)  // PID and messaging timeout
+        guard try value((verify(node), true)) == true,
+          try level == 0 || read(kAXWindowAttribute) as? Node == root,
           let role = try read(kAXRoleAttribute) as? String, !role.isEmpty
-        else { throw Refusal.stale }
+        else { throw BranchFailure(.stale) }
         // Never descend through an unverified ancestor or issue a control for it.
         if let raw = try read(kAXSubroleAttribute) {
           guard let subrole = raw as? String, subrole != kAXSecureTextFieldSubrole else {
-            throw Refusal.stale
+            throw BranchFailure(.stale)
           }
         }
-        result.controls.append(make(node, role, level))
-        guard let raw = try read(kAXChildrenAttribute) else { continue }
-        guard let children = raw as? [Node] else { throw Refusal.unavailable }
+        verifiedRole = role
         let room = level < depth ? limit - queue.count : 0
-        if children.count > room {
+        let list = try children(node, room: room, budget: budget)
+        if list.total > room {
           let reason = level == depth ? "depth" : "elements"
           if !result.limits.contains(reason) { result.limits.append(reason) }
         }
-        queue += children.prefix(room).map { ($0, level + 1) }
-      } catch let error as Refusal {
-        if level == 0 { throw error }
+        if list.nodes.count < min(room, list.total) { result.hasUnreadableElements = true }
+        queue += list.nodes.map { ($0, level + 1) }
+      } catch let failure as BranchFailure {
+        if level == 0 { throw failure.reason }
         result.hasUnreadableElements = true
+        // The receiver can become invalid even after its role was verified.
+        if failure.reason == .stale { continue }
+      } catch is AXReadBudget.Exhausted {
+        guard !result.controls.isEmpty else { throw Refusal.unavailable }
+        result.hasUnreadableElements = true
+        break
       }
+      if let verifiedRole { result.controls.append(make(node, verifiedRole, level)) }
     }
+    try Task.checkCancellation()
+    try budget.check()
     result.limits.sort()
     return result
+  }
+}
+
+extension WindowRef {
+  var reader: AXTreeReader<AXUIElement> {
+    AXTreeReader(
+      root: ax,
+      verify: { node in
+        var pid: pid_t = 0
+        let status = AXUIElementGetPid(node, &pid)
+        guard status == .success else { return status }
+        guard pid == owner.pid else { return .invalidUIElement }
+        return AXUIElementSetMessagingTimeout(node, 0.25)
+      },
+      attribute: { node, name in
+        var raw: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(node, name as CFString, &raw)
+        if status == .success, name == kAXWindowAttribute, let raw,
+          CFGetTypeID(raw) != AXUIElementGetTypeID()
+        {
+          return (.illegalArgument, nil)
+        }
+        return (status, raw)
+      },
+      count: { node in
+        var size = 0
+        let status = AXUIElementGetAttributeValueCount(
+          node, kAXChildrenAttribute as CFString, &size)
+        return (status, size)
+      },
+      range: { node, indices in
+        var raw: CFArray?
+        let status = AXUIElementCopyAttributeValues(
+          node, kAXChildrenAttribute as CFString, indices.lowerBound, indices.count, &raw)
+        return (status, raw as? [AXUIElement])
+      })
   }
 }
