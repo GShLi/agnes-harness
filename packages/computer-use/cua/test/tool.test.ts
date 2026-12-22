@@ -1,4 +1,4 @@
-import type { Action, Request } from '@agnes/cua-contract'
+import type { Action, LayoutAction, Request } from '@agnes/cua-contract'
 import type { TSchema } from '@sinclair/typebox'
 import { Value } from '@sinclair/typebox/value'
 import { describe, expect, it } from 'vitest'
@@ -46,7 +46,7 @@ const examples = {
   key: { action: 'key', ...aim, key: 'Enter', modifiers: [] },
   wait: { ...wait, target },
   handoff: { action: 'handoff', target, reason: 'login' },
-} satisfies { [A in Action]: Extract<Request, { action: A }> }
+} satisfies { [A in Exclude<Action, LayoutAction>]: Extract<Request, { action: A }> }
 
 const visual = [
   { action: 'capture', target, mode: 'vision', maxEdge: 8 },

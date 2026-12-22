@@ -109,7 +109,11 @@ extension Desktop {
     let blocked = (try? access.requireControl()) == nil ? "USER_BUSY" : nil
     let unavailable = target == nil ? "TARGET_REQUIRED" : minimized ? "WINDOW_MINIMIZED" : nil
     if authorizedDesktop && !ownedSample {
-      for action in ["show_window", "focus_app"] {
+      var actions = ["show_window", "focus_app"]
+      if let target, windows[target]?.layout == true {
+        actions += WindowLayout.allCases.map(\.rawValue)
+      }
+      for action in actions {
         let op = (target ?? (action == "show_window" ? instance : nil))
           .flatMap { try? windowOperation(action, target: $0) }
         items.append(

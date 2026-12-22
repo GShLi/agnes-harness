@@ -3,6 +3,7 @@ import type { ActionReviewCall, ActionReviewPort } from '@agnes/core'
 import { createRuntime, digest } from '@agnes/cua'
 import { macModelSchema, macToolDescription, parseMacRequest } from '@agnes/cua/tool'
 import type { Call, Lease, Request, Result } from '@agnes/cua-contract'
+import { isLayoutAction } from '@agnes/cua-contract'
 import { createProvider, macDevelopmentDial } from '@agnes/cua-macos'
 import type { ProfileManagedInit } from '@agnes/extension-api'
 import type { RowOrigin } from '@agnes/plugin-runtime/host'
@@ -12,8 +13,9 @@ import { macApproval } from './mac-approval.js'
 import {
   allowedActions,
   controls,
+  critical,
   macCapabilities,
-  macLocalEffect,
+  macLocalSummary,
   summaryConnection,
 } from './mac-capabilities.js'
 import { acquireMacDevice } from './mac-device.js'
@@ -215,6 +217,8 @@ function createRow(
         check(active && current() && !retiring)
         check(active.owns(id))
         touch()
+        if ((isLayoutAction(r.action) || (r.action === 'list_windows' && r.layout)) && !active.layoutAllowed)
+          return { kind: 'deny', code: 'BLOCKED' }
         if (r.action === 'handoff' && !active.desktop) return { kind: 'deny', code: 'DEVICE_UNAVAILABLE' }
         if (r.action === 'capture') active.retireFrame(r.target)
         if (!active.outbox.prepare(id.toolUseId, source, r)) {
@@ -346,6 +350,11 @@ function createRow(
             return value
           } finally {
             busy = false
+            if (isLayoutAction(request.action)) {
+              session.invalidateWindows()
+              session.outbox.clear()
+              drafts.clear()
+            }
             session.clearImage()
             if (session.summary) await drain()
             if (request.action === 'wait' && request.condition && request.condition !== 'tree') {
@@ -412,6 +421,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
   let strong = false
   const canLaunch = (value: string) => !!desktop && strong && allowed(value)
   const installation = (value: string) => !!desktop && stopped && allowed(value)
+  const layoutAllowed = !!desktop && owner.permissionMode === 'step'
   const clipboard = () => !!desktop && current() && desktop.clipboard?.() === true
   const drafts = macInput(clipboard)
   const queries = new Map<
@@ -446,9 +456,6 @@ async function connect(scope: Scope, signal: AbortSignal) {
       ids.every((id) => row.ids.includes(id))
     )
   }
-  const critical = (action: string, toggle: boolean) =>
-    (action === 'set_value' && toggle) ||
-    ['invoke', 'perform_action', 'click', 'drag', 'key', 'show_window', 'focus_app'].includes(action)
   const history = macHistoryPorts(
     scope.home,
     (p) => current() && !!desktop && samePrincipal(p, owner),
@@ -605,6 +612,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
             return macCapabilities(data, inspect(), {
               ...query,
               desktop: !!desktop,
+              layoutAllowed,
               clipboard: clipboard(),
               generation,
               drafts,
@@ -713,9 +721,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
       summary: (call, r) =>
         r.subject.risk === 'outward'
           ? outbox.summary(call, r)
-          : desktop
-            ? `Mac · ${macLocalEffect(r.subject.effects, r.plan)}，仅此次操作。`
-            : `Mac · ${r.subject.effects.join(' ')} · 仅允许本次操作。请在本机确认目标与内容。`,
+          : macLocalSummary(r, !!desktop, () => bindings.layoutSummary(call)),
     })
     return {
       review,
@@ -724,6 +730,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
         : outbox.presenter(owner, sampleReview ? route : undefined, review),
       outbox,
       summary: scope.summary,
+      layoutAllowed,
       describe(call: ActionReviewCall, target: string | undefined, seq: number, frame: boolean) {
         if (queries.size >= 512) queries.delete(queries.keys().next().value ?? '')
         queries.set(call.toolUseId, { target, seq, vision: !!call.imageInput, frame })

@@ -1,5 +1,6 @@
 import { MAX_IMAGE, requireWire } from './framing.js'
 import type { Action, Failure, Method, Payload, ReadOp, ReadResult, Tree, WireFrame } from './index.js'
+import { layoutMechanisms } from './index.js'
 import {
   array,
   bool,
@@ -86,6 +87,8 @@ const plan = shape({
   expiresInMs: int(1, 30000),
 })
 const flag = either(bool, one('unknown'))
+const layoutActions = Object.keys(layoutMechanisms) as (keyof typeof layoutMechanisms)[]
+const bounds: Rule = (v) => Array.isArray(v) && v.length === 4 && array(numeric, 4)(v) && v[2] > 0 && v[3] > 0
 const receipt: Rule = (x) => {
   if (
     !object(x) ||
@@ -124,7 +127,11 @@ const receipt: Rule = (x) => {
         pointer: shape({ systemPointerMoved: flag, focusChanged: flag }),
         window: shape(
           { target: ref, focusChanged: flag, onCurrentSpace: flag },
-          { receiverFocused: flag, actualEffects: array(one('focus_app', 'show_window'), 1) },
+          {
+            receiverFocused: flag,
+            bounds,
+            actualEffects: array(one('focus_app', 'show_window', ...layoutActions), 1),
+          },
         ),
       },
     )(x)
@@ -137,6 +144,12 @@ const receipt: Rule = (x) => {
       x.way !== 'focus' ||
       x.dispatch === 'not_sent' ||
       (x.code === 'OK' && (x.pointer.systemPointerMoved !== false || x.pointer.focusChanged !== false)))
+  )
+    return false
+  if (
+    object(x.window) &&
+    x.window.bounds !== undefined &&
+    !one('AXPosition', 'AXSize', 'AXMinimized.false')(x.mechanism)
   )
     return false
   if ((x.dispatch === 'not_sent') !== (x.effect === 'not_attempted')) return false
@@ -187,7 +200,15 @@ function validAction(x: Obj): boolean {
     case 'launch_app':
       return test({ ...app, newInstance: one(true) })
     case 'list_windows':
-      return test({ instance: ref })
+      return test({ instance: ref }, { layout: one(true) })
+    case 'move_window':
+      return test({ ...target, x: int(-65535, 65535), y: int(-65535, 65535) })
+    case 'resize_window':
+      return test({ ...target, width: int(1, 65535), height: int(1, 65535) })
+    case 'minimize_window':
+    case 'restore_window':
+    case 'close_window':
+      return test(target)
     case 'show_window':
       return test(target) || test({ instance: ref })
     case 'focus_app':
@@ -287,6 +308,7 @@ function validAction(x: Obj): boolean {
 }
 
 const actions: Action[] = [
+  ...layoutActions,
   'capabilities',
   'list_apps',
   'find_apps',
@@ -371,7 +393,7 @@ const windowRow = shape(
     focused: flag,
     geometryRevision: uint,
   },
-  { receiverFocused: flag },
+  { receiverFocused: flag, bounds },
 )
 function readRule(r: ReadOp): Rule {
   switch (r.action) {
@@ -389,7 +411,12 @@ function readRule(r: ReadOp): Rule {
     case 'find_apps':
       return shape({ apps: array(application, r.action === 'find_apps' ? 20 : 4096) })
     case 'list_windows':
-      return shape({ snapshot: ref, windows: array(windowRow) })
+      return shape({
+        snapshot: ref,
+        windows: array(
+          (row) => windowRow(row) && object(row) && Object.hasOwn(row, 'bounds') === (r.layout === true),
+        ),
+      })
     case 'get_app':
       return shape({ instance: ref, started: one(false), needsWindow: bool })
     case 'list_actions':
@@ -542,7 +569,7 @@ const bound =
     if (method === 'prepare') {
       if (r.action === 'launch_app' || r.action === 'get_app') required = installation
       else if ('instance' in r) required = instance
-      else required = one('focus_app', 'show_window')(r.action) ? windowBasis : observation
+      else required = one('focus_app', 'show_window', ...layoutActions)(r.action) ? windowBasis : observation
     }
     if (
       !shape(
@@ -563,6 +590,8 @@ const bound =
     if (method === 'prepare' && !x.basis) return false
     if (object(x.basis)) {
       if (object(x.basis.rev) && x.basis.rev.grantRevision !== x.grantRevision) return false
+      if (one(...layoutActions)(r.action) && (!object(x.basis.rev) || x.basis.rev.bindingId !== r.target))
+        return false
       if ('observation' in r && x.basis.observation !== r.observation) return false
       if ('instance' in r && x.basis.instance !== r.instance) return false
     }

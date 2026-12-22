@@ -30,20 +30,21 @@ struct WindowIdentity {
   let window: WindowRef
   let rect: CGRect
   let title: String
+  var layout = false
   var placement: WindowPlacement?
   var screenID: CGWindowID? { placement?.id }
   // Negative evidence only. A prior CG number never authorizes a screen operation.
   var priorID: CGWindowID?
   let pointerDisplay: PointerDisplay?
   let knownStandard: Bool
-  init(_ window: WindowRef, previous: [String: WindowIdentity] = [:]) throws {
+  init(_ window: WindowRef, previous: [WindowIdentity] = []) throws {
     guard let rect = window.ax.bounds, let title = window.ax.read(kAXTitleAttribute) as? String
     else { throw Refusal.unavailable }
     self.rect = rect
     pointerDisplay = PointerDisplay(rect)
     self.title = title
     self.window = window
-    let previousMatch = previous.values.first {
+    let previousMatch = previous.first {
       $0.window.owner.pid == window.owner.pid && $0.window.owner.launched == window.owner.launched
         && CFEqual($0.window.ax, window.ax) && $0.rect == rect && $0.title == title
     }

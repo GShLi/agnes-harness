@@ -382,8 +382,8 @@ it('matches the shared Swift capability limits', async () => {
     Record<string, number>?,
   ][]
   const actions = new Set(data.filter(([route]) => route !== 'deny').map(([, r]) => r.action))
-  expect(actions.size).toBe(24)
-  expect(new Set(data.map(([, r]) => r.action)).size).toBe(24)
+  expect(actions.size).toBe(29)
+  expect(new Set(data.map(([, r]) => r.action)).size).toBe(29)
   const summary = macCapabilities(
     {
       platform: 'darwin',

@@ -10,6 +10,7 @@ import type {
   Result,
   WriteOp,
 } from '@agnes/cua-contract'
+import { isLayoutAction } from '@agnes/cua-contract'
 import { assertReadPayload, assertReadResult } from '@agnes/cua-contract/wire'
 import { retain } from './history.js'
 import { accessFor, verifySend } from './policy.js'
@@ -154,7 +155,7 @@ export async function write(
   const { plan, subject } = review
   const windowPlan =
     (plan.basis.kind === 'window' || plan.basis.kind === 'instance') &&
-    (action === 'focus_app' || action === 'show_window')
+    (action === 'focus_app' || action === 'show_window' || isLayoutAction(action))
   const { actionId, effectId, operationId, subjectRevision, cancelEpoch } = commit
   const content =
     'textRef' in request && action !== 'select_text'

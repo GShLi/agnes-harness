@@ -14,6 +14,7 @@ import type {
   Rev,
   WireFrame,
 } from '@agnes/cua-contract'
+import { isLayoutAction } from '@agnes/cua-contract'
 import { syntheticCall, syntheticDesktop } from '@agnes/cua-testkit'
 import { createRuntime, digest } from '../src/index.js'
 import { nativePeer } from './native-peer.js'
@@ -40,6 +41,11 @@ export const routes = {
   list_windows: 'discover',
   show_window: 'prepare',
   focus_app: 'prepare',
+  move_window: 'prepare',
+  resize_window: 'prepare',
+  minimize_window: 'prepare',
+  restore_window: 'prepare',
+  close_window: 'prepare',
   capture: 'observe',
   list_actions: 'observe',
   get_action_schema: 'observe',
@@ -61,6 +67,11 @@ const actions = Object.keys(routes) as Action[]
 const mechanisms: Partial<Record<Action, string>> = {
   show_window: 'AXMinimized',
   focus_app: 'AXRaise',
+  move_window: 'AXPosition',
+  resize_window: 'AXSize',
+  minimize_window: 'AXMinimized.true',
+  restore_window: 'AXMinimized.false',
+  close_window: 'AXCloseButton.AXPress',
   key: 'AXPress',
   scroll: 'AXValue',
   invoke: 'AXPress',
@@ -92,6 +103,8 @@ function basisFor(r: Request, observation: string): Basis | undefined {
   if ('app' in r) return { kind: 'installation', identity: r.app, catalogRevision: 1 }
   if ('instance' in r && r.instance)
     return { kind: 'instance', instance: r.instance, startedAt: 'start', desktopEpoch: 1 }
+  if (isLayoutAction(r.action) && 'target' in r && r.target)
+    return { kind: 'window', rev: revision(r.target, 0) }
   if (r.action === 'focus_app' || (r.action === 'show_window' && 'target' in r))
     return { kind: 'window', rev: revision(r.target, 0) }
   if ('observation' in r || 'frame' in r)
@@ -221,7 +234,7 @@ export async function scenario(
     ? 'background'
     : action === 'show_window'
       ? 'restore'
-      : action === 'focus_app' || arrows || pointer || action === 'paste'
+      : isLayoutAction(action) || action === 'focus_app' || arrows || pointer || action === 'paste'
         ? 'focus'
         : 'background'
   // Only the generic contract has a frame-based paste. Keep exercising that
@@ -299,7 +312,12 @@ export async function scenario(
     readModes: scopes,
     allowClipboard: action === 'paste',
   }
-  state.subject = { ...state.subject, ...binding, effects, risk: 'ordinary' }
+  state.subject = {
+    ...state.subject,
+    ...binding,
+    effects,
+    risk: isLayoutAction(action) ? 'critical' : 'ordinary',
+  }
   if (state.grant.access !== 'granted') throw new Error('Expected test grant')
   state.grant = { ...state.grant, scope: { ...state.grant.scope, readModes: scopes } }
 

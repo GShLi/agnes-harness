@@ -52,6 +52,8 @@ final class Desktop {
   var windowSnapshot: WindowSnapshot?
   var retiredWait: (target: String, condition: String)?
   var pixelBaselines = [String: PixelBaseline]()
+  // Evidence only. Never index this retired identity by a writable target.
+  var lastMinimized: WindowIdentity?
   var minimizedTargets = Set<String>()
   var comparisons = [String: Observation]()
   var observations = [String: Observation]()

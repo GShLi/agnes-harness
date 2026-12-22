@@ -42,7 +42,12 @@ enum MacRequest {
       try fields(["action", "app", "newInstance", "interaction"])
       guard let flag = r["newInstance"] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID(),
         flag.boolValue else { throw Refusal.forbidden }
-    case ("discover", "list_windows"): try fields(["action", "instance"])
+    case ("discover", "list_windows"):
+      _ = try WindowLayout.requested(r)
+      try fields(["action", "instance"], ["layout"])
+    case ("prepare", _) where WindowLayout(rawValue: action) != nil:
+      _ = try WindowLayout(rawValue: action)?.argument(r)
+      try fields(Set(r.keys))
     case ("observe", "capture"):
       let mode = try r.string("mode")
       try demand(["ax", "vision", "som"].contains(mode))

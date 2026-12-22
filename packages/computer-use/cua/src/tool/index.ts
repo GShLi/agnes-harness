@@ -1,4 +1,4 @@
-import type { ReadOp, Request } from '@agnes/cua-contract'
+import { isLayoutAction, type ReadOp, type Request } from '@agnes/cua-contract'
 import { CloneType, type TSchema } from '@sinclair/typebox'
 import { Check } from '@sinclair/typebox/value'
 import { macActions, requestSchema, type View } from './schema.js'
@@ -6,7 +6,7 @@ import { macActions, requestSchema, type View } from './schema.js'
 export { macToolDescription } from './mac-description.js'
 export { macModelSchema, macToolSchema } from './schema.js'
 
-const mac = macActions('vision')
+const mac = { text: macActions('text'), vision: macActions('vision') }
 const text = requestSchema('text')
 const vision = requestSchema('vision')
 
@@ -87,13 +87,23 @@ function macBody(raw: unknown): unknown {
 }
 
 export function parseMacRequest(raw: unknown, view: View = 'vision'): Request {
-  const request = parseRequest(macBody(raw), view)
-  if (!Check(mac, request)) invalid()
+  if (view !== 'text' && view !== 'vision') return invalid()
+  const request = checkedRequest(macBody(raw), mac[view])
+  // Preserve the common contract checks for every pre-existing variant.
+  if (
+    !isLayoutAction(request.action) &&
+    !(request.action === 'list_windows' && request.layout) &&
+    !Check(schemaFor(view), request)
+  )
+    invalid()
   return request
 }
 
 export function parseRequest(raw: unknown, view: View): Request {
-  const schema = schemaFor(view)
+  return checkedRequest(raw, schemaFor(view))
+}
+
+function checkedRequest(raw: unknown, schema: TSchema): Request {
   let snapshot: unknown
   try {
     checkData(raw)

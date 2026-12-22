@@ -5,10 +5,21 @@ import AppKit
 let app = NSApplication.shared
 app.setActivationPolicy(.regular)
 app.finishLaunching()
+let layout = CommandLine.arguments.contains("--layout")
+final class Draft: NSObject, NSWindowDelegate {
+  func windowShouldClose(_ sender: NSWindow) -> Bool {
+    let alert = NSAlert()
+    alert.messageText = "Save changes to the test document?"
+    alert.addButton(withTitle: "Cancel")
+    alert.beginSheetModal(for: sender)
+    return false
+  }
+}
+let draft = Draft()
 func document(_ name: String, x: CGFloat) -> (NSWindow, NSTextView, NSTextView) {
   let window = NSWindow(
     contentRect: NSRect(x: x, y: 200, width: 360, height: 268),
-    styleMask: [.titled], backing: .buffered, defer: false)
+    styleMask: layout ? [.titled, .closable, .resizable, .miniaturizable] : [.titled], backing: .buffered, defer: false)
   window.title = name
   window.isReleasedWhenClosed = false
   func area(_ label: String, _ y: CGFloat) -> NSTextView {
@@ -36,11 +47,18 @@ final class Receipts: NSObject {
   @objc func record(_ sender: NSButton) { count += 1 }
 }
 let twins = CommandLine.arguments.contains("--twins")
-let other = document(twins ? "Target" : "Other", x: 460)
-other.2.string = "Protected draft"
+var sibling: (NSWindow, NSTextView, NSTextView)? = document(twins ? "Target" : "Other", x: 460)
+sibling?.2.string = "Protected draft"
 let target = document("Target", x: 70)
+if layout {
+  // A retained NSWindow can keep its off-screen layer after closing.
+  _ = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification,
+    object: sibling?.0, queue: .main) { _ in sibling = nil }
+  target.0.delegate = draft
+  target.0.isDocumentEdited = true
+}
 let receipts = [Receipts(), Receipts()]
-if twins {
+if twins, let other = sibling {
   for (window, counter) in zip([target.0, other.0], receipts) {
     let box = window.contentView?.subviews.compactMap { $0 as? NSButton }.first
     box?.target = counter
@@ -74,6 +92,10 @@ DispatchQueue.main.async {
     while let command = FileHandle.standardInput.readData(ofLength: 1).first {
       DispatchQueue.main.sync {
         switch command {
+        case 9 where layout:
+          let open = target.0.attachedSheet != nil && target.0.isVisible && sibling == nil
+          FileHandle.standardOutput.write(Data([open ? 9 : 0]))
+          return
         case 1: target.0.makeFirstResponder(target.1)
         case 2: target.0.makeFirstResponder(target.2)
         case 3: target.2.string = "User change"
@@ -83,10 +105,11 @@ DispatchQueue.main.async {
           app.activate()
         case 8:
           target.2.setSelectedRange(NSRange(location: 2, length: 0))
+          guard let other = sibling else { exit(1) }
           other.0.makeKeyAndOrderFront(nil)
           other.0.makeFirstResponder(other.2)
         case 6:
-          other.0.close()
+          sibling?.0.close()
           target.0.makeKeyAndOrderFront(nil)
           target.0.makeFirstResponder(target.2)
           app.activate()
@@ -94,6 +117,7 @@ DispatchQueue.main.async {
           FileHandle.standardOutput.write(Data(receipts.map(\.count)))
           return
         case 5:
+          guard let other = sibling else { exit(1) }
           other.0.setFrameOrigin(target.0.frame.origin)
           other.0.orderFront(nil)
         default: exit(1)

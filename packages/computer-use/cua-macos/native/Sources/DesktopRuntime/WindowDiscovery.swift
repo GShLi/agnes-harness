@@ -67,6 +67,7 @@ enum WindowDiscovery {
 
 extension Desktop {
   func invalidateWindows() {
+    lastMinimized = nil
     windowSnapshot = nil
     pixelBaselines.removeAll()
     windows.removeAll()
@@ -83,7 +84,8 @@ extension Desktop {
   ) throws
     -> Object
   {
-    try r.fields(["action", "instance"])
+    let layout = try WindowLayout.requested(r)
+    try demand(!layout || (authorizedDesktop && !ownedSample))
     remember(nil)
     let snapshot = ref()
     let root = AXUIElementCreateApplication(process.pid)
@@ -129,6 +131,8 @@ extension Desktop {
       throw Refusal.unavailable
     }
     let hidden = app.isHidden
+    var previous = Array(windows.values)
+    if let lastMinimized { previous.append(lastMinimized) }
     var candidates = [(Int, WindowIdentity, Bool)]()
     for (index, ax) in found.enumerated() {
       try validate()
@@ -137,7 +141,7 @@ extension Desktop {
         !authorizedDesktop || ax.read(kAXModalAttribute) as? Bool == false,
         let isMinimized = w.ax.read(kAXMinimizedAttribute) as? Bool,
         !isMinimized || authorizedDesktop,
-        let identity = try? WindowIdentity(w, previous: isMinimized || hidden ? windows : [:])
+        let identity = try? WindowIdentity(w, previous: isMinimized || hidden ? previous : [])
       else { continue }
       do {
         try identity.checkState(minimized: isMinimized)
@@ -159,9 +163,11 @@ extension Desktop {
         hidden: hidden, minimized: isMinimized, pid: process.pid, bounds: identity.rect,
         index: index, peers: peers, layers: layers, singleDisplay: identity.pointerDisplay != nil)
       identity.placement = placement
+      identity.layout = layout
       let token =
         windows.first(where: {
-          minimizedTargets.contains($0.key) == isMinimized && CFEqual($0.value.window.ax, w.ax)
+          $0.value.layout == layout && minimizedTargets.contains($0.key) == isMinimized
+            && CFEqual($0.value.window.ax, w.ax)
             && $0.value.placement == placement && $0.value.rect == identity.rect
             && $0.value.pointerDisplay == identity.pointerDisplay
             && $0.value.title == identity.title
@@ -180,12 +186,17 @@ extension Desktop {
       states[token] = .init(
         identity: identity, state: .init(bounds: identity.rect, visibility: state), focus: focus)
       let title = PixelControl.sensitive(identity.title) ? "" : short(identity.title)
-      rows.append([
+      var row: Object = [
         "target": token, "label": title, "visibility": state,
         "onCurrentSpace": onSpace, "focused": hasFocus,
         "receiverFocused": (focus?.receiver as Any?) ?? "unknown",
         "geometryRevision": 1,
-      ])
+      ]
+      if layout {
+        try demand(identity.rect.isFiniteRect)
+        row["bounds"] = WindowLayout.bounds(identity.rect)
+      }
+      rows.append(row)
     }
     try validate()
     guard let final = try root.checkedRead(kAXWindowsAttribute) as? [AXUIElement],
@@ -195,6 +206,7 @@ extension Desktop {
       app.isHidden == hidden, app.isActive == active else { throw Refusal.stale }
     try validate()
     guard !rows.isEmpty else { throw Refusal.unavailable }
+    lastMinimized = nil
     minimizedTargets = minimized
     windows = next
     pixelBaselines = pixelBaselines.filter { next[$0.key] != nil }

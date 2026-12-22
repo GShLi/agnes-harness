@@ -189,7 +189,7 @@ it.each(['race', 'expire', 'pause', 'cancel'] as const)(
   },
 )
 
-async function windowSession() {
+async function windowSession(layout = false) {
   const signal = new AbortController().signal
   let revision = 3
   let consent = false
@@ -198,7 +198,19 @@ async function windowSession() {
   const binding = createDesktopBindings({
     owner: call,
     helperBuild: 'fixture',
-    allowedActions: ['list_apps', 'get_app', 'list_windows', 'show_window', 'focus_app', 'capture'],
+    allowedActions: [
+      'list_apps',
+      'get_app',
+      'list_windows',
+      'show_window',
+      'focus_app',
+      'capture',
+      'move_window',
+      'resize_window',
+      'minimize_window',
+      'restore_window',
+      'close_window',
+    ],
     current: () => true,
     revision: () => revision,
     content: () => '',
@@ -230,7 +242,11 @@ async function windowSession() {
     revision,
     signal,
   )
-  await ports.resolveTarget(ctx('list'), { action: 'list_windows', instance: 'i' }, signal)
+  await ports.resolveTarget(
+    ctx('list'),
+    { action: 'list_windows', instance: 'i', ...(layout ? { layout: true as const } : {}) },
+    signal,
+  )
   await ports.publish(
     ctx('list'),
     {
@@ -244,6 +260,7 @@ async function windowSession() {
             onCurrentSpace: true,
             focused: false,
             geometryRevision: 5,
+            ...(layout ? { bounds: [10, 20, 400, 300] as const } : {}),
           },
         ],
       },
@@ -430,3 +447,74 @@ it('binds masked model images to the live window and grant', async () => {
   await expect(ports.resolveTarget(ctx('expired'), handoff, signal)).rejects.toThrow('STALE_TARGET')
   binding.close()
 })
+
+it('requires fresh layout discovery before window mutation', async () => {
+  const { ports, ctx, signal } = await windowSession()
+  await expect(
+    ports.resolveTarget(ctx('move'), { action: 'move_window', target: 'w', x: 30, y: 40 }, signal),
+  ).rejects.toThrow()
+})
+
+for (const [request, mechanism, bounds, summary] of [
+  [{ action: 'move_window', target: 'w', x: 30, y: 40 }, 'AXPosition', [30, 40, 400, 300], '(30, 40)'],
+  [
+    { action: 'resize_window', target: 'w', width: 500, height: 320 },
+    'AXSize',
+    [10, 20, 500, 320],
+    '500 × 320',
+  ],
+  [{ action: 'minimize_window', target: 'w' }, 'AXMinimized.true', undefined, '最小化'],
+  [{ action: 'restore_window', target: 'w' }, 'AXMinimized.false', [10, 20, 400, 300], '恢复'],
+  [{ action: 'close_window', target: 'w' }, 'AXCloseButton.AXPress', undefined, '保留保存提示'],
+] as const) {
+  it(`binds approval and consumes old references on ${request.action} even with contradictory evidence`, async () => {
+    for (const fault of ['target', 'effect', 'geometry', 'none']) {
+      const { binding, ports, ctx, signal, show } = await windowSession(true)
+      const call = ctx('layout')
+      const { basis, operationId } = await ports.resolveTarget(call, request, signal)
+      if (basis?.kind !== 'window') throw Error('missing window')
+      await expect(ports.verifySubject(call, basis, request, signal)).resolves.toMatchObject({
+        kind: 'matched',
+        subject: { risk: 'critical', effects: [request.action], maxWay: 'focus' },
+      })
+      expect(binding.layoutSummary(call)).toContain('窗口 w · 当前 [10, 20, 400, 300]')
+      expect(binding.layoutSummary(call)).toContain(summary)
+      const actual = fault === 'geometry' ? ([0, 0, 100, 100] as const) : bounds
+      const result = ports.readback(
+        call,
+        request,
+        {
+          actionId: 'action',
+          effectId: 'effect',
+          operationId,
+          way: 'focus',
+          mechanism,
+          code: 'OK',
+          dispatch: 'sent',
+          effect: 'confirmed',
+          business: 'not_applicable',
+          cleanup: 'clear',
+          next: 'continue',
+          window: {
+            target: fault === 'target' ? 'other' : 'w',
+            focusChanged: 'unknown',
+            onCurrentSpace: bounds ? true : 'unknown',
+            actualEffects: [fault === 'effect' ? 'show_window' : request.action],
+            ...(actual ? { bounds: actual } : {}),
+          },
+        },
+        signal,
+      )
+      if (fault === 'none')
+        await expect(result).resolves.toMatchObject({
+          changed: true,
+          observationInvalidated: true,
+          actualEffects: [request.action],
+          ...(bounds ? { bounds } : {}),
+        })
+      else await expect(result).rejects.toThrow('READBACK_FAILED')
+      await expect(ports.resolveTarget(ctx('old'), show, signal)).rejects.toThrow('STALE_TARGET')
+      binding.close()
+    }
+  })
+}

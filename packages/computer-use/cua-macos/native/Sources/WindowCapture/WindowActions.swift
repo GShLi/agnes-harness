@@ -14,6 +14,11 @@ enum WindowOperation: String {
   case unhide = "NSRunningApplication.unhide"
   case reopen = "kAEReopenApplication"
   case restore = "AXMinimized"
+  case move = "AXPosition"
+  case resize = "AXSize"
+  case minimize = "AXMinimized.true"
+  case restoreSelected = "AXMinimized.false"
+  case close = "AXCloseButton.AXPress"
   case raise = "AXRaise"
   case activate = "NSRunningApplication"
   case satisfied = "already_satisfied"
@@ -22,7 +27,7 @@ enum WindowOperation: String {
     switch self {
     case .satisfied: return "background"
     case .restore, .unhide, .reopen: return "restore"
-    case .raise, .activate: return "focus"
+    case .raise, .activate, .move, .resize, .minimize, .restoreSelected, .close: return "focus"
     }
   }
 
@@ -107,6 +112,12 @@ extension Desktop {
       else { throw Refusal.stale }
       onCurrentSpace = true
     }
+    if let layout = WindowLayout(rawValue: action) {
+      try identity.checkPeers(root, activating: false, matchingScreen: true)
+      try layout.resolve(identity, minimized: minimized, onCurrentSpace: onCurrentSpace)
+      guard front == NSWorkspace.shared.frontmostApplication else { throw Refusal.stale }
+      return layout.mechanism
+    }
     let operation = try WindowOperation.resolve(
       action, minimized: minimized, active: app.isActive,
       focused: focused.map { CFEqual($0, identity.window.ax) } == true,
@@ -168,6 +179,11 @@ extension Desktop {
       try check()
       attempt.dispatch = .pending
     }
+    if let layout = WindowLayout(rawValue: plan.action) {
+      try performLayout(layout, plan: plan, identity: identity, root: root, front: front,
+        attempt: attempt, check: check, beforeSend: beforeSend)
+      return
+    }
     // Even a lost reply can mean the layout changed. Require list_windows
     // again, including for siblings whose observations may now be stale.
     defer { if attempt.dispatch != .notSent { invalidateWindows() } }
@@ -181,7 +197,8 @@ extension Desktop {
     case .activate:
       try beforeSend()
       guard app.activate(options: []) else { throw Refusal.unconfirmed }
-    case .satisfied, .unhide, .reopen: throw Refusal.stale
+    case .satisfied, .unhide, .reopen, .move, .resize, .minimize, .restoreSelected, .close:
+      throw Refusal.stale
     }
     attempt.dispatch = .sent
     if plan.mechanism == .restore {

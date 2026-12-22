@@ -300,7 +300,7 @@ AGH_CUA_MACOS_LIVE=1 node tools/toolchain/run.mjs exec vitest run packages/distr
 - `USER_BUSY` 时停下，等待用户明确重新授权。重新采集不会恢复控制。遇到 `VERIFY_REQUIRED` 应先查证上次结果，不要重发写入。
 - 摘要的 `revision` 标识当前投影视图。目标项的 `revision` 由 Helper 维护，换代会作废旧计划。协议摘要覆盖新增字段，升级或回退时须成套替换 Host、插件和 Helper，重新选择目标并审批。启动仍使用 Desktop v3 的分步确认。
 
-共享样例位于 `test/mac-contract.json`。每行提供调用路径、请求及可选上限。`host` 仅由 Host 处理，`deny` 在模型和直接入口均关闭。Mac 支持请求全部 24 种通用动作。单项能力受当前环境限制。
+共享样例位于 `test/mac-contract.json`。每行提供调用路径、请求及可选上限。`host` 仅由 Host 处理，`deny` 在模型和直接入口均关闭。Mac 支持请求全部 24 种通用动作。配对的 Desktop 分步确认会话还可通过 `list_windows(layout: true)` 获取布局引用，申请移动、缩放、最小化、恢复或关闭。每次操作均需单独确认，之后重新列窗。遇到保存提示时交还用户。参数、权限与回退见 [窗口布局](native/WindowRecovery.md)。单项能力受当前环境限制。
 
 ## Desktop 纯文本粘贴
 

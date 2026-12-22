@@ -6,6 +6,7 @@ struct WindowPlan {
   let mechanism: WindowOperation
   let basis: Object
   let deadline: ContinuousClock.Instant
+  var argument: WindowLayout.Argument? = nil
 
   static func prepare(
     _ p: Object, _ lease: String, _ epoch: Int, _ grant: Int, build: String,
@@ -13,10 +14,12 @@ struct WindowPlan {
   ) throws -> (id: String, plan: WindowPlan, reply: Object)? {
     let request = try p.object("request")
     let action = try request.string("action")
-    guard ["show_window", "focus_app"].contains(action) else { return nil }
+    let layout = WindowLayout(rawValue: action)
+    guard layout != nil || ["show_window", "focus_app"].contains(action) else { return nil }
     let reopen = action == "show_window" && request["instance"] != nil
     let key = reopen ? "instance" : "target"
-    try request.fields(["action", key])
+    if layout == nil { try request.fields(["action", key]) }
+    let argument = try layout?.argument(request)
     let target = try request.string(key)
     let basis = try p.object("basis")
     // The instance token is minted once for this exact kernel start.
@@ -33,12 +36,13 @@ struct WindowPlan {
     try demand((basis as NSDictionary).isEqual(to: expected))
     let mechanism = try resolve(action, target)
     guard reopen == (mechanism == .reopen) else { throw Refusal.forbidden }
+    if let layout { try demand(layout.mechanism == mechanism) }
     let id = ref()
     let version = ref()
     let plan = WindowPlan(
       lease: lease, version: version, operation: try p.string("operationId"),
       action: action, target: target, epoch: epoch, mechanism: mechanism,
-      basis: basis, deadline: .now + .seconds(15))
+      basis: basis, deadline: .now + .seconds(15), argument: argument)
     let reply: Object = [
       "planId": id, "planRevision": version, "capabilityRevision": 1, "basis": basis,
       "helperBuild": build, "way": mechanism.way, "mechanism": mechanism.rawValue,
@@ -58,6 +62,11 @@ extension Desktop {
       let prepared = try WindowPlan.prepare(
         p, lease, epoch, grant, build: build, resolve: windowOperation)
     else { return nil }
+    if let layout = WindowLayout(rawValue: prepared.plan.action) {
+      guard let identity = windows[prepared.plan.target], let display = identity.pointerDisplay
+      else { throw Refusal.stale }
+      _ = try layout.destination(prepared.plan.argument, from: identity.rect, display: display.bounds)
+    }
     windowPlans = windowPlans.filter { $0.value.deadline > .now }
     try demand(windowPlans.count < 32)
     windowPlans[prepared.id] = prepared.plan
@@ -96,6 +105,8 @@ extension Desktop {
 final class WindowAttempt {
   enum Dispatch { case notSent, pending, sent }
   var dispatch = Dispatch.notSent
+  var verifiedLayout = false
+  var bounds: CGRect?
   var receiver: Bool?
   var focusChanged: Bool?
   var onCurrentSpace: Bool?
@@ -115,6 +126,7 @@ extension WindowPlan {
       if mechanism.way == "restore" || mechanism.way == "focus" {
         window["receiverFocused"] = (attempt.receiver as Any?) ?? "unknown"
       }
+      if let actual = attempt.bounds { window["bounds"] = WindowLayout.bounds(actual) }
       if next == "continue" {
         window["actualEffects"] = attempt.dispatch == .sent ? [action] : [String]()
       }
@@ -146,9 +158,13 @@ extension WindowPlan {
       }
       try access.dispatch(lease, epoch: epoch, action: actionID, activity: activity) {
         try send(activity, attempt)
-        guard attempt.dispatch == .sent, attempt.onCurrentSpace == true,
-          attempt.focusChanged == (mechanism.way == "focus")
-        else { throw Refusal.unconfirmed }
+        guard attempt.dispatch == .sent else { throw Refusal.unconfirmed }
+        if let layout = WindowLayout(rawValue: action) {
+          guard layout.mechanism == mechanism, attempt.verifiedLayout else { throw Refusal.unconfirmed }
+        } else {
+          guard attempt.onCurrentSpace == true, attempt.focusChanged == (mechanism.way == "focus")
+          else { throw Refusal.unconfirmed }
+        }
       }
       return receipt("OK", "sent", "confirmed", "continue")
     } catch {

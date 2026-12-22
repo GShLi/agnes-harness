@@ -27,7 +27,9 @@ with `AGH_CUA_MACOS_CHAT=1 node tools/toolchain/run.mjs exec vitest run packages
 ## What runs here
 
 - `cua-contract` owns the request, review, receipt, lifecycle and wire types.
-  `cua/tool` validates the text and vision variants of the 24 actions. The paired
+  `cua/tool` validates the text and vision variants of the 24 common actions.
+  Only paired Mac Desktop sessions in step mode accept layout discovery and
+  five additional window operations, each requiring a fresh approval. The paired
   Mac plugin registers the vision definition. Host supplies a narrower text
   schema for models without image input.
 - `computer-use` registers the tool and its profile resource. The installation

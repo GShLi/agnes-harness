@@ -151,7 +151,7 @@ function checkMacSchemas(tool: ToolDef, legacy: ToolDef, pixels: boolean) {
     const previous = new Ajv({ strict: false }).compile(old)
     const model = field === 'parameters' ? json.anyOf[0] : json
     const branches: { properties: { action: { const: string } } }[] = model.properties.request.anyOf
-    expect(new Set(branches.map((branch) => branch.properties.action.const)).size).toBe(24)
+    expect(new Set(branches.map((branch) => branch.properties.action.const)).size).toBe(29)
     const check = (request: unknown, expected: boolean) => {
       for (const args of [{ request }, request]) {
         const allowed = expected && (args !== request || field === 'parameters')
@@ -166,6 +166,9 @@ function checkMacSchemas(tool: ToolDef, legacy: ToolDef, pixels: boolean) {
     check({ ...capture, locate: valid[0], extra: true }, false)
     check({ ...capture, mode: 'vision' }, pixels)
     check({ ...capture, mode: 'som', locate: valid[0] }, false)
+    check({ action: 'list_windows', instance: 'i', layout: true }, true)
+    check({ action: 'close_window', target: 'w', force: true }, false)
+    check({ action: 'move_window', target: 'w', x: 1, y: -2 }, true)
     check(launch, true)
     check({ ...launch, newInstance: false }, false)
     check({ ...launch, interaction: 'focus' }, false)

@@ -32,14 +32,35 @@ type WaitCondition =
     })
   | (WindowRef & { condition: 'stable'; source: 'tree' | 'pixels'; quietMs: number; instance?: never })
   | { condition: 'windows'; instance: Ref; target?: never; source?: never; quietMs?: never }
+export const layoutMechanisms = {
+  move_window: 'AXPosition',
+  resize_window: 'AXSize',
+  minimize_window: 'AXMinimized.true',
+  restore_window: 'AXMinimized.false',
+  close_window: 'AXCloseButton.AXPress',
+} as const
+export type LayoutAction = keyof typeof layoutMechanisms
+export function isLayoutAction(action: string): action is LayoutAction {
+  return Object.hasOwn(layoutMechanisms, action)
+}
+export type WindowBounds = readonly [number, number, number, number]
+export type LayoutRequest = WindowRef &
+  (
+    | { action: 'move_window'; x: number; y: number }
+    | { action: 'resize_window'; width: number; height: number }
+    | { action: 'minimize_window' }
+    | { action: 'restore_window' }
+    | { action: 'close_window' }
+  )
 export type Request =
+  | LayoutRequest
   | { action: 'capabilities'; target?: Ref }
   | { action: 'list_apps' }
   | { action: 'find_apps'; query: string }
   | { action: 'get_app'; app: Ref; ensureRunning: false; interaction: 'background' | 'focus' }
   | { action: 'get_app'; app: Ref; ensureRunning: true; interaction: 'background' | 'focus' }
   | { action: 'launch_app'; app: Ref; newInstance: true; interaction: 'background' | 'focus' }
-  | { action: 'list_windows'; instance: Ref }
+  | { action: 'list_windows'; instance: Ref; layout?: true }
   | ({ action: 'show_window' } & (WindowRef | { instance: Ref }))
   | ({ action: 'focus_app' } & WindowRef)
   | ({ action: 'capture' } & WindowRef &
@@ -175,7 +196,8 @@ export type Receipt = {
     focusChanged: boolean | 'unknown'
     onCurrentSpace: boolean | 'unknown'
     receiverFocused?: boolean | 'unknown'
-    actualEffects?: readonly ('focus_app' | 'show_window')[]
+    bounds?: WindowBounds
+    actualEffects?: readonly ('focus_app' | 'show_window' | LayoutAction)[]
   }
   dispatch: 'not_sent' | 'may_have_sent' | 'sent'
   effect: 'not_attempted' | 'unknown' | 'partial' | 'confirmed'
@@ -476,6 +498,7 @@ export type AppRow = {
   identityStrength: 'strong' | 'weak'
 }
 export type WindowRow = {
+  bounds?: WindowBounds
   target: Ref
   label: string
   visibility: string
@@ -545,6 +568,7 @@ export type CaptureResult = {
   | ({ mode: 'som'; marks?: readonly { number: number; element: Ref }[] } & Tree & Pixels)
 )
 export type MutationData = {
+  bounds?: WindowBounds
   focusChanged?: boolean
   onCurrentSpace?: boolean
   target?: Ref
@@ -554,19 +578,21 @@ export type MutationData = {
   verification: 'confirmed' | 'already_satisfied'
 }
 export type Payload<A extends Action> = A extends keyof ActionData ? ActionData[A] : MutationData
-export type Result = {
-  [A in Action]: { v: 1; action: A } & (
-    | ({ ok: true; data: Payload<A> } & (A extends 'get_app'
-        ? { phase: 'read'; data: { started: false } } | { phase: 'write'; receipt: Receipt }
-        : A extends WriteOp['action']
-          ? { phase: 'write'; receipt: Receipt }
-          : A extends 'handoff'
-            ? { phase: 'handoff' }
-            : { phase: 'read' }))
-    | { ok: false; phase: 'preflight' | 'read' | 'handoff'; code: Failure; next: Next }
-    | { ok: false; phase: 'write'; code: Failure; next: Next; receipt: Receipt }
-  )
+type SuccessfulResult = {
+  [A in Action]: { v: 1; action: A; ok: true; data: Payload<A> } & (A extends 'get_app'
+    ? { phase: 'read'; data: { started: false } } | { phase: 'write'; receipt: Receipt }
+    : A extends WriteOp['action']
+      ? { phase: 'write'; receipt: Receipt }
+      : A extends 'handoff'
+        ? { phase: 'handoff' }
+        : { phase: 'read' })
 }[Action]
+export type Result =
+  | SuccessfulResult
+  | ({ v: 1; action: Action; ok: false; code: Failure; next: Next } & (
+      | { phase: 'preflight' | 'read' | 'handoff' }
+      | { phase: 'write'; receipt: Receipt }
+    ))
 export type Principal = Readonly<{ actor: Ref; profile: Ref; session: Ref; lane: Ref; generation: Ref }>
 export type Handoff = Readonly<{
   id: Ref

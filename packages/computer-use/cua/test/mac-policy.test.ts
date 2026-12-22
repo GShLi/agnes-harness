@@ -1,6 +1,7 @@
 import { ok } from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import type { Action, Request } from '@agnes/cua-contract'
+import { isLayoutAction } from '@agnes/cua-contract'
 import { proof, syntheticCall, syntheticDesktop } from '@agnes/cua-testkit'
 import { Check } from '@sinclair/typebox/value'
 import { describe, expect, it } from 'vitest'
@@ -28,6 +29,11 @@ function vectors(world: ReturnType<typeof workspace>) {
     get_app: { ...app, ensureRunning: false },
     launch_app: { ...app, newInstance: true },
     focus_app: { target },
+    move_window: { target, x: 10, y: 15 },
+    resize_window: { target, width: 540, height: 400 },
+    minimize_window: { target },
+    restore_window: { target },
+    close_window: { target },
     list_windows: { instance: 'instance' },
     show_window: { target },
     capture: { target, mode: 'ax' },
@@ -75,7 +81,10 @@ const variants = { capture: 'ax', drag: 'element_element', wait: 'tree' } as con
 describe.each(['text', 'vision'] as const)('Mac %s view', (view) => {
   const schema = macModelSchema(view)
   it.each(Object.keys(inputs) as Action[])('blocks %s if removed between review and use', async (action) => {
-    const request = parseRequest({ action, ...inputs[action] }, view)
+    const request = (isLayoutAction(action) ? parseMacRequest : parseRequest)(
+      { action, ...inputs[action] },
+      view,
+    )
     // The Mac parser accepts legacy flat inputs too. Neither form may
     // restore authority fields or bypass an unavailable action.
     const advertised = Check(schema, { request })

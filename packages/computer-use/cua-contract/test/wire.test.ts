@@ -121,6 +121,27 @@ describe('native IPC v1', () => {
     const payload = { data, privateWindowSnapshot: data.snapshot }
     const frame = { kind: 'response', seq: 1, requestId: 'r', ok: true, payload }
     assertReadResult(request, { data })
+    const layout = { ...request, layout: true } as const
+    const row = {
+      target: 'w',
+      label: 'A',
+      visibility: 'visible',
+      onCurrentSpace: true,
+      focused: false,
+      geometryRevision: 1,
+    }
+    const withBounds = (bounds: unknown) => ({ ...payload, data: { ...data, windows: [{ ...row, bounds }] } })
+    const placed = withBounds([-50.5, 30, 120, 100])
+    assertReadResult(layout, placed)
+    expect(() => assertReadResult(request, placed)).toThrow()
+    expect(() => assertReadResult(layout, { data: { ...data, windows: [row] } })).toThrow()
+    for (const bad of [
+      [0, 0, 1],
+      [1, 2, 0, 1],
+      [0, 0, true, 4],
+      [0, 0, 4, Infinity],
+    ])
+      expect(() => assertReadResult(layout, withBounds(bad))).toThrow()
     assertReadResult(request, payload)
     assertWireFrame(frame, 'discover')
     expect(() => assertWireFrame(frame, 'observe')).toThrow()

@@ -1,7 +1,32 @@
 import { randomUUID } from 'node:crypto'
 import { digest } from '@agnes/cua'
-import type { Action, ActionData, Capability, Connection, Plan, SystemPermission } from '@agnes/cua-contract'
+import type {
+  Action,
+  ActionData,
+  Capability,
+  Connection,
+  Plan,
+  Ready,
+  SystemPermission,
+} from '@agnes/cua-contract'
+import { isLayoutAction, type LayoutAction, layoutMechanisms } from '@agnes/cua-contract'
 import type { macInput } from './mac-input.js'
+
+export const critical = (action: string, toggle: boolean) =>
+  isLayoutAction(action) ||
+  (action === 'set_value' && toggle) ||
+  ['invoke', 'perform_action', 'click', 'drag', 'key', 'show_window', 'focus_app'].includes(action)
+
+export function macLocalSummary(
+  r: Extract<Ready, { kind: 'write' }>,
+  desktop: boolean,
+  layout: () => string,
+) {
+  if (r.subject.effects.some(isLayoutAction)) return layout()
+  return desktop
+    ? `Mac · ${macLocalEffect(r.subject.effects, r.plan)}，仅此次操作。`
+    : `Mac · ${r.subject.effects.join(' ')} · 仅允许本次操作。请在本机确认目标与内容。`
+}
 
 // Describe only local operations. Outward decisions use the bound outbox preview.
 export function macLocalEffect(
@@ -22,6 +47,7 @@ export function macLocalEffect(
 }
 
 export const controls = [
+  ...(Object.keys(layoutMechanisms) as LayoutAction[]),
   'invoke',
   'perform_action',
   'key',
@@ -219,6 +245,7 @@ export function macCapabilities(
     target: string | undefined
     vision: boolean
     desktop: boolean
+    layoutAllowed?: boolean
     clipboard?: boolean
     writesAllowed: boolean
     requiresReview(action: Action, capability: Capability, toggle: boolean): boolean
@@ -235,6 +262,15 @@ export function macCapabilities(
   const busy = rows.some((c) => c.reason === 'USER_BUSY')
   const items = rows.map((c): Capability => {
     if (c.action === 'capabilities') return c
+    if (isLayoutAction(c.action)) {
+      const mechanism = layoutMechanisms[c.action]
+      if (!target) c = { ...c, way: 'focus', mechanism }
+      if (
+        ((target || desktop) && (!desktop || !context.layoutAllowed)) ||
+        (c.canExecute && (c.way !== 'focus' || c.mechanism !== mechanism))
+      )
+        return blocked(c, 'BLOCKED', false)
+    }
     if (c.action === 'paste' && (!desktop || !context.clipboard)) return blocked(c, 'BLOCKED', false)
     if (target && !desktop && c.action === 'key' && c.way === 'focus') return blocked(c, 'BLOCKED', false)
     if (c.mechanism === 'CGEventToPid' && c.action !== 'key') {

@@ -8,7 +8,9 @@ import {
   type Failure,
   type GrantScope,
   type HostPorts,
+  isLayoutAction,
   type Lease,
+  layoutMechanisms,
   type Plan,
   policyVersion,
   type Ready,
@@ -20,7 +22,7 @@ import {
   type WriteOp,
 } from '@agnes/cua-contract'
 import { accessFor, approvalFor, decide, grantOptions } from './policy.js'
-import { isRead, parseRequest } from './tool/index.js'
+import { isRead, parseMacRequest, parseRequest } from './tool/index.js'
 
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']'
@@ -144,6 +146,7 @@ function match(c: Capability, r: Request, f: TargetFacts, plan?: Plan) {
     eligible(c, f) &&
     c.action === r.action &&
     pointerMatch(c, r) &&
+    (!isLayoutAction(r.action) || (c.way === 'focus' && c.mechanism === layoutMechanisms[r.action])) &&
     (r.action !== 'set_value' || c.backend !== 'macos' || macSetter(c.limits, r)) &&
     (r.action !== 'key' || supportsKey(c, r)) &&
     (r.action !== 'paste' ||
@@ -199,7 +202,10 @@ export function createReviewer(ports: HostPorts, conn: Connection, now: () => nu
         (call.permissionMode === 'app' || call.permissionMode === 'step'),
       'BLOCKED',
     )
-    parseRequest(request, f.view)
+    if (isLayoutAction(request.action) || (request.action === 'list_windows' && request.layout)) {
+      check(f.backend === 'macos' && call.permissionMode === 'step', 'BLOCKED')
+      parseMacRequest(request, f.view)
+    } else parseRequest(request, f.view)
     if (request.action === 'capture' && request.mode !== 'ax')
       check(
         f.view === 'vision' &&
@@ -407,6 +413,8 @@ export function createReviewer(ports: HostPorts, conn: Connection, now: () => nu
     } else {
       check(f.basis && f.identity)
       const subject: Subject = await verify(call, request, f, f.basis, grantRevision, signal)
+      if (isLayoutAction(request.action))
+        check(subject.risk === 'critical' && f.basis.kind === 'window', 'BLOCKED')
       const plan = structuredClone(
         await conn.prepare(
           {

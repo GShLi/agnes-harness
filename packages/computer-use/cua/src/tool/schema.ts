@@ -1,4 +1,4 @@
-import type { Action } from '@agnes/cua-contract'
+import type { Action, LayoutAction } from '@agnes/cua-contract'
 import { type TProperties, type TSchema, Type } from '@sinclair/typebox'
 
 export type View = 'text' | 'vision'
@@ -36,7 +36,10 @@ function locateSchema(dialect: Dialect) {
   return tuple
 }
 
-function catalog(vision: boolean, dialect: Dialect = 'draft-07'): Record<Action, TProperties[]> {
+function catalog(
+  vision: boolean,
+  dialect: Dialect = 'draft-07',
+): Record<Exclude<Action, LayoutAction>, TProperties[]> {
   const planes = [
     { fields: { ...target, space: Type.Literal('relative'), observation: ref }, point: point(999) },
     ...(vision
@@ -222,7 +225,26 @@ export function macActions(view: View = 'text', dialect: Dialect = 'draft-07') {
       ensureRunning: Type.Boolean(),
       interaction: Type.Literal('background'),
     }),
-    closed({ action: Type.Literal('list_windows'), instance: ref }),
+    closed({
+      action: Type.Literal('list_windows'),
+      instance: ref,
+      layout: Type.Optional(Type.Literal(true)),
+    }),
+    closed({
+      action: Type.Literal('move_window'),
+      ...target,
+      x: integer(-65535, 65535),
+      y: integer(-65535, 65535),
+    }),
+    closed({
+      action: Type.Literal('resize_window'),
+      ...target,
+      width: integer(1, 65535),
+      height: integer(1, 65535),
+    }),
+    ...(['minimize_window', 'restore_window', 'close_window'] as const).map((action) =>
+      closed({ action: Type.Literal(action), ...target }),
+    ),
     ...supported.flatMap((action) =>
       shared[action].map((fields) => closed({ action: Type.Literal(action), ...fields })),
     ),

@@ -9,12 +9,15 @@ import {
   type Data,
   type Execute,
   type HostPorts,
+  isLayoutAction,
   type Lease,
   policyVersion,
   type Ready,
   type Request,
   type TargetFacts,
+  type WindowBounds,
 } from '@agnes/cua-contract'
+import { layoutSummary, readLayout } from './mac-layout.js'
 
 type Observation = Extract<Basis, { kind: 'observation' }>
 type Resolved = { request: Request; facts: TargetFacts; revision: number }
@@ -64,6 +67,7 @@ export function createDesktopBindings(options: Authority) {
   const strong = new Set<string>()
   const instances = new Set<string>()
   const windows = new Map<string, number>()
+  const layouts = new Map<string, WindowBounds>()
   const frames = new Map<string, string>()
   const observations = new Map<string, Observation>()
   const requests = new Map<string, Resolved>()
@@ -80,7 +84,9 @@ export function createDesktopBindings(options: Authority) {
     const ref = 'target' in r ? r.target : 'instance' in r ? r.instance : 'app' in r ? r.app : undefined
     const identity = ref ? references.get(ref) : undefined
     const reopen = r.action === 'show_window' && 'instance' in r
-    const focus = (r.action === 'show_window' && 'target' in r) || r.action === 'focus_app'
+    const focus =
+      (r.action === 'show_window' && 'target' in r) || r.action === 'focus_app' || isLayoutAction(r.action)
+    if (isLayoutAction(r.action)) check(call.permissionMode === 'step' && ref && layouts.has(ref))
     if ('instance' in r && r.instance && !instances.has(r.instance)) throw Error('STALE_TARGET')
     if (
       (focus || r.action === 'handoff' || (r.action === 'capabilities' && r.target)) &&
@@ -263,7 +269,10 @@ export function createDesktopBindings(options: Authority) {
           appIdentity: f.identity,
           mode: call.permissionMode,
           scopeDigest: digest([owner, f.identity, revision, f.readModes, f.destinations]),
-          risk: options.requireHumanReview || options.critical?.(r) ? 'critical' : 'ordinary',
+          risk:
+            isLayoutAction(r.action) || options.requireHumanReview || options.critical?.(r)
+              ? 'critical'
+              : 'ordinary',
           policyVersion,
           operationId: f.operationId,
           maxWay: f.maxWay,
@@ -302,9 +311,16 @@ export function createDesktopBindings(options: Authority) {
       }
       if ('windows' in data && f.identity) {
         invalidateWindows()
+        const ids = new Set(data.windows.map((w) => w.target))
+        check(
+          ids.size === data.windows.length &&
+            request.action === 'list_windows' &&
+            data.windows.every((w) => !references.has(w.target) && !!w.bounds === !!request.layout),
+        )
         for (const w of data.windows) {
           references.set(w.target, f.identity)
           windows.set(w.target, w.geometryRevision)
+          if (w.bounds) layouts.set(w.target, [...w.bounds])
         }
       }
       if ('mode' in data) {
@@ -439,6 +455,12 @@ export function createDesktopBindings(options: Authority) {
       )
       if (f.basis.kind === 'window') {
         const w = receipt.window
+        if (isLayoutAction(r.action)) {
+          const original = layouts.get(r.target)
+          invalidateWindows()
+          check(original && equal(request, r) && f.basis.rev.bindingId === r.target)
+          return readLayout(r, original, receipt)
+        }
         const focus = r.action === 'focus_app'
         check(
           request.action === r.action &&
@@ -517,11 +539,19 @@ export function createDesktopBindings(options: Authority) {
     captures.clear()
     for (const target of windows.keys()) references.delete(target)
     windows.clear()
+    layouts.clear()
     frames.clear()
     observations.clear()
   }
   return {
     invalidateWindows,
+    layoutSummary(call: Call) {
+      const { request } = lookup(call)
+      check(isLayoutAction(request.action) && 'target' in request && request.target)
+      const bounds = layouts.get(request.target)
+      check(bounds)
+      return layoutSummary(request, bounds)
+    },
     retireFrame,
     checkObservation(toolUseId: string) {
       const record = requests.get(toolUseId)
@@ -567,7 +597,7 @@ export function createDesktopBindings(options: Authority) {
     },
     close() {
       closed = true
-      captures.clear()
+      invalidateWindows()
       strong.clear()
       references.clear()
       frames.clear()

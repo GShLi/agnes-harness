@@ -25,7 +25,15 @@ final class EditLabTests: XCTestCase {
     try runLab(vision: true, pointer: true)
   }
 
-  private func runLab(vision: Bool, pointer: Bool = false, navigation: Bool = false) throws {
+  func testAuthorizedDocumentLayout() throws {
+    try XCTSkipUnless(ProcessInfo.processInfo.environment["AGH_CUA_LAYOUT_LAB"] == "1")
+    try XCTSkipUnless(Permissions.probe().ready, "Requires existing AX and screen permissions")
+    try XCTSkipUnless(desktopAvailable() && ActivityTracker.idle, "Requires an idle desktop")
+    try runLab(vision: false, layout: true)
+  }
+
+  private func runLab(vision: Bool, pointer: Bool = false, navigation: Bool = false,
+    layout: Bool = false) throws {
     try XCTSkipUnless(Permissions.probe().ready, "Requires existing AX and screen permissions")
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     let bundle = dir.appendingPathComponent("AGHEditLab.app")
@@ -55,6 +63,7 @@ final class EditLabTests: XCTestCase {
     child.executableURL = executable
     if vision { child.arguments = ["--vision"] }
     if pointer { child.arguments = ["--vision", "--twins"] }
+    if layout { child.arguments = ["--layout", "--vision"] }
     if navigation { child.arguments = ["--navigation"] }
     child.standardInput = commands
     child.standardOutput = events
@@ -81,7 +90,7 @@ final class EditLabTests: XCTestCase {
       try expectEvent(1)
     }
     let list = try desktop.discover(["action": "list_windows", "instance": desktop.instance])
-    let windows = try XCTUnwrap(list["windows"] as? [Object])
+    var windows = try XCTUnwrap(list["windows"] as? [Object])
     XCTAssertEqual(windows.count, 2)
     func capture(_ label: String) throws -> Observation {
       let matches = windows.filter {
@@ -169,6 +178,80 @@ final class EditLabTests: XCTestCase {
       return try desktop.execute(payload, "lab", "connection", action)
     }
 
+    if layout {
+      func refresh() throws {
+        try access.heartbeat()
+        let data = try desktop.discover([
+          "action": "list_windows", "instance": desktop.instance, "layout": true,
+        ])
+        windows = try XCTUnwrap(data["windows"] as? [Object])
+      }
+      func row(_ label: String) throws -> Object {
+        try XCTUnwrap(windows.first { $0["label"] as? String == label })
+      }
+      func bounds(_ label: String) throws -> [CGFloat] {
+        try XCTUnwrap(row(label)["bounds"] as? [CGFloat])
+      }
+      func perform(_ action: String, _ label: String, _ fields: Object = [:],
+        confirmed: Bool = true) throws {
+        let selected = try row(label).string("target")
+        let request = fields.merging(["action": action, "target": selected]) { _, new in new }
+        try MacRequest.validate(request, method: "prepare")
+        let revision: Object = [
+          "bindingId": selected, "desktopEpoch": 1, "controlEpoch": 1, "grantRevision": 1,
+          "targetRevision": 1, "geometryRevision": 1, "fenceEpoch": 1, "observationSeq": 0,
+          "routeRevision": 1,
+        ]
+        let args: Object = ["request": request, "operationId": "op",
+          "basis": ["kind": "window", "rev": revision] as Object,
+          "targetDigest": "target", "argumentDigest": "args"]
+        let plan = try desktop.prepare(args, "lab", 1, 1)
+        let result = try execute(plan)
+        XCTAssertThrowsError(try execute(plan))
+        XCTAssertThrowsError(try desktop.prepare(args, "lab", 1, 1))
+        guard confirmed else {
+          XCTAssertEqual(try result.string("effect"), "unknown")
+          XCTAssertEqual(try result.string("next"), "verify")
+          return
+        }
+        XCTAssertEqual(try result.string("effect"), "confirmed")
+        try refresh()
+        if fields.count > 0 {
+          XCTAssertEqual(try result.object("window")["bounds"] as? [CGFloat], try bounds(label))
+        }
+      }
+      try refresh()
+      let sibling = try bounds("Other")
+      for (label, text) in [("Other", "alpha"), ("Target", "beta")] {
+        try perform("focus_app", label)
+        XCTAssertEqual(try row(label)["focused"] as? Bool, true)
+        let obs = try capture(label)
+        let plan = try prepare(obs, field(obs, "Heading"), "set_value")
+        XCTAssertEqual(try execute(plan, text).string("effect"), "confirmed")
+      }
+      XCTAssertEqual(try field(capture("Other"), "Heading").value, "alpha")
+      XCTAssertEqual(try field(capture("Target"), "Heading").value, "beta")
+      XCTAssertEqual(try field(capture("Other")).value, "Protected draft")
+      let start = try bounds("Target")
+      try perform("move_window", "Target", ["x": Int(start[0]) + 8, "y": Int(start[1]) + 4])
+      XCTAssertEqual(try bounds("Target"), [start[0] + 8, start[1] + 4, start[2], start[3]])
+      try perform("resize_window", "Target", ["width": Int(start[2]) + 8, "height": Int(start[3]) + 4])
+      XCTAssertEqual(try bounds("Target"), [start[0] + 8, start[1] + 4, start[2] + 8, start[3] + 4])
+      try perform("minimize_window", "Target")
+      XCTAssertEqual(try row("Target").string("visibility"), "minimized")
+      try perform("restore_window", "Target")
+      XCTAssertEqual(try row("Target")["onCurrentSpace"] as? Bool, true)
+      XCTAssertEqual(try bounds("Other"), sibling)
+      let stale = try capture("Other")
+      try perform("close_window", "Other")
+      XCTAssertThrowsError(try prepare(stale, field(stale), "type"))
+      XCTAssertEqual(windows.count, 1)
+      XCTAssertEqual(try field(capture("Target"), "Heading").value, "beta")
+      try perform("close_window", "Target", confirmed: false)
+      try commands.fileHandleForWriting.write(contentsOf: Data([9]))
+      try expectEvent(9)
+      return
+    }
     if navigation {
       try interfere(4)
       RunLoop.current.run(until: Date(timeIntervalSinceNow: 1.2))

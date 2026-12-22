@@ -51,3 +51,35 @@ AGH_CUA_LAUNCH_LAB=1 mise exec -- node tools/toolchain/run.mjs exec swift test -
 默认 LaunchLab 要求新窗出现在活动 Space。非活动 Space 用例要求相反的真实落点。所选前提不成立时测试失败，不自动改用另一种断言。两者均不推断 Space 编号或台前调度分组。
 
 仅在空闲且已有辅助功能和屏幕录制授权的隔离桌面加上 `AGH_CUA_WINDOW_LAB=1`。签名安装、Desktop 审批、跨 Space 的 AX 恢复和 Stage Manager 仍需独立实测。
+
+## 单桌面窗口布局（原生接口增量）
+
+配对 Mac 工具仅在已授权的 Desktop 分步确认会话中接受 `list_windows` 的可选字段 `layout: true`。省略该字段时列表和能力保持原格式，切换格式会重新签发窗口引用。仅显式请求时，行内增加 `bounds: [x,y,width,height]`，采用 AX 全局点坐标，主屏左上角为原点，向下为正。标题仍通过 `label` 脱敏。只有本次列表签发的 `target` 可用于以下操作，不能用标题、PID 或窗口号代替。
+
+以下为独立的请求示例。每次派发后都要重新列窗并使用新引用。
+
+```jsonl
+{"action":"list_windows","instance":"i1","layout":true}
+{"action":"focus_app","target":"w1"}
+{"action":"move_window","target":"w2","x":80,"y":100}
+{"action":"resize_window","target":"w3","width":540,"height":360}
+{"action":"minimize_window","target":"w4"}
+{"action":"restore_window","target":"w5"}
+{"action":"close_window","target":"w6"}
+```
+
+- 五种新增操作均使用 `window` 基线和 `focus` 影响上限。Host 须逐次审核动作、目标、参数及可能的焦点变化，核对原计划、回执和唯一的 `actualEffects`，派发后废弃旧引用。仅支持可核实的当前桌面普通窗口。移动和缩放分别写一个 AX 属性，位置为 −65535 至 65535 的整数，尺寸为 1 至 65535 的整数，结果须完整落在原显示器内。
+- `restore_window` 要求同一租约内可核实最小化前的窗口身份，只恢复原 AX 对象。原有 `show_window` 仍使用后台恢复约束。聚焦仍由 `focus_app` 执行，前台同应用可提升已选文档，后台多窗不通过激活应用猜测接收窗。
+- 派发一次后连续两次读回。移动、缩放和恢复的回执在 `window.bounds` 给出实际几何，系统调整到其他大小或位置时按未确认处理。最小化和关闭后 `onCurrentSpace` 允许为 `unknown`。焦点未能查明时保持 `unknown`。
+- 关闭只按该窗口的标准关闭按钮，要求原窗口从 AX 和 WindowServer 消失且兄弟窗仍在。保存提示、窗口替换、残留离屏记录和超时均不能确认关闭。不响应提示，不强制退出，不重发。失联或未确认后只读核实。
+- 本变更影响契约摘要。升级和回退均须先结束旧租约，成套替换 Host、插件和 Helper，重新配对并选择目标。无需迁移或扩大应用授权。旧版本使用不带 `layout` 的列窗请求。
+
+### 回归
+
+在仓库根目录设置独立的 `AGH_HOME`。默认单元测试运行 `WindowLayoutTests`。空闲桌面可加 `AGH_CUA_PLACEMENT_LAB=1`，由进程内 AppKit 临时窗自行移动、缩放、关闭和替换，验证 WindowServer 读回及同位置冲突。此测试不投递跨进程 AX 操作。
+
+仅在已授权辅助功能和屏幕录制的空闲隔离桌面运行以下测试。临时 EditLab 使用真实 AX 及测试租约，依次切换两份文稿、写入并读回不同文本、调整几何、最小化和恢复、关闭一个窗口、验证旧引用失效及另一窗口的未保存提示。该测试不经过配对 Host 或真实审批 UI。
+
+```sh
+AGH_CUA_LAYOUT_LAB=1 mise exec -- node tools/toolchain/run.mjs exec swift test --package-path packages/computer-use/cua-macos/native --filter EditLabTests.testAuthorizedDocumentLayout
+```

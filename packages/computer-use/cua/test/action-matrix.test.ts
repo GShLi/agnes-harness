@@ -1,5 +1,6 @@
 import { ok } from 'node:assert/strict'
 import type { Action, ActionVariant, Capability, Payload, Request } from '@agnes/cua-contract'
+import { isLayoutAction } from '@agnes/cua-contract'
 import { assertWireFrame } from '@agnes/cua-contract/wire'
 import { proof } from '@agnes/cua-testkit'
 import type { TSchema } from '@sinclair/typebox'
@@ -88,6 +89,16 @@ async function refusals(row: Row, request: Request, view: View) {
     expect(await prepare(bad as Request)).toEqual({ kind: 'deny', code: 'INVALID_REQUEST' })
   }
   const facts = state.facts
+  if (isLayoutAction(request.action)) {
+    expect(await runtime.prepare({ ...call, permissionMode: 'app' }, request, signal)).toMatchObject({
+      kind: 'deny',
+    })
+    expect(() => parseMacRequest({ ...request, permit: 'extra' }, view)).toThrow()
+    const previous = state.subject
+    state.subject = { ...previous, risk: 'ordinary' }
+    expect(await prepare(request)).toEqual({ kind: 'deny', code: 'BLOCKED' })
+    state.subject = previous
+  }
   if (request.action === 'capture' && request.mode !== 'ax') {
     for (const missing of [request.mode, 'readPixels', 'publishModel']) {
       state.facts = { ...facts, readModes: facts.readModes.filter((mode) => mode !== missing) }
@@ -190,6 +201,8 @@ async function exercise(row: Row, request: Request) {
   const ready = await runtime.prepare(call, request, signal)
   const phase = route === 'prepare' ? 'write' : route === 'park' ? 'handoff' : 'read'
   expect(ready.kind, JSON.stringify(ready)).toBe(phase)
+  if (isLayoutAction(request.action))
+    expect(ready).toMatchObject({ approval: 'human_once', plan: { basis: { kind: 'window' } } })
   if (!('reviewId' in ready)) throw new Error('Expected review')
   expect(await runtime.recheck(call, ready.reviewId, signal)).toEqual(ready)
   const permit = proof(ready, call)
@@ -297,7 +310,8 @@ it.each(['text', 'vision'] as const)(
       raw: Request & { action: A },
       variant?: Variant,
     ): Promise<Payload<A>> {
-      const parsed = parseRequest(raw, view)
+      const parsed = isLayoutAction(raw.action) ? parseMacRequest(raw, view) : parseRequest(raw, view)
+      if (isLayoutAction(raw.action)) expect(() => parseRequest(raw, view)).toThrow('INVALID_REQUEST')
       const supported = Check(schema, { request: raw })
       if (!supported) expect(() => parseMacRequest({ request: raw })).toThrow('INVALID_REQUEST')
       const request = supported ? parseMacRequest({ request: raw }) : parsed
@@ -340,6 +354,11 @@ it.each(['text', 'vision'] as const)(
     await run({ action: 'show_window', instance })
     await run({ action: 'show_window', target })
     await run({ action: 'focus_app', target })
+    await run({ action: 'move_window', target, x: 2, y: 3 })
+    await run({ action: 'resize_window', target, width: 500, height: 320 })
+    await run({ action: 'minimize_window', target })
+    await run({ action: 'restore_window', target })
+    await run({ action: 'close_window', target })
     const ax = await run(
       { action: 'capture', target, mode: 'ax', depth: 12, limit: 200, locate: [4, 2, 1, 0] },
       'ax',
