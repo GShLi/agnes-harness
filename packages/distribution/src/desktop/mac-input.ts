@@ -24,7 +24,7 @@ const secret = /密码|验证码|密钥|口令|password|passcode|secret|token|ap
 // Accept a quoted value or one short word at the end of the instruction. Never derive content
 // from a tool argument, AX label, retrieved context or an earlier turn.
 function body(input: Input) {
-  if (!input || secret.test(input.text)) return
+  if (!input || submissionRequest(input) || secret.test(input.text)) return
   // A suffix alone also matches negations and examples. Require a standalone
   // instruction, and never substitute an assistant draft for a rejected paste.
   const paste = /^(?:请?粘贴|(?:please\s+)?paste\b)\s*(?:「([^「」]+)」|“([^“”]+)”|"([^"]+)")[。.]?$/iu.exec(
@@ -54,6 +54,12 @@ function body(input: Input) {
     return { value, sourceSeq: source.seq, paste: !!paste }
 }
 
+// A negative guard only. Even an incomplete instruction must not turn an
+// assistant draft into ordinary typing when the submit parser refuses it.
+export function submissionRequest(input: Input) {
+  return !!input && /^账号「[^」]*」向(?:个人|群聊)「[^」]*」发送/u.test(input.text.trimStart())
+}
+
 // A submission needs an independently specified destination and version.
 // Never interpret a tool argument, UI text or model draft as permission to send.
 export function submissionIntent(input: Input) {
@@ -63,7 +69,7 @@ export function submissionIntent(input: Input) {
   )
   if (!match || input.draft) return
   const [, account, kind, recipient, content, version] = match
-  if (!account || !recipient || !content) return
+  if (!account || !recipient || !content || !Number.isSafeInteger(Number(version))) return
   return {
     account,
     recipient,

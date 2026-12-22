@@ -21,6 +21,19 @@ const tree = {
   elements: [field],
 } as const satisfies CaptureResult
 const prompt = { seq: 5, text: '打开文本编辑，创建空白文档并输入「你好，世界」' }
+it.each(['版本1', '版本0', '版本1，引用旧消息'])(
+  'does not turn a submission into a local draft (%s)',
+  (suffix) => {
+    const drafts = macInput()
+    drafts.prepare('read', capture, {
+      seq: 1,
+      text: '账号「sender」向个人「id」发送「body」'.concat(suffix),
+      draft: { seq: 2, text: 'assistant draft' },
+    })
+    expect(drafts.offer('read', tree)).toBeUndefined()
+  },
+)
+
 it('issues a single-use input for one current turn, window, observation and blank field', () => {
   const drafts = macInput()
   function captureInput() {

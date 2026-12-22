@@ -32,7 +32,7 @@ export type MacDraft = Message & {
   plainTextOnly: boolean
   complete: boolean
 }
-export type MacInboxEntry = Message & {
+export type MacInboxEntry = MacDraft & {
   actionId: string
   effectId: string
   operationId: string
@@ -76,6 +76,7 @@ type Pending = {
     Pick<Commit, 'subjectRevision' | 'planRevision'> & { expires: number; summary: string; decision?: string }
   >
   commit?: Commit
+  envelope: string
   checked?: true
 }
 
@@ -88,9 +89,28 @@ function text(s: string) {
 function counter(n: number) {
   return Number.isSafeInteger(n) && n >= 0
 }
+// Reject extensions until both the independent intent and the approval card
+// understand them. Hashing an unreviewed quote does not authorize sending it.
+function exactFields(value: object, keys: readonly string[]) {
+  return Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key))
+}
+const messageFields = ['account', 'recipient', 'recipientKind', 'content', 'contentRevision']
 function card(d: MacDraft, request: Request) {
   check(
-    'element' in request &&
+    exactFields(d, [
+      ...messageFields,
+      'nonce',
+      'attachments',
+      'kind',
+      'appIdentity',
+      'submit',
+      'baseline',
+      'focusRevision',
+      'unique',
+      'plainTextOnly',
+      'complete',
+    ]) &&
+      'element' in request &&
       ['invoke', 'click', 'perform_action', 'key', 'paste'].includes(request.action) &&
       text(d.nonce) &&
       d.attachments === 0 &&
@@ -225,6 +245,11 @@ export function createMacSubmission(options: MacSubmissionOptions) {
     return { ...decision, summary: row.summary, fields: { ...p.card } }
   }
 
+  function sameEnvelope(row: MacInboxEntry, evidence: SendEvidence) {
+    const { actionId, effectId, operationId, seq, proof, mayStillSend, ...draft } = row
+    return mac('fields', draft) === evidence.fieldsDigest
+  }
+
   function settle(rows: readonly MacInboxEntry[], commit: Commit, e: SendEvidence): SendFacts {
     const related = rows.filter(
       (r) =>
@@ -236,6 +261,7 @@ export function createMacSubmission(options: MacSubmissionOptions) {
     if (
       !r ||
       related.length !== 1 ||
+      !sameEnvelope(r, e) ||
       r.actionId !== commit.actionId ||
       r.operationId !== commit.operationId ||
       r.effectId !== commit.effectId ||
@@ -308,6 +334,7 @@ export function createMacSubmission(options: MacSubmissionOptions) {
             basis.rev.controlEpoch === call.cancelEpoch,
         )
         const display = card(d, request)
+        const envelope = mac('envelope', [d.appIdentity, d.nonce])
         const { account, recipient, recipientKind, content, contentRevision } = d
         check(equal(options.expected(call), { account, recipient, recipientKind, content, contentRevision }))
         const subject: Outward = {
@@ -323,6 +350,11 @@ export function createMacSubmission(options: MacSubmissionOptions) {
         }
         await authorized(call, subject, signal)
         const existing = pending.get(id)
+        // Dispatch revalidates the same subject after consuming its permit.
+        // A consumed nonce cannot authorize another call, even with fresh IDs.
+        check(
+          !used.has(envelope) || (existing?.commit && existing.envelope === envelope && !existing.checked),
+        )
         if (existing) {
           check(equal(existing.subject, subject) && equal(existing.basis, basis))
         } else {
@@ -333,6 +365,7 @@ export function createMacSubmission(options: MacSubmissionOptions) {
           }, 30_000).unref()
           expiry.add(timer)
           pending.set(id, {
+            envelope,
             subject: structuredClone(subject),
             basis: structuredClone(basis),
             card: display,
@@ -363,7 +396,12 @@ export function createMacSubmission(options: MacSubmissionOptions) {
             text(commit.effectId) &&
             (call.permissionMode === 'app' ? commit.decisionId === undefined : text(commit.decisionId ?? '')),
         )
-        const ids = [`op:${commit.operationId}`, `action:${commit.actionId}`, `effect:${commit.effectId}`]
+        const ids = [
+          p.envelope,
+          `op:${commit.operationId}`,
+          `action:${commit.actionId}`,
+          `effect:${commit.effectId}`,
+        ]
         if (commit.decisionId) ids.push(`decision:${commit.decisionId}`)
         check(ids.every((id) => !used.has(id)))
         // Burn before the first possible dispatch, including lost replies.
