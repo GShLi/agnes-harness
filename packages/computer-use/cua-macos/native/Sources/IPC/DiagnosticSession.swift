@@ -56,6 +56,16 @@
       target: NSRunningApplication? = nil, sample: Bool = false, bootstrap: Bootstrap? = nil,
       model: Bool = false, authorizedDesktop: Bool = false
     ) throws {
+      try run(
+        target: target, sample: sample, bootstrap: bootstrap, model: model,
+        authorizedDesktop: authorizedDesktop, pending: nil)
+    }
+
+    static func run(
+      target: NSRunningApplication?, sample: Bool = false, bootstrap: Bootstrap?,
+      model: Bool, authorizedDesktop: Bool, pending: DesktopLaunch?
+    ) throws {
+      try demand(pending == nil || (authorizedDesktop && model && target == nil && !sample))
       let control = FileHandle(fileDescriptor: 3)
       let config = try bootstrap ?? readBootstrap(FileHandle(fileDescriptor: 4))
       let first = try packet(.standardInput)
@@ -101,7 +111,8 @@
       watchdog.resume()
       defer { watchdog.cancel() }
       let arbiter: InputArbiter? =
-        try target == nil ? nil : DispatchQueue.main.sync { try InputArbiter(fence) }
+        try target == nil && pending == nil
+        ? nil : DispatchQueue.main.sync { try InputArbiter(fence) }
       defer { withExtendedLifetime(arbiter) {} }
       let selected = target.flatMap(ProcessRef.init)
       if target != nil && selected == nil { throw Refusal.unavailable }
@@ -167,6 +178,7 @@
             ])
             try demand(
               p["device"] as? String == config.device && p["desktop"] as? String == config.desktop)
+            if pending != nil { try demand(leases.isEmpty) }
             let id = ref()
             let epoch = try p.number("cancelEpoch")
             try fence.open(id, epoch)
@@ -188,19 +200,40 @@
             try fence.check(id)
             guard let lease = leases[id] else { throw Refusal.stale }
             // A diagnostic lease has no Desktop. Keep its empty probe available.
-            if desktops[id] != nil {
+            if desktops[id] != nil || pending != nil {
               guard desktopAvailable() else { throw Refusal.unavailable }
               guard Permissions.probe().ready else { throw AXPermissionDenied() }
             }
             if method == "probe" {
               try p.fields([], ["target"])
-              result["payload"] = try desktops[id]?.probe(p["target"] as? String) ?? [Object]()
+              if let desktop = desktops[id] {
+                result["payload"] = try desktop.probe(p["target"] as? String)
+              } else {
+                try demand(p["target"] == nil)
+                result["payload"] = pending?.probe() ?? [Object]()
+              }
             } else {
-              guard let desktop = desktops[id] else { throw Refusal.unavailable }
+              let desktop = desktops[id]
               let epoch = try p.number("cancelEpoch")
               try fence.check(id, epoch)
               if method == "execute" {
-                result["payload"] = try desktop.execute(p, id, connection, h.string("actionId"))
+                if let desktop {
+                  result["payload"] = try desktop.execute(p, id, connection, h.string("actionId"))
+                } else if let pending {
+                  let (receipt, process) = try pending.execute(
+                    p, lease: id, connection: connection, action: h.string("actionId"),
+                    key: pairing.key, fence: fence,
+                    deadline: requestStart + .milliseconds(try h.number("timeoutMs")))
+                  if let process {
+                    desktops[id] = try Desktop(
+                      process: process, ownedSample: false, build: config.helperBuild,
+                      access: fence, key: pairing.key, model: true, authorizedDesktop: true,
+                      app: pending.app)
+                  }
+                  result["payload"] = receipt
+                } else {
+                  throw Refusal.unavailable
+                }
               } else {
                 try p.fields(
                   [
@@ -218,35 +251,54 @@
                   if let prior = grantRevisions[id] { try demand(prior == grant) }
                   grantRevisions[id] = grant
                 }
-                switch method {
-                case "discover":
-                  let deadline = requestStart + .milliseconds(try h.number("timeoutMs"))
-                  let data = try desktop.discover(r, deadline: deadline) {
-                    try fence.check(id, epoch)
-                  }
-                  result["payload"] = ["data": data]
-                case "observe":
-                  let output = try desktop.observe(r, grant, scopes, epoch, id)
-                  if let data = output.image {
-                    let digest = sha(data)
-                    let size = 128 * 1024
-                    for start in stride(from: 0, to: data.count, by: size) {
+                if let desktop {
+                  switch method {
+                  case "discover":
+                    let deadline = requestStart + .milliseconds(try h.number("timeoutMs"))
+                    let data = try desktop.discover(r, deadline: deadline) {
                       try fence.check(id, epoch)
-                      var frame = base
-                      let chunk: Object = [
-                        "index": start / size, "total": data.count, "grantRevision": grant,
-                        "sha256": digest,
-                        "bytes": data[start..<min(start + size, data.count)].base64EncodedString(),
-                      ]
-                      frame["payload"] = ["chunk": chunk]
-                      try send(frame)
                     }
+                    result["payload"] = ["data": data]
+                  case "observe":
+                    let output = try desktop.observe(r, grant, scopes, epoch, id)
+                    if let data = output.image {
+                      let digest = sha(data)
+                      let size = 128 * 1024
+                      for start in stride(from: 0, to: data.count, by: size) {
+                        try fence.check(id, epoch)
+                        var frame = base
+                        let chunk: Object = [
+                          "index": start / size, "total": data.count, "grantRevision": grant,
+                          "sha256": digest,
+                          "bytes": data[start..<min(start + size, data.count)]
+                            .base64EncodedString(),
+                        ]
+                        frame["payload"] = ["chunk": chunk]
+                        try send(frame)
+                      }
+                    }
+                    result["payload"] = output.payload
+                  case "prepare":
+                    try demand(scopes.contains("ax") || scopes.contains("som"))
+                    result["payload"] = try desktop.prepare(p, id, epoch, grant)
+                  default: throw Refusal.forbidden
                   }
-                  result["payload"] = output.payload
-                case "prepare":
-                  try demand(scopes.contains("ax") || scopes.contains("som"))
-                  result["payload"] = try desktop.prepare(p, id, epoch, grant)
-                default: throw Refusal.forbidden
+                } else if let pending {
+                  switch method {
+                  case "discover":
+                    result["payload"] = ["data": try pending.discover(r)]
+                  case "prepare":
+                    try demand(scopes == ["ax"])
+                    result["payload"] = try pending.prepare(
+                      p, lease: id, epoch: epoch, build: config.helperBuild
+                    ) { peer in
+                      try fence.check(id, epoch)
+                      try peer.confirm()
+                    }
+                  default: throw Refusal.forbidden
+                  }
+                } else {
+                  throw Refusal.unavailable
                 }
                 try fence.check(id, epoch)
               }
@@ -258,6 +310,7 @@
           result["phase"] = method
           result["retryableRead"] = false
           switch error {
+          case is DesktopLaunch.NotRunning: result["code"] = "NOT_RUNNING"
           case is AXPermissionDenied: result["code"] = "PERMISSION_REQUIRED"
           case is CancellationError: result["code"] = "CANCELLED"
           case Refusal.unconfirmed: result["code"] = "UNKNOWN_OUTCOME"

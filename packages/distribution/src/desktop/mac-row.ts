@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { ActionReviewCall, ActionReviewPort } from '@agnes/core'
 import { createRuntime, digest } from '@agnes/cua'
 import { parseMacRequest } from '@agnes/cua/tool'
-import type { Call, Result } from '@agnes/cua-contract'
+import type { Call, Lease, Result } from '@agnes/cua-contract'
 import { createProvider, macDevelopmentDial } from '@agnes/cua-macos'
 import type { ProfileManagedInit, ToolContext, ToolResult } from '@agnes/extension-api'
 import type { RowOrigin } from '@agnes/plugin-runtime/host'
@@ -221,8 +221,12 @@ function createRow(
             return { kind: 'deny', code: 'NO_DRAFT' }
           throw error
         }
+        const launch = r.action === 'get_app' && r.ensureRunning && active.installation(r.app)
+        if (launch && !writes.prepare(id.session, source.seq, id.toolUseId))
+          return { kind: 'deny', code: 'VERIFY_REQUIRED' }
         const decision = await active.review.prepare(id, input, signal)
-        if (decision.kind === 'write' && !writes.prepare(id.session, source.seq, id.toolUseId))
+        if (launch && decision.kind === 'deny') await drain()
+        if (decision.kind === 'write' && !launch && !writes.prepare(id.session, source.seq, id.toolUseId))
           return { kind: 'deny', code: 'VERIFY_REQUIRED' }
         return decision
       } finally {
@@ -253,9 +257,12 @@ function createRow(
           try {
             if (request.action === 'capture' && request.mode !== 'ax')
               session.bindImage(toolUseId, imageInput)
-            const finish = controls.some((action) => action === request.action)
-              ? writes.begin(toolUseId)
-              : undefined
+            const launch =
+              request.action === 'get_app' && request.ensureRunning && session.installation(request.app)
+            const finish =
+              launch || controls.some((action) => action === request.action)
+                ? writes.begin(toolUseId)
+                : undefined
             const value = await invocation.invoke(toolUseId, input, signal)
             const result = value as Result
             if (
@@ -263,6 +270,7 @@ function createRow(
               (result.ok && result.phase === 'write' && result.receipt.next === 'continue')
             )
               finish?.()
+            if (launch && !result.ok) await drain()
             if (result.ok && result.action === 'capture') {
               if (result.data.mode !== 'ax') {
                 const image = session.takeImage(toolUseId)
@@ -340,6 +348,8 @@ async function connect(scope: Scope, signal: AbortSignal) {
   let app: string | undefined
   const current = () => live && scope.current() && (!desktop || desktop.current())
   const allowed = (value: string) => current() && app === value
+  let stopped = false
+  const installation = (value: string) => !!desktop && stopped && allowed(value)
   const drafts = macInput()
   let handoffs: ReturnType<typeof createMacHandoffs> | undefined
   function store() {
@@ -376,10 +386,15 @@ async function connect(scope: Scope, signal: AbortSignal) {
       : { requireHumanReview: true as const }),
     helperBuild: verified.helperBuild,
     allowedActions,
+    installation,
     current,
     revision: (value) => (allowed(value) ? 1 : 0),
     content: (call, ref) => drafts.content(call.toolUseId, ref),
-    ordinary: (_, r, value) => allowed(value) && controls.some((action) => action === r.action),
+    ordinary: (_, r, value) =>
+      allowed(value) &&
+      (r.action === 'get_app'
+        ? r.ensureRunning && installation(value)
+        : controls.some((action) => action === r.action)),
     ports: {
       async readGrant(call, identity) {
         if (call.session !== owner.session || !allowed(identity)) return { access: 'denied', revision: 0 }
@@ -405,12 +420,12 @@ async function connect(scope: Scope, signal: AbortSignal) {
   })
   try {
     // A disconnected helper cannot acknowledge cancel/close. Only its actual
-    // child exit proves disposal, and only before any write permit was used.
+    // child exit proves disposal. Unsettled input still requires a cleanup acknowledgement.
     let confirmExit!: () => void
     const exited = new Promise<void>((resolve) => {
       confirmExit = resolve
     })
-    let writeAttempted = false
+    let inputAttempted = false
     const onExit = () => {
       confirmExit()
       scope.stop()
@@ -422,7 +437,9 @@ async function connect(scope: Scope, signal: AbortSignal) {
           allowedActions,
           consume(lease, operation) {
             if (!bindings.consume(lease, operation)) return false
-            writeAttempted = true
+            // Launch has no held input to clean up. If the helper exits, the
+            // row's unresolved-write fence still prohibits automatic replay.
+            if (operation.basis?.kind !== 'installation') inputAttempted = true
             return true
           },
           grantCurrent: (_, revision) => current() && !!app && revision === 1,
@@ -446,7 +463,8 @@ async function connect(scope: Scope, signal: AbortSignal) {
       },
       signal,
     )
-    const service = createRuntime(
+    let lane: Lease | undefined
+    const runtime = createRuntime(
       {
         ...bindings.ports,
         async publish(...args) {
@@ -457,12 +475,54 @@ async function connect(scope: Scope, signal: AbortSignal) {
           if ('apps' in data && data.apps.length) {
             check(data.apps.length === 1 && data.apps[0]?.app && (!app || data.apps[0].app === app))
             app = data.apps[0].app
+            stopped = !data.apps[0].running && data.apps[0].identityStrength === 'strong'
           }
           return data
         },
+        async readback(call, request, receipt, signal) {
+          if (request.action !== 'get_app') return bindings.ports.readback(call, request, receipt, signal)
+          const facts = bindings.facts(call, request)
+          check(
+            lane &&
+              installation(request.app) &&
+              facts.operationId === receipt.operationId &&
+              receipt.code === 'OK' &&
+              receipt.effect === 'confirmed' &&
+              receipt.dispatch === 'sent' &&
+              receipt.mechanism === 'NSWorkspace',
+          )
+          const raw = await select(call, request.app, lane, signal)
+          const data = await bindings.ports.publish(call, raw, 1, signal)
+          check('instance' in data && data.instance && data.started === false)
+          stopped = false
+          return { ...data, started: true }
+        },
       },
-      conn,
+      {
+        ...conn,
+        async open(call, signal) {
+          lane = await conn.open(call, signal)
+          return lane
+        },
+      },
     )
+    function select(call: Call, app: string, lease: Lease, signal: AbortSignal) {
+      const request = { action: 'get_app', app, ensureRunning: false, interaction: 'background' } as const
+      const { operationId, argumentDigest, targetDigest, readModes } = bindings.facts(call, request)
+      return conn.read(
+        {
+          request,
+          lease,
+          grantRevision: 1,
+          cancelEpoch: call.cancelEpoch,
+          operationId,
+          argumentDigest,
+          targetDigest,
+          scopes: readModes,
+        },
+        signal,
+      )
+    }
     const view = {
       activation: origin.mountIdentity,
       incarnation: instanceId,
@@ -477,7 +537,30 @@ async function connect(scope: Scope, signal: AbortSignal) {
     const review = createDesktopAdmission({
       pairedMac: true,
       ...identity,
-      service,
+      service: {
+        ...runtime,
+        async prepare(call, request, signal) {
+          if (request.action !== 'get_app' || !request.ensureRunning)
+            return runtime.prepare(call, request, signal)
+          if (!allowed(request.app) || !lane) return { kind: 'deny', code: 'STALE_TARGET' }
+          // A live process is always selected by a read. Never convert a
+          // failure of that read into permission to open a different process.
+          if (!installation(request.app))
+            return runtime.prepare(call, { ...request, ensureRunning: false }, signal)
+          check(desktop)
+          try {
+            await select(call, request.app, lane, signal)
+            return { kind: 'deny', code: 'STALE_TARGET' }
+          } catch (error) {
+            if (!(error instanceof Error && error.message === 'NOT_RUNNING'))
+              return { kind: 'deny', code: 'STALE_TARGET' }
+          }
+          const { operationId } = bindings.facts(call, request)
+          if (!(await desktop.launch(operationId, signal)) || !current())
+            return { kind: 'deny', code: 'DENIED' }
+          return runtime.prepare(call, request, signal)
+        },
+      },
       bind(next) {
         check(next.org === id.org && current())
         return { call: { ...owner, toolUseId: next.toolUseId }, view }
@@ -510,18 +593,21 @@ async function connect(scope: Scope, signal: AbortSignal) {
       summary: (_, r) =>
         desktop
           ? 'Mac · ' +
-            (r.subject.effects.includes('show_window')
-              ? '恢复选中窗口，可能切换前台'
-              : r.subject.effects.includes('focus_app')
-                ? '将选中窗口切换到前台'
-                : r.subject.effects.includes('key')
-                  ? '在选中窗口新建文档'
-                  : '操作选中窗口的控件，可能新建文档或切换选项') +
+            (r.subject.effects.includes('get_app')
+              ? '打开已选择的应用'
+              : r.subject.effects.includes('show_window')
+                ? '恢复选中窗口，可能切换前台'
+                : r.subject.effects.includes('focus_app')
+                  ? '将选中窗口切换到前台'
+                  : r.subject.effects.includes('key')
+                    ? '在选中窗口新建文档'
+                    : '操作选中窗口的控件，可能新建文档或切换选项') +
             '，仅此次操作。'
           : 'Mac · ' + r.subject.effects.join(' ') + ' · 仅允许本次操作。请在本机确认目标与内容。',
     })
     return {
       review,
+      installation,
       drafts,
       clearImage,
       async allowImage(toolUseId: string, signal: AbortSignal) {
@@ -573,9 +659,9 @@ async function connect(scope: Scope, signal: AbortSignal) {
         handoffs?.close()
         drafts.clear()
         try {
-          await service.close()
+          await runtime.close()
         } catch (error) {
-          if (writeAttempted || !(error instanceof Error) || error.message !== 'CLEANUP_FAILED') throw error
+          if (inputAttempted || !(error instanceof Error) || error.message !== 'CLEANUP_FAILED') throw error
           await new Promise<void>((resolve, reject) => {
             const deadline = setTimeout(() => reject(error), 1000)
             void exited.then(() => {

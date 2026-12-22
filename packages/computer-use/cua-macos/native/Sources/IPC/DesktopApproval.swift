@@ -39,13 +39,37 @@
       return (id, true)
     }
 
+    enum Selection {
+      case running(ProcessRef)
+      case installed(DesktopLaunch)
+    }
+
+    static func decision(_ pipe: FileHandle, timeout: Int32 = 90000) throws -> Data {
+      var data = Data()
+      // A stopped selection keeps fd 6 open for the subsequent launch intent.
+      // Foundation can wait to fill upToCount even after a complete short line.
+      var buffer = [UInt8](repeating: 0, count: 1024)
+      let end = ContinuousClock.now + .milliseconds(timeout)
+      while data.last != 10 {
+        try demand(data.count < 2048)
+        var fd = pollfd(fd: pipe.fileDescriptor, events: Int16(POLLIN), revents: 0)
+        let remaining = ContinuousClock.now.duration(to: end).components
+        let ms = remaining.seconds * 1000 + remaining.attoseconds / 1_000_000_000_000_000
+        guard ms > 0, poll(&fd, 1, Int32(ms)) == 1 else { throw Refusal.unavailable }
+        let count = Darwin.read(fd.fd, &buffer, min(2048 - data.count, buffer.count))
+        guard count > 0 else { throw Refusal.forbidden }
+        data.append(contentsOf: buffer.prefix(count))
+      }
+      try demand(.now < end && data.firstIndex(of: 10) == data.count - 1)
+      return data
+    }
+
     static func select(
       _ candidates: [ProcessRef], checkSession: () throws -> Void
-    ) throws -> ProcessRef {
+    ) throws -> Selection {
       let helper = try InstalledApp()
       _ = try helper.current()
-      let pipe = FileHandle(fileDescriptor: 6)
-      defer { try? pipe.close() }
+      let pipe = FileHandle(fileDescriptor: 6, closeOnDealloc: true)
       let list = Array(candidates.prefix(255))
       let running = try list.map { target in
         let name = try target.validate().localizedName ?? target.bundle
@@ -59,13 +83,7 @@
       let installed = DesktopInstallation.discover(limit: 255 - list.count)
       let offer = try DesktopOffer(apps: running + installed.map(\.app))
       try pipe.write(contentsOf: offer.data + Data([10]))
-      var data = Data()
-      while data.last != 10 {
-        guard data.count < 2048, let block = try pipe.read(upToCount: 1024), !block.isEmpty else {
-          throw Refusal.forbidden
-        }
-        data.append(block)
-      }
+      let data = try decision(pipe)
       let index = try offer.authorize(data) { peer in
         try checkSession()
         try peer.confirm()
@@ -75,12 +93,12 @@
         let target = list[index]
         _ = try target.validate()
         try demand(identity(target).id == running[index].identity)
-        return target
+        return .running(target)
       }
-      if index == list.count + installed.count { return try TextEditDocument.open() }
-      _ = try helper.current()
-      return try installed[index - list.count].open(
-        deadline: offer.deadline, checkSession: checkSession)
+      return .installed(
+        try DesktopLaunch(
+          installed[index - list.count], intent: DesktopOffer.LaunchIntent(verified: data),
+          pipe: pipe))
     }
   }
 #endif

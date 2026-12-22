@@ -27,7 +27,7 @@ export function macApproval(
     throw Error('INVALID_DESKTOP')
   const { endpoint, token, mode, protocol } = JSON.parse(readFileSync(path, 'utf8'))
   const socket = endpoint?.address
-  if (protocol !== 2) throw Error('DESKTOP_UPDATE_REQUIRED')
+  if (protocol !== 3) throw Error('DESKTOP_UPDATE_REQUIRED')
   if (
     endpoint?.kind !== 'macos-unix' ||
     typeof socket !== 'string' ||

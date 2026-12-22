@@ -35,7 +35,8 @@ struct Reply {
 
 final class Desktop {
   let process: ProcessRef
-  let app = ref(), instance = ref()
+  let app: String
+  let instance = ref()
   let label: String
   let ownedSample: Bool
   let model: Bool
@@ -54,10 +55,11 @@ final class Desktop {
   var captures = [ContinuousClock.Instant]()
   init(
     process: ProcessRef, ownedSample: Bool, build: String, access: SessionFence, key: SymmetricKey,
-    model: Bool = false, authorizedDesktop: Bool = false
+    model: Bool = false, authorizedDesktop: Bool = false, app: String = ref()
   )
     throws
   {
+    self.app = app
     self.process = process
     self.label = short(try process.validate().localizedName ?? process.bundle)
     self.ownedSample = ownedSample
@@ -115,7 +117,11 @@ final class Desktop {
     switch action {
     case "list_apps", "find_apps":
       try r.fields(action == "find_apps" ? ["action", "query"] : ["action"])
-      let row: Object = ["app": app, "label": label, "running": true, "identityStrength": "weak"]
+      var strength = "weak"
+      #if DEBUG || AGH_RELEASE
+        if authorizedDesktop && DesktopApproval.identity(process).strong { strength = "strong" }
+      #endif
+      let row: Object = ["app": app, "label": label, "running": true, "identityStrength": strength]
       let match =
         action == "list_apps" || authorizedDesktop
         ? true : label.localizedCaseInsensitiveContains(try r.string("query"))

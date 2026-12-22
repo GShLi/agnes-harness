@@ -230,16 +230,9 @@ if (process.isMainFrame && location.origin === trustedOrigin && process.argv.inc
     const allow = button(card.reason ? 'once' : 'session', t('允许', 'Allow'))
     function update() {
       const app = card.choices[picker.selectedIndex - 1]
-      const launch = app?.running === false
-      allow.textContent = launch ? t('打开并允许', 'Open and allow') : t('允许', 'Allow')
-      always.textContent = launch
-        ? t('打开并始终允许', 'Open and always allow')
-        : t('始终允许', 'Always allow')
-      title.textContent = launch
-        ? t('打开“' + app.name + '”并允许 Agnes 使用吗？', 'Open ' + app.name + ' and allow Agnes to use it?')
-        : app
-          ? t('允许 Agnes 使用“' + app.name + '”吗？', 'Allow Agnes to use ' + app.name + '?')
-          : t('允许 Agnes 使用哪个应用？', 'Which app may Agnes use?')
+      title.textContent = app
+        ? t('允许 Agnes 使用“' + app.name + '”吗？', 'Allow Agnes to use ' + app.name + '?')
+        : t('允许 Agnes 使用哪个应用？', 'Which app may Agnes use?')
       bundle.textContent = app?.bundle ?? ''
       note.textContent =
         app && !app.strong
@@ -248,6 +241,11 @@ if (process.isMainFrame && location.origin === trustedOrigin && process.argv.inc
               '“允许”仅限本次会话。可在插件中撤销“始终允许”。',
               'Allow applies to this chat. Revoke saved access in Plugins.',
             )
+      if (app?.running === false)
+        note.textContent += t(
+          ' 应用未运行，打开前会单独询问。',
+          ' App stopped. Opening it requires separate approval.',
+        )
       always.disabled = !app?.strong
       allow.disabled = !app
     }
@@ -256,22 +254,33 @@ if (process.isMainFrame && location.origin === trustedOrigin && process.argv.inc
     update()
     if (card.reason) {
       always.remove()
-      const pixels = card.reason === 'pixels'
-      title.textContent = pixels
-        ? t('允许分享一次窗口截图吗？', 'Share one window capture?')
-        : t('请在应用中完成操作', 'Finish the step in the app')
-      bundle.textContent = card.choices[0].name + ' · ' + card.choices[0].bundle
-      panel.querySelector('p').textContent = pixels
-        ? t(
-            '将遮罩后的窗口图像发送给当前模型。图像会作为对话附件保存。',
-            'Send a masked window image to your model and save it as a chat attachment.',
-          )
-        : t(
-            '电脑控制已暂停。请自行完成登录、验证或所需操作，然后继续。请勿在对话中输入密码或验证码。',
-            'Control paused. Complete sign-in, verification or the requested action yourself. Keep secrets out of chat.',
-          )
-      note.textContent = t('取消将停止本次请求。', 'Cancel stops this request.')
-      allow.textContent = pixels ? t('仅允许一次', 'Allow once') : t('继续', 'Continue')
+      if (card.reason === 'launch') {
+        const app = card.choices[0]
+        title.textContent = t('打开“' + app.name + '”吗？', 'Open ' + app.name + '?')
+        panel.querySelector('p').textContent = t(
+          '仅本次允许启动，应用可能显示窗口。',
+          'Allow one launch. The app may show a window.',
+        )
+        note.textContent = ''
+        allow.textContent = t('仅打开一次', 'Open once')
+      } else {
+        const pixels = card.reason === 'pixels'
+        title.textContent = pixels
+          ? t('允许分享一次窗口截图吗？', 'Share one window capture?')
+          : t('请在应用中完成操作', 'Finish the step in the app')
+        bundle.textContent = card.choices[0].name + ' · ' + card.choices[0].bundle
+        panel.querySelector('p').textContent = pixels
+          ? t(
+              '将遮罩后的窗口图像发送给当前模型。图像会作为对话附件保存。',
+              'Send a masked window image to your model and save it as a chat attachment.',
+            )
+          : t(
+              '电脑控制已暂停。请自行完成登录、验证或所需操作，然后继续。请勿在对话中输入密码或验证码。',
+              'Control paused. Complete sign-in, verification or the requested action yourself. Keep secrets out of chat.',
+            )
+        note.textContent = t('取消将停止本次请求。', 'Cancel stops this request.')
+        allow.textContent = pixels ? t('仅允许一次', 'Allow once') : t('继续', 'Continue')
+      }
     }
     panel.oncancel = (event) => {
       event.preventDefault()

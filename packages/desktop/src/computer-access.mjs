@@ -69,7 +69,7 @@ export function computerAccess(home, storage, settings, ask, visible) {
         visible(session),
     )
     const { challenge, apps, protocol } = JSON.parse(offer)
-    if (protocol !== 2) return { error: 'DESKTOP_UPDATE_REQUIRED' }
+    if (protocol !== 3) return { error: 'DESKTOP_UPDATE_REQUIRED' }
     check(
       typeof challenge === 'string' &&
         /^[a-f0-9]{64}$/.test(challenge) &&
@@ -92,7 +92,7 @@ export function computerAccess(home, storage, settings, ask, visible) {
           bundle.length <= 255 &&
           /^[a-f0-9]{64}$/.test(identity) &&
           typeof strong === 'boolean' &&
-          (running === undefined || typeof running === 'boolean') &&
+          typeof running === 'boolean' &&
           (running !== false || strong),
       )
       const labels = [name, bundle, ...(alternateName ? [alternateName] : [])].map((s) => s.toLowerCase())
@@ -123,7 +123,6 @@ export function computerAccess(home, storage, settings, ask, visible) {
     const only = choices.length === 1 ? choices[0] : undefined
     const remembered =
       only &&
-      only.running !== false &&
       needle &&
       (sessions.has(session + '|' + only.id) || (only.strong && read().grants.some((g) => g.id === only.id)))
     const card = new AbortController()
@@ -152,26 +151,54 @@ export function computerAccess(home, storage, settings, ask, visible) {
     const selected = choices.find((item) => item.index === choice.index)
     check(selected && (choice.term === 'session' || (choice.term === 'persistent' && selected.strong)))
     const { index, id, name, bundle } = selected
-    const launch = selected.running === false
-    const signature = sign(
-      null,
-      Buffer.from(
-        [
-          launch ? 'agh-desktop-launch-v2' : 'agh-desktop-v2',
-          hash(offer),
-          index,
-          mode,
-          ...(launch ? [query] : []),
-        ].join('|'),
-      ),
-      privateKey,
-    ).toString('base64')
+    const installed = !selected.running
+    const subject = [hash(offer), index, mode].join('|')
+    const signed = (message) => sign(null, Buffer.from(message), privateKey).toString('base64')
+    const signature = signed(
+      installed ? 'agh-desktop-select-v3|' + subject + '|' + query : 'agh-desktop-v3|' + subject,
+    )
+    let committed = false
+    let requested = false
+    function current() {
+      signal.throwIfAborted()
+      check(visible(session) && generation === revision)
+    }
     return {
       mode,
       index,
       publicKey,
       signature,
-      ...(launch ? { launch, query } : {}),
+      ...(installed ? { launch: false, query } : {}),
+      async openOnce(operation) {
+        current()
+        check(
+          installed &&
+            committed &&
+            !requested &&
+            typeof operation === 'string' &&
+            /^[a-f0-9]{64}$/.test(operation),
+        )
+        requested = true
+        const prompt = new AbortController()
+        const decision = await ask(
+          { session, mode, reason: 'launch', choices: [{ name, bundle, index, strong: false }] },
+          AbortSignal.any([signal, prompt.signal]),
+        )
+        current()
+        if (decision?.term !== 'once' || decision.index !== index) {
+          prompt.abort()
+          return { error: 'ACCESS_CANCELLED' }
+        }
+        return {
+          launch: true,
+          operation,
+          signature: signed(['agh-desktop-launch-v3', signature, operation].join('|')),
+          commit() {
+            prompt.abort()
+            current()
+          },
+        }
+      },
       async confirm(reason) {
         check(
           ['login', 'verification', 'user_action', 'pixels'].includes(reason) &&
@@ -192,6 +219,8 @@ export function computerAccess(home, storage, settings, ask, visible) {
         }
       },
       commit() {
+        check(!committed)
+        committed = true
         card.abort()
         check(generation === revision && !signal.aborted && visible(session))
         if (choice.term === 'persistent') {
@@ -220,7 +249,28 @@ export function computerAccess(home, storage, settings, ask, visible) {
       client.setTimeout(95000, () => client.destroy())
       let data = '',
         phase = 'initial',
-        confirm
+        confirm,
+        openOnce
+      function register(result, accepted) {
+        const key = hash(Buffer.from(result.signature, 'base64'))
+        const deadline = performance.now() + 5000
+        check(!decisions.has(key))
+        client.setTimeout(5000)
+        const accept = () => {
+          check(!client.destroyed && performance.now() < deadline)
+          result.commit()
+          client.setTimeout(0)
+          accepted()
+        }
+        decisions.set(key, accept)
+        lifetime.signal.addEventListener(
+          'abort',
+          () => {
+            if (decisions.get(key) === accept) decisions.delete(key)
+          },
+          { once: true },
+        )
+      }
       client.setEncoding('utf8')
       client.on('data', async (chunk) => {
         try {
@@ -231,6 +281,21 @@ export function computerAccess(home, storage, settings, ask, visible) {
           data = ''
           if (phase !== 'initial') {
             if (phase === 'live') {
+              if (req.reason === 'launch') {
+                phase = 'launch'
+                const result = await openOnce(req.operation)
+                lifetime.signal.throwIfAborted()
+                if (result.error) {
+                  phase = 'live'
+                  client.write(JSON.stringify(result) + '\n')
+                  return
+                }
+                register(result, () => {
+                  phase = 'live'
+                })
+                client.write(JSON.stringify({ ...result, endpoint }) + '\n')
+                return
+              }
               check(confirm && typeof req.reason === 'string')
               phase = 'confirming'
               const allowed = await confirm(req.reason)
@@ -262,24 +327,11 @@ export function computerAccess(home, storage, settings, ask, visible) {
             return
           }
           lifetime.signal.throwIfAborted()
-          const key = hash(Buffer.from(result.signature, 'base64'))
-          const deadline = performance.now() + 5000
-          check(!decisions.has(key))
-          const accept = () => {
-            check(!client.destroyed && performance.now() < deadline)
-            result.commit()
+          register(result, () => {
             phase = 'authorized'
             client.setTimeout(15000)
-          }
-          client.setTimeout(5000)
-          decisions.set(key, accept)
-          lifetime.signal.addEventListener(
-            'abort',
-            () => {
-              if (decisions.get(key) === accept) decisions.delete(key)
-            },
-            { once: true },
-          )
+          })
+          openOnce = result.openOnce
           confirm = result.confirm
           client.write(JSON.stringify({ ...result, endpoint }) + '\n')
         } catch {
@@ -300,7 +352,7 @@ export function computerAccess(home, storage, settings, ask, visible) {
         publish = () =>
           save(
             locator,
-            JSON.stringify({ protocol: 2, endpoint, token, mode: existsSync(file) ? read().mode : 'app' }),
+            JSON.stringify({ protocol: 3, endpoint, token, mode: existsSync(file) ? read().mode : 'app' }),
           )
         publish()
       },
