@@ -72,7 +72,7 @@ node tools/toolchain/run.mjs --filter @agnes/cli build:mac-cua
 
 Desktop 收到带 `resume: true` 的原生挑战时，必须重新显示应用授权卡。已记住的许可仍保留，不能自动答复本次请求。签名内容在原选择或启动内容前加 `agh-resume-v1|`，旧版 Desktop 的普通签名无法解除接管。请配套升级 Helper 与 Desktop。撤销后旧代次无法重新取得租约，在途关闭且清理未知时停用原连接。
 
-现阶段整条连接独占，其他应用也可能等待。没有跨 Host 公平队列、并行读或独立的逐窗续租。进程退出后由系统释放文件锁，未知历史结果不永久占窗。没有持键或拖动执行器，不提供跨进程按键释放保证。
+现阶段整条连接独占，其他应用也可能等待。没有跨 Host 公平队列、并行读或独立的逐窗续租。进程退出后由系统释放文件锁，未知历史结果不永久占窗。仅有下文限定的前台方向键按放执行器和独立释放监护。未确认释放会保留登录会话隔离标记。拖动和跨动作持键均不开放。
 
 ## 无模型回归测试
 
@@ -235,11 +235,13 @@ export AGH_HOME="$HOME/.agh-mac-cua"
 | `key ArrowLeft` 或 `ArrowRight`，focus | Desktop 已获准、已在最前且无遮挡的多行编辑区，CGEventToPid | 方向可用，按放回执匹配，单个字素的移动或选区变化符合预期 |
 | `type`，background | 通过本轮正文引用向同一光标插入，AXSelectedText | 原窗口、字段和文档不变，逐 UTF-16 单元核对正文与插入点 |
 
-方向键的 `modifiers` 仅接受 `[]` 或 `["shift"]`，Shift 仅作为本对事件的标志。可选 `holdMs` 为 1–1000 毫秒，无自动重复。仅在已有定向投递与回执观察权限时尝试，不申请输入监控。只检查目标进程内本次事件的来源与随机标记，不读取用户按键内容。输入源必须是稳定的键盘布局，输入法模式、布局变化、受保护字段、提交键、剪贴板快捷键和系统输入均拒绝。不会隐式激活窗口或切换输入源。
+方向键的 `modifiers` 仅接受 `[]` 或 `["shift"]`，Shift 仅作为本对事件的标志。可选 `holdMs` 为 1–1000 毫秒，无自动重复。仅在已有定向投递与回执观察权限时尝试，不申请输入监控。先按来源进程和动作随机标记过滤，随后只核对本次按放的方向、原始键码、完整修饰标志和重复位，不读取其他事件的按键内容。输入源必须是稳定的键盘布局，输入法模式、布局变化、受保护字段、提交键、剪贴板快捷键和系统输入均拒绝。不会隐式激活窗口或切换输入源。
 
-Helper 在登录会话锁上先记下未释放状态。控制通道失联、急停、活动变化或心跳超时触发独立释放。若 Helper 被强杀，无法保证发送释放事件。遗留标记会阻止同一登录会话重新配对，普通审批无法清除。请停止操作、人工核对，必要时重新登录。按放已确认但读回不符时按 `UNKNOWN_OUTCOME` 查证，禁止补发。
+探测时先试启同一签名代码的独立监护进程，无法安装目标 PID 的只读监听时不声明可用。执行时重新建立单次匿名通道并在登录会话锁上记录未释放状态。Helper 只负责按下，监护进程只负责一次释放。正常到期、急停、活动变化、撤权、断连、心跳中断或 Helper 被强杀时，监护进程仅在已观察到本次按下、目标进程实例仍在且用户未按住该键时投递抬键。
 
-无设备投递的试验可运行 `mise exec -- node tools/toolchain/run.mjs exec swift test --package-path packages/computer-use/cua-macos/native --filter KeyboardTests`。已有授权的隔离测试桌面可运行以下双窗试验。仅在此试验内激活临时 AppKit 窗口，保持鼠标位于窗外并让键盘空闲。
+按下或回执阻塞不占用急停锁。回执缺失、错配、重复、乱序或超时均不能解除隔离。Helper 被强杀时即使监护进程尝试了释放，仍保留隔离标记。双进程同时退出、目标消失或系统未送达时无法保证抬键。遗留标记会阻止同一登录会话重新配对，普通审批无法清除。请停止操作、人工核对，必要时重新登录。按放已确认但读回不符时按 `UNKNOWN_OUTCOME` 查证，禁止补发。
+
+无设备投递的试验可运行 `mise exec -- node tools/toolchain/run.mjs exec swift test --package-path packages/computer-use/cua-macos/native --filter 'KeyboardTests|KeyWatchTests'`。已有授权的隔离测试桌面可运行以下双窗试验。仅在此试验内激活临时 AppKit 窗口，保持鼠标位于窗外并让键盘空闲。
 
 ```sh
 AGH_CUA_EDIT_LAB=1 AGH_CUA_KEY_LAB=1 mise exec -- node tools/toolchain/run.mjs exec swift test --package-path packages/computer-use/cua-macos/native --filter EditLabTests

@@ -3,10 +3,29 @@ import AppKit
 // PID-local, listen-only receipt for just this pair. Ignore other events
 // without reading their key codes or characters. No permission requests.
 final class PairReceipt {
-  private let tag = Int64.random(in: 1...Int64.max)
+  private struct Expected {
+    let code: CGKeyCode
+    let flags: CGEventFlags
+  }
+
+  private let tag: Int64
+  private let sender: pid_t
+  private let lock = NSLock()
   private let ack = DispatchSemaphore(value: 0)
   private var tap: CFMachPort?
+  private var expected: Expected?
   private var sawDown = false
+  private var sawUp = false
+  private var failed = false
+  private var consumed = false
+
+  init(sender: pid_t = getpid(), tag: Int64 = .random(in: 1...Int64.max)) {
+    self.sender = sender
+    self.tag = tag
+  }
+
+  var held: Bool { lock.withLock { sawDown && !sawUp } }
+  var finished: Bool { lock.withLock { failed || sawUp } }
 
   func install(_ pid: pid_t) throws {
     let mask: CGEventMask = (1 << CGEventType.keyDown.rawValue) | (1 << CGEventType.keyUp.rawValue)
@@ -23,17 +42,46 @@ final class PairReceipt {
         }, userInfo: Unmanaged.passUnretained(self).toOpaque()),
       let source = CFMachPortCreateRunLoopSource(nil, port, 0)
     else { throw Refusal.unavailable }
-    tap = port
     CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+    guard CGEvent.tapIsEnabled(tap: port) else {
+      CFMachPortInvalidate(port)
+      throw Refusal.unavailable
+    }
+    tap = port
   }
 
   func observe(_ type: CGEventType, _ event: CGEvent) {
-    guard type == event.type,
-      event.getIntegerValueField(.eventSourceUserData) == tag,
-      event.getIntegerValueField(.eventSourceUnixProcessID) == getpid()
+    if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+      lock.withLock { failed = true }
+      ack.signal()
+      return
+    }
+    let pid = event.getIntegerValueField(.eventSourceUnixProcessID)
+    guard pid == sender || pid == getpid(),
+      event.getIntegerValueField(.eventSourceUserData) == tag
     else { return }
-    if type == .keyDown { sawDown = true }
-    if type == .keyUp && sawDown { ack.signal() }
+    lock.withLock {
+      guard !consumed else { return }
+      guard let expected, type == event.type,
+        event.getIntegerValueField(.keyboardEventKeycode) == Int64(expected.code),
+        event.getIntegerValueField(.keyboardEventAutorepeat) == 0,
+        event.flags == expected.flags
+      else {
+        failed = true
+        ack.signal()
+        return
+      }
+      if type == .keyDown && pid == sender && !sawDown && !failed {
+        sawDown = true
+        return
+      }
+      if type == .keyUp && pid == getpid() && sawDown && !sawUp {
+        sawUp = true
+      } else {
+        failed = true
+      }
+      ack.signal()
+    }
   }
 
   func close() {
@@ -46,15 +94,25 @@ final class PairReceipt {
       let down = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true),
       let up = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false)
     else { throw Refusal.unavailable }
+    let binding = Expected(
+      code: code, flags: shift ? [.maskShift, .maskNumericPad] : [.maskNumericPad])
+    try lock.withLock {
+      guard expected == nil else { throw Refusal.forbidden }
+      expected = binding
+    }
     for event in [down, up] {
-      event.flags = shift ? [.maskShift, .maskNumericPad] : [.maskNumericPad]
+      event.flags = binding.flags
       event.setIntegerValueField(.eventSourceUserData, value: tag)
     }
     return (down, up)
   }
 
   func received(timeout: DispatchTime = .now() + .milliseconds(250)) -> Bool {
-    ack.wait(timeout: timeout) == .success
+    let ready = ack.wait(timeout: timeout) == .success
+    return lock.withLock {
+      defer { consumed = true }
+      return ready && !consumed && !failed && sawDown && sawUp
+    }
   }
 }
 
@@ -68,10 +126,9 @@ extension KeyboardPlan {
     else { throw Refusal.forbidden }
     let control = el.control
     let process = control.window.owner
-    let receipt = PairReceipt()
-    let (down, up) = try receipt.pair(code, shift: shift)
-    try DispatchQueue.main.sync { try receipt.install(process.pid) }
-    defer { DispatchQueue.main.sync { receipt.close() } }
+    let watch = try KeyWatch(
+      process, code: code, shift: shift, hold: hold, child: plan.fence.watchLauncher())
+    defer { watch.end() }
     try beforeSend()
     try Self.released(code)
     guard .now + .milliseconds(hold) < plan.deadline else { throw Refusal.stale }
@@ -86,15 +143,8 @@ extension KeyboardPlan {
       alive: {
         plan.deadline > .now && process.isCurrent && plan.fence.holding(owner, activity: activity)
       },
-      down: {
-        down.postToPid(process.pid)
-      },
-      release: {
-        guard process.isCurrent, !CGEventSource.keyState(.hidSystemState, key: code)
-        else { return false }
-        up.postToPid(process.pid)
-        return receipt.received() && process.isCurrent && (try? Self.released(code)) != nil
-      })
+      ready: { watch.ready }, down: watch.post, heartbeat: watch.heartbeat, endHold: watch.end,
+      release: { watch.confirmed() && (try? Self.released(code)) != nil })
     guard result == .completed else { return result }
     // Delivery alone says nothing about the application effect. Read only
     // the original document and require the predicted single selection.

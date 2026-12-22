@@ -67,7 +67,7 @@ struct ProcessRef {
   let pid: pid_t
   // NSRunningApplication.launchDate is nil for some non-LaunchServices starts.
   // Always bind the kernel process start time and uid, including for those apps.
-  private static func started(_ pid: pid_t) -> UInt64? {
+  static func started(_ pid: pid_t) -> UInt64? {
     var info = proc_bsdinfo()
     let size = Int32(MemoryLayout.size(ofValue: info))
     guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size, info.pbi_uid == getuid(),

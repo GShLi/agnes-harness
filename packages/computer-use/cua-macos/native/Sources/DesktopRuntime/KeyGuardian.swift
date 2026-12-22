@@ -1,7 +1,7 @@
 import Foundation
 
-// The helper outlives the Host control pipe. A separate lane owns the only
-// down/up pair. It never waits on AX, UI, approval or work-queue progress.
+// The control lock protects state only. Posting and confirmation may both
+// stall. The independent KeyWatch process owns the only release event.
 // Shift is an event flag, never an independently held system modifier.
 final class KeyGuardian {
   struct Owner: Equatable {
@@ -38,7 +38,8 @@ final class KeyGuardian {
 
   func press(
     _ id: Owner, hold: Int, marker: ResumeMarker,
-    alive: @escaping () -> Bool, down: @escaping () -> Void,
+    alive: @escaping () -> Bool, ready: @escaping () -> Bool = { true }, down: @escaping () -> Void,
+    heartbeat: @escaping () -> Void = {}, endHold: () -> Void = {},
     release: @escaping () -> Bool
   ) -> Result {
     guard (1...1000).contains(hold),
@@ -60,46 +61,106 @@ final class KeyGuardian {
 
     do {
       let size = try marker.beginPress()
-      // A control event during arming or verification wins. Never hold the
-      // cancellation lock while sampling the event counters.
-      let valid = alive()
-      let started = condition.withLock {
-        guard valid && !stopped && owner == id else { return false }
-        down()
-        return true
-      }
-      if started {
-        let until = DispatchTime.now() + .milliseconds(hold)
-        let finished = DispatchSemaphore(value: 0)
-        final class Release { var confirmed = false }
-        let receipt = Release()
-        // The timer is independent of all activity/heartbeat sampling. Both
-        // expiry and cancellation converge on exactly one release.
-        DispatchQueue.global(qos: .userInteractive).async { [self] in
-          condition.lock()
-          while !stopped && DispatchTime.now() < until {
-            let now = DispatchTime.now().uptimeNanoseconds
-            let ns = until.uptimeNanoseconds
-            if now >= ns { break }
-            _ = condition.wait(until: Date(timeIntervalSinceNow: Double(ns - now) / 1e9))
-          }
-          condition.unlock()
-          receipt.confirmed = release()
-          finished.signal()
-        }
-        while finished.wait(timeout: .now() + .milliseconds(8)) == .timedOut {
-          if !alive() { cancel(id.action) }
-        }
-        if receipt.confirmed {
-          result = alive() && !condition.withLock({ stopped }) ? .completed : .interrupted
-        } else {
-          result = .isolated
-          return result
-        }
-      }
-      try marker.endPress(size)
+      result = execute(hold, alive, ready, down, heartbeat, endHold, release)
+      if result != .isolated { try marker.endPress(size) }
     } catch { result = .isolated }
     return result
+  }
+
+  // A timed-out worker can only settle its own flight. It has no access
+  // to the marker and cannot revive the owner or clear isolation.
+  private final class Flight {
+    var deadline: DispatchTime?
+    var freshUntil: DispatchTime = .distantFuture
+    var ending = false
+    var result: Result?
+    var settled: DispatchTime?
+  }
+
+  private func execute(
+    _ hold: Int, _ alive: @escaping () -> Bool, _ ready: @escaping () -> Bool,
+    _ down: @escaping () -> Void,
+    _ heartbeat: @escaping () -> Void, _ endHold: () -> Void,
+    _ release: @escaping () -> Bool
+  ) -> Result {
+    let flight = Flight()
+    DispatchQueue.global(qos: .userInteractive).async { [self] in
+      let authorized = ready() && alive()
+      condition.lock()
+      guard authorized && !stopped && !flight.ending else {
+        flight.result = .refused
+        condition.broadcast()
+        condition.unlock()
+        return
+      }
+      // The cancellation boundary is before entering the OS. From here
+      // even an unreturned call may already have delivered its down.
+      flight.deadline = .now() + .milliseconds(hold)
+      flight.freshUntil = .now() + KeyWatch.pulseLimit
+      condition.broadcast()
+      condition.unlock()
+      down()
+      while !condition.withLock({ flight.ending || stopped }) {
+        guard alive() else {
+          cancel()
+          break
+        }
+        condition.lock()
+        guard !flight.ending && !stopped && DispatchTime.now() < flight.freshUntil else {
+          condition.unlock()
+          break
+        }
+        flight.freshUntil = .now() + KeyWatch.pulseLimit
+        condition.unlock()
+        heartbeat()
+        condition.lock()
+        if !flight.ending && !stopped {
+          _ = condition.wait(until: Date(timeIntervalSinceNow: 0.008))
+        }
+        condition.unlock()
+      }
+      let confirmed = release()
+      let valid = confirmed && alive()
+      condition.withLock {
+        flight.settled = .now()
+        flight.result = !confirmed ? .isolated : (valid && !stopped ? .completed : .interrupted)
+        condition.broadcast()
+      }
+    }
+
+    condition.lock()
+    let launchLimit = DispatchTime.now() + .milliseconds(250)
+    while !stopped && flight.result == nil {
+      let limit = min(flight.deadline ?? launchLimit, flight.freshUntil)
+      guard waitUntil(limit) else { break }
+    }
+    // A hung post or activity sample must not stretch a long hold. Match
+    // the child's pulse budget and never accept a late worker's success.
+    let lost =
+      flight.freshUntil < (flight.deadline ?? launchLimit)
+      && DispatchTime.now() >= flight.freshUntil
+    flight.ending = true
+    condition.broadcast()
+    let started = flight.deadline != nil
+    condition.unlock()
+    guard started else { return .refused }
+    // Stop pulses even if down, verification or activity sampling is stuck.
+    // The watcher waits for observed ownership, never merely a timer.
+    let limit = DispatchTime.now() + .milliseconds(300)
+    endHold()
+    condition.lock()
+    defer { condition.unlock() }
+    while flight.result == nil && waitUntil(limit) {}
+    guard !lost, let settled = flight.settled, settled <= limit else { return .isolated }
+    return flight.result ?? .isolated
+  }
+
+  private func waitUntil(_ limit: DispatchTime) -> Bool {
+    let now = DispatchTime.now().uptimeNanoseconds
+    guard now < limit.uptimeNanoseconds else { return false }
+    let delay = Double(limit.uptimeNanoseconds - now) / 1e9
+    _ = condition.wait(until: Date(timeIntervalSinceNow: min(delay, 0.02)))
+    return true
   }
 }
 
