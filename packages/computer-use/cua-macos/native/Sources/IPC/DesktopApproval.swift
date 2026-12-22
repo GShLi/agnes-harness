@@ -65,7 +65,7 @@
     }
 
     static func select(
-      _ candidates: [ProcessRef], checkSession: () throws -> Void
+      _ candidates: [ProcessRef], resume: Bool, verified: (pid_t) -> Void, checkSession: () throws -> Void
     ) throws -> Selection {
       let helper = try InstalledApp()
       _ = try helper.current()
@@ -81,12 +81,12 @@
           alternateName: base.isEmpty || base == short(name) ? nil : base)
       }
       let installed = DesktopInstallation.discover(limit: 255 - list.count)
-      let offer = try DesktopOffer(apps: running + installed.map(\.app))
+      let offer = try DesktopOffer(apps: running + installed.map(\.app), resume: resume)
       try pipe.write(contentsOf: offer.data + Data([10]))
       let data = try decision(pipe)
       let index = try offer.authorize(data) { peer in
         try checkSession()
-        try peer.confirm()
+        verified(try peer.confirm())
       }
       try checkSession()
       if list.indices.contains(index) {

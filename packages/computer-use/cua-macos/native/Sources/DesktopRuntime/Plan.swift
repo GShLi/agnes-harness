@@ -191,7 +191,8 @@ extension Desktop {
           verifiedCreation: plan.creation != nil)
         {
           try access.check(lease, plan.epoch)
-          try demand(access.activity == activity && plan.deadline > .now)
+          try access.checkInput(activity)
+          try demand(plan.deadline > .now)
           let review =
             plan.creation.map {
               "即将按下 \($0.role)「\($0.label)」，在此应用中新建空白文稿或备忘录。应用可能自动保存并同步。"
@@ -199,7 +200,11 @@ extension Desktop {
           let decision = LocalPairing.approve(plan, content: review)
           if decision == .cancelled { return stopped("CANCELLED", "stop") }
           clicked = decision == .clicked
-          activity = access.activity
+          if clicked {
+            let after = access.activity
+            try access.confirmLocalClick(before: activity, after: after)
+            activity = after
+          }
         }
       #else
         throw Refusal.unavailable
@@ -209,11 +214,15 @@ extension Desktop {
       if let editor = plan.observation.editor,
         !CreatedEditor.unchanged(editor.activity, current: access.activity, approvalClick: clicked)
       {
+        access.takeover()
         return stopped("USER_BUSY", "wait_user")
       }
       return stopped("STALE_TARGET", "reobserve")
     }
-    guard access.activity == activity else { return stopped("USER_BUSY", "wait_user") }
+    guard access.activity == activity else {
+      access.takeover()
+      return stopped("USER_BUSY", "wait_user")
+    }
     try demand(desktopAvailable() && Permissions.probe().ready && plan.deadline > .now)
     let dispatchActivity = activity
     let beforeSend = { [access, clicked] in

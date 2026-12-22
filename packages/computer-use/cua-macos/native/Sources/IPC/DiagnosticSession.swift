@@ -56,14 +56,14 @@
       target: NSRunningApplication? = nil, sample: Bool = false, bootstrap: Bootstrap? = nil,
       model: Bool = false, authorizedDesktop: Bool = false
     ) throws {
-      try run(
-        target: target, sample: sample, bootstrap: bootstrap, model: model,
-        authorizedDesktop: authorizedDesktop, pending: nil)
+      try serve(reservation: nil, desktopPID: nil, target: target, sample: sample,
+        bootstrap: bootstrap, model: model, authorizedDesktop: authorizedDesktop, pending: nil)
     }
 
-    static func run(
-      target: NSRunningApplication?, sample: Bool = false, bootstrap: Bootstrap?,
-      model: Bool, authorizedDesktop: Bool, pending: DesktopLaunch?
+    static func serve(
+      reservation: LoginLock?, desktopPID: pid_t?, target: NSRunningApplication?,
+      sample: Bool = false, bootstrap: Bootstrap?, model: Bool, authorizedDesktop: Bool,
+      pending: DesktopLaunch?
     ) throws {
       try demand(pending == nil || (authorizedDesktop && model && target == nil && !sample))
       let control = FileHandle(fileDescriptor: 3)
@@ -102,9 +102,9 @@
         session.control.close()
         session.work.close()
       }
-      try reply(ready, ["proof": session.ready])
 
       let fence = SessionFence()
+      if model, let reservation { fence.protect(reservation.marker) }
       let watchdog = DispatchSource.makeTimerSource(queue: .global(qos: .userInteractive))
       watchdog.schedule(deadline: .now() + .seconds(1), repeating: .seconds(1))
       watchdog.setEventHandler { if fence.expired { exit(0) } }
@@ -112,8 +112,9 @@
       defer { watchdog.cancel() }
       let arbiter: InputArbiter? =
         try target == nil && pending == nil
-        ? nil : DispatchQueue.main.sync { try InputArbiter(fence) }
+        ? nil : DispatchQueue.main.sync { try InputArbiter(fence, holding: reservation) }
       defer { withExtendedLifetime(arbiter) {} }
+      try reply(ready, ["proof": session.ready])
       let selected = target.flatMap(ProcessRef.init)
       if target != nil && selected == nil { throw Refusal.unavailable }
       DispatchQueue.global(qos: .userInteractive).async {
@@ -137,9 +138,12 @@
               result.removeValue(forKey: "ok")
               result["kind"] = "cancelAck"
               result["result"] = try fence.stop(id, epoch: p.number("epoch"))
+              DispatchQueue.main.async { arbiter?.stopMonitoring(id) }
             case "close":
               try p.fields([])
-              result["payload"] = try fence.stop(h.string("leaseId"), epoch: nil)
+              let id = try h.string("leaseId")
+              result["payload"] = try fence.stop(id, epoch: nil)
+              DispatchQueue.main.async { arbiter?.stopMonitoring(id) }
             default: throw Refusal.forbidden
             }
             try control.write(
@@ -152,6 +156,7 @@
       }
       var seq = 0
       var sent = 0
+      var owner: [String]?
       var leases = [String: Object]()
       var desktops = [String: Desktop]()
       var grantRevisions = [String: Int]()
@@ -181,7 +186,16 @@
             if pending != nil { try demand(leases.isEmpty) }
             let id = ref()
             let epoch = try p.number("cancelEpoch")
+            let principal = try [
+              "actor", "profile", "generation", "rootId", "session", "lane",
+              "definitionFingerprint", "permissionMode",
+            ].map { try p.string($0) }
+            guard owner == nil || owner == principal else { throw LeaseBusy() }
+            try arbiter?.check()
             try fence.open(id, epoch)
+            var opened = false
+            defer { if !opened { _ = try? fence.stop(id, epoch: nil) } }
+            owner = principal
             leases = leases.filter { (try? fence.check($0.key)) != nil }
             desktops = desktops.filter { leases[$0.key] != nil }
             grantRevisions = grantRevisions.filter { leases[$0.key] != nil }
@@ -194,6 +208,12 @@
                 process: selected, ownedSample: sample, build: config.helperBuild, access: fence,
                 key: pairing.key, model: model, authorizedDesktop: authorizedDesktop)
             }
+            if let arbiter, let desktopPID, desktopPID != selected?.pid,
+              p["permissionMode"] as? String == "step"
+            {
+              DispatchQueue.main.sync { arbiter.monitor(desktopPID, lease: id) }
+            }
+            opened = true
             result["payload"] = lease
           } else {
             let id = try h.string("leaseId")
@@ -201,7 +221,7 @@
             guard let lease = leases[id] else { throw Refusal.stale }
             // A diagnostic lease has no Desktop. Keep its empty probe available.
             if desktops[id] != nil || pending != nil {
-              guard desktopAvailable() else { throw Refusal.unavailable }
+              try arbiter?.check()
               guard Permissions.probe().ready else { throw AXPermissionDenied() }
             }
             if method == "probe" {
@@ -218,7 +238,8 @@
               try fence.check(id, epoch)
               if method == "execute" {
                 if let desktop {
-                  result["payload"] = try desktop.execute(p, id, connection, h.string("actionId"))
+                  result["payload"] = try desktop.executeGuarded(
+                    p, id, connection, h.string("actionId"), arbiter: arbiter)
                 } else if let pending {
                   let (receipt, process) = try pending.execute(
                     p, lease: id, connection: connection, action: h.string("actionId"),
@@ -265,6 +286,7 @@
                       let digest = sha(data)
                       let size = 128 * 1024
                       for start in stride(from: 0, to: data.count, by: size) {
+                        try arbiter?.check()
                         try fence.check(id, epoch)
                         var frame = base
                         let chunk: Object = [
@@ -280,7 +302,7 @@
                     result["payload"] = output.payload
                   case "prepare":
                     try demand(scopes.contains("ax") || scopes.contains("som"))
-                    result["payload"] = try desktop.prepare(p, id, epoch, grant)
+                    result["payload"] = try desktop.prepareGuarded(p, id, epoch, grant)
                   default: throw Refusal.forbidden
                   }
                 } else if let pending {
@@ -293,13 +315,15 @@
                       p, lease: id, epoch: epoch, build: config.helperBuild
                     ) { peer in
                       try fence.check(id, epoch)
-                      try peer.confirm()
+                      try arbiter?.check()
+                      guard try peer.confirm() == desktopPID else { throw Refusal.forbidden }
                     }
                   default: throw Refusal.forbidden
                   }
                 } else {
                   throw Refusal.unavailable
                 }
+                try arbiter?.check()
                 try fence.check(id, epoch)
               }
             }
@@ -311,6 +335,8 @@
           result["retryableRead"] = false
           switch error {
           case is DesktopLaunch.NotRunning: result["code"] = "NOT_RUNNING"
+          case is LeaseBusy: result["code"] = "RESOURCE_BUSY"
+          case is UserBusy: result["code"] = "USER_BUSY"
           case is AXPermissionDenied: result["code"] = "PERMISSION_REQUIRED"
           case is CancellationError: result["code"] = "CANCELLED"
           case Refusal.unconfirmed: result["code"] = "UNKNOWN_OUTCOME"

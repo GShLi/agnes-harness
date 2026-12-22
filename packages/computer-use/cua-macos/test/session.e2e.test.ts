@@ -62,28 +62,34 @@ it.skipIf(process.platform !== 'darwin' || !existsSync(bin) || !existsSync(stage
         }),
       )
       const conn = await provider.connect(spec, signal)
-      const lease = await conn.open(
-        {
-          actor: 'user',
-          profile: 'test',
-          generation: 'v1',
-          device: 'fixture',
-          desktop: 'seat',
-          rootId: 'root',
-          session: 'session',
-          lane: 'main',
-          toolUseId: 'tool',
-          cancelEpoch: 0,
-          definitionFingerprint: 'tool',
-          permissionMode: 'app',
-        },
-        signal,
-      )
+      const owner = {
+        actor: 'user',
+        profile: 'test',
+        generation: 'v1',
+        device: 'fixture',
+        desktop: 'seat',
+        rootId: 'root',
+        session: 'session',
+        lane: 'main',
+        toolUseId: 'tool',
+        cancelEpoch: 0,
+        definitionFingerprint: 'tool',
+        permissionMode: 'app',
+      } as const
+      const lease = await conn.open(owner, signal)
+      for (const other of [{ session: 'second' }, { lane: 'review' }, { actor: 'other' }]) {
+        await expect(conn.open({ ...owner, ...other }, signal)).rejects.toThrow('RESOURCE_BUSY')
+      }
       expect(await conn.probe(lease, undefined, signal)).toEqual([])
       const stopped = { epoch: 1, cleanup: 'clear', inFlight: [] }
       expect(await conn.interrupt({ leaseId: lease.id, epoch: 1 }, 'revoke', signal)).toEqual(stopped)
       await expect(conn.probe(lease, undefined, signal)).rejects.toThrow()
       expect(await conn.close(lease, signal)).toEqual(stopped)
+      await expect(conn.open({ ...owner, session: 'second' }, signal)).rejects.toThrow('RESOURCE_BUSY')
+      await expect(conn.open(owner, signal)).rejects.toThrow('STALE_TARGET')
+      const fresh = await conn.open({ ...owner, cancelEpoch: 1 }, signal)
+      expect(fresh.id).not.toBe(lease.id)
+      await conn.close(fresh, signal)
       await conn.dispose()
     } finally {
       processHandle.kill()
