@@ -80,6 +80,9 @@ extension Desktop {
     let minimized = minimizedTargets.contains(target)
     try identity.checkState(minimized: minimized)
     let app = try process.validate()
+    guard let display = identity.pointerDisplay, display == PointerDisplay(identity.rect),
+      let listed = identity.placement, (listed.state == "hidden") == app.isHidden
+    else { throw Refusal.stale }
     if action == "show_window" && app.isHidden && !minimized {
       guard try WindowRecovery.resolve(process, selected: identity) == .unhide else { throw Refusal.stale }
       return .unhide
@@ -97,16 +100,19 @@ extension Desktop {
       }
     }
     var onCurrentSpace = false
-    if !minimized, let id = identity.screenID {
-      onCurrentSpace = try WindowLayer.visibility(
-        WindowLayer.current(), pid: process.pid, bounds: identity.rect, id: id) != .unknown
+    if !minimized, identity.screenID != nil {
+      var current = identity
+      let activating = action == "focus_app" && !app.isActive
+      guard try current.locate(after: identity, single: activating), current.placement == listed
+      else { throw Refusal.stale }
+      onCurrentSpace = true
     }
     let operation = try WindowOperation.resolve(
       action, minimized: minimized, active: app.isActive,
       focused: focused.map { CFEqual($0, identity.window.ax) } == true,
       onCurrentSpace: onCurrentSpace)
     try identity.checkPeers(
-      root, activating: operation == .activate, matchingScreen: !minimized)
+      root, activating: operation == .activate, matchingScreen: true)
     if operation == .raise {
       try demand(identity.window.ax.actions().contains(kAXRaiseAction))
     }
@@ -138,7 +144,15 @@ extension Desktop {
     func check() throws {
       try Task.checkCancellation()
       try access.checkDispatch(plan.lease, epoch: plan.epoch, action: actionID, activity: activity)
-      guard plan.deadline > .now else { throw Refusal.stale }
+      guard plan.deadline > .now, desktopAvailable(), Permissions.probe().ready,
+        process.isCurrent else { throw Refusal.stale }
+      if plan.mechanism == .restore {
+        guard let current = NSWorkspace.shared.frontmostApplication else { throw Refusal.unavailable }
+        guard current == front, !app.isActive else {
+          attempt.focusChanged = true
+          throw Refusal.unconfirmed
+        }
+      }
     }
     func beforeSend() throws {
       try check()
@@ -174,34 +188,36 @@ extension Desktop {
       try WindowOperation.awaitRestoration(check: check) {
         try identity.window.ax.checkedRead(kAXMinimizedAttribute) as? Bool
       }
-    } else {
-      // AppKit can acknowledge activation before focus moves. Wait only while
-      // the old receiver is unchanged. Never raise again or switch mechanism.
-      for _ in 0..<6 {
-        try check()
-        guard NSWorkspace.shared.frontmostApplication == front else { break }
-        if let priorFocus, !root.same(kAXFocusedWindowAttribute, priorFocus) { break }
-        Thread.sleep(forTimeInterval: 0.04)
-      }
+      let result: WindowRecovery.Readback = try WindowRecovery.landing(check: check, read: {
+        guard !app.isHidden else { throw Refusal.stale }
+        return try WindowRecovery.Readback.sample(identity.window, root: root,
+          previous: identity, single: false)
+      })
+      attempt.receiver = result.receiver
+      attempt.onCurrentSpace = true
+      attempt.focusChanged = false
+      return
+    }
+    // AppKit can acknowledge activation before focus moves. Wait only while
+    // the old receiver is unchanged. Never raise again or switch mechanism.
+    for _ in 0..<6 {
+      try check()
+      guard NSWorkspace.shared.frontmostApplication == front else { break }
+      if let priorFocus, !root.same(kAXFocusedWindowAttribute, priorFocus) { break }
+      Thread.sleep(forTimeInterval: 0.04)
     }
     try check()
     guard let after = NSWorkspace.shared.frontmostApplication else { throw Refusal.unconfirmed }
-    // Only inspect the selected app's AX focus. A background restore must
-    // leave the original foreground app in place.
+    // Only inspect the selected app's AX focus.
     if front != after {
       attempt.focusChanged = true
-    } else if after != app {
-      attempt.focusChanged = false
     } else if let priorFocus, let focused = root.element(kAXFocusedWindowAttribute) {
       attempt.focusChanged = !CFEqual(priorFocus, focused)
     }
-    let rebound = try WindowIdentity(identity.window)
+    var rebound = try WindowIdentity(identity.window)
     try rebound.check()
     try rebound.checkPeers(root, activating: plan.mechanism == .activate, matchingScreen: true)
-    guard !app.isHidden, rebound.title == identity.title,
-      try WindowLayer.visibility(
-        WindowLayer.current(), pid: process.pid, bounds: rebound.rect, id: identity.screenID)
-        != .unknown
+    guard !app.isHidden, try rebound.locate(after: identity, single: plan.mechanism == .activate)
     else { throw Refusal.unconfirmed }
     attempt.onCurrentSpace = true
     if let receiver = root.element(kAXFocusedWindowAttribute), receiver.belongs(to: process.pid) {
@@ -210,9 +226,7 @@ extension Desktop {
     guard after == NSWorkspace.shared.frontmostApplication, desktopAvailable(),
       Permissions.probe().ready,
       try process.validate().isActive == (after == app),
-      plan.mechanism == .restore
-        ? after == front && after != app
-        : after == app && root.same(kAXFocusedWindowAttribute, rebound.window.ax)
+      after == app && root.same(kAXFocusedWindowAttribute, rebound.window.ax)
     else { throw Refusal.unconfirmed }
     try check()
   }

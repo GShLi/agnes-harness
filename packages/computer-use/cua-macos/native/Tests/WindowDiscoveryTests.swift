@@ -26,6 +26,7 @@ final class WindowDiscoveryTests: XCTestCase {
       }
     }
     try check(["first", "second"])
+    XCTAssertThrowsError(try check(["first", "second", "first"]))
     try check(["second"], activating: true)
     XCTAssertThrowsError(try check(["first", "second"], activating: true))
     XCTAssertThrowsError(try check(["first"]))
@@ -307,6 +308,59 @@ final class WindowDiscoveryTests: XCTestCase {
       try run(process, commands, expectEvent)
     }
 
+    // Local AppKit windows and real WindowServer rows, without remote AX or activation.
+    func testLocalPlacementAfterOrderOutAndOverlap() throws {
+      try XCTSkipUnless(ProcessInfo.processInfo.environment["AGH_CUA_PLACEMENT_LAB"] == "1")
+      try MainActor.assumeIsolated {
+        let app = NSApplication.shared
+        let front = try XCTUnwrap(NSWorkspace.shared.frontmostApplication)
+        let key = app.keyWindow
+        func make(_ x: CGFloat) -> NSWindow {
+          let window = NSWindow(contentRect: CGRect(x: x, y: 100, width: 220, height: 100),
+            styleMask: .titled, backing: .buffered, defer: false)
+          window.isReleasedWhenClosed = false
+          window.animationBehavior = .none
+          window.title = "Document"
+          window.orderBack(nil)
+          return window
+        }
+        let a = make(40), b = make(100)
+        defer { a.close(); b.close() }
+        func bounds(_ window: NSWindow) -> CGRect {
+          var rect = window.frame
+          rect.origin.y = CGDisplayBounds(CGMainDisplayID()).maxY - rect.maxY
+          return rect
+        }
+        func sample(_ expected: (WindowPlacement) -> Bool) throws -> WindowPlacement {
+          try WindowRecovery.landing(check: {
+            try demand(NSWorkspace.shared.frontmostApplication == front && app.keyWindow === key)
+          }, read: {
+            guard let scene = try? WindowLayer.current(includingOffscreenFor: getpid()) else { return nil }
+            let layers = scene.filter { $0.pid == getpid() }
+            let rect = bounds(a)
+            let p = WindowPlacement(hidden: false, minimized: false, pid: getpid(),
+              bounds: rect, index: 0, peers: [rect, bounds(b)], layers: layers,
+              singleDisplay: PointerDisplay(rect) != nil)
+            return expected(p) ? p : nil
+          }, pause: { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05)) })
+        }
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.2))
+        a.order(.below, relativeTo: b.windowNumber)
+        let initial = try sample { $0.state == "occluded" }
+        XCTAssertEqual(initial.id, CGWindowID(a.windowNumber))
+        b.setFrameOrigin(a.frame.origin)
+        XCTAssertNil(try sample { $0.state == "unknown" }.id)
+        b.setFrameOrigin(NSPoint(x: 300, y: 100))
+        a.orderOut(nil)
+        XCTAssertNil(try sample { $0.state == "unknown" }.id)
+        a.orderBack(nil)
+        let restored = try sample { $0.state == "visible" }
+        XCTAssertEqual(restored.id, CGWindowID(a.windowNumber))
+        XCTAssertNotEqual(restored.id, CGWindowID(b.windowNumber))
+        XCTAssertTrue(a.isOnActiveSpace)
+      }
+    }
+
     func testSingleLeaseWaitSeesExternalTreeChange() throws {
       try withWindowLab { process, commands, expectEvent in
         var count = 0
@@ -506,7 +560,25 @@ extension WindowDiscoveryTests {
     XCTAssertEqual(place(layers: [other, window]).state, "occluded")
     XCTAssertEqual(place(hidden: true).state, "hidden")
     XCTAssertEqual(place(minimized: true).state, "minimized")
+    var parked = WindowLayer(id: 12, pid: 1, bounds: rect, layer: 0, alpha: 1)
+    parked.onScreen = false
+    var behind = other
+    behind.onScreen = false
+    XCTAssertEqual(place(layers: [behind, window]).state, "visible")
+    XCTAssertNoThrow(try WindowLayer.checkSingle([window, other], pid: 1, bounds: rect, id: 7))
+    XCTAssertThrowsError(try WindowLayer.checkSingle([parked], pid: 1, bounds: rect, id: 7))
+    XCTAssertThrowsError(try WindowLayer.checkSingle([window, parked], pid: 1, bounds: rect, id: nil))
+    XCTAssertTrue(WindowLayer.hasDocument([parked], pid: 1))
+    XCTAssertFalse(WindowLayer.hasDocument([parked], pid: 2))
+    XCTAssertThrowsError(try WindowRecovery.select(hidden: false, active: false,
+      windowCount: 0, exact: false, minimized: false, hasWindowLayer: true))
+    let reused = WindowLayer(id: 7, pid: 2, bounds: rect, layer: 0, alpha: 1)
+    XCTAssertEqual(place(layers: [window, other]).state, "visible")
     for unknown in [
+      WindowPlacement(hidden: false, minimized: false, pid: 1, bounds: rect, index: 0,
+        peers: [rect], layers: [window], singleDisplay: false),
+      place(layers: [parked]), place(layers: [window, parked]),
+      place(peers: [rect, .zero]), place(layers: [window, reused]),
       place(peers: [rect, nil]), place(peers: [rect, rect]), place(layers: [other]),
       place(layers: [window, window]), place(layers: []),
     ] {
@@ -520,7 +592,8 @@ extension WindowDiscoveryTests {
       -> WindowRecovery
     {
       try WindowRecovery.select(
-        hidden: hidden, active: false, windowCount: count, exact: exact, minimized: minimized)
+        hidden: hidden, active: false, windowCount: count, exact: exact, minimized: minimized,
+        hasWindowLayer: false)
     }
     XCTAssertEqual(try route(false, 0, false), .reopen)
     XCTAssertEqual(try route(true, 1, true), .unhide)
@@ -533,7 +606,7 @@ extension WindowDiscoveryTests {
 
   func testReopenOnlyRepeatsReadsAndReturnsTheNewIdentity() throws {
     var sends = 0
-    var windows: [String?] = [nil, nil, "fresh"]
+    var windows: [String?] = [nil, nil, "fresh", "fresh"]
     var retired = false
     let attempt = WindowAttempt()
     let result = try WindowRecovery.once(
@@ -543,6 +616,27 @@ extension WindowDiscoveryTests {
     XCTAssertEqual(attempt.dispatch, .sent)
     XCTAssertTrue(retired)
     XCTAssertEqual(sends, 1)
+  }
+
+  func testReopenDoesNotAcceptOneTransientLanding() throws {
+    var sent = 0
+    var samples: [String?] = ["opening", nil, "replacement", "replacement"]
+    let attempt = WindowAttempt()
+    XCTAssertThrowsError(try WindowRecovery.once(
+      attempt: attempt, check: {}, invalidate: {}, send: { sent += 1 },
+      read: { samples.isEmpty ? nil : samples.removeFirst() }, pause: {}))
+    XCTAssertEqual(sent, 1)
+    XCTAssertNil(attempt.onCurrentSpace)
+    var now = ContinuousClock.now
+    XCTAssertThrowsError(try WindowRecovery.landing(check: {}, read: {
+      now += .milliseconds(500)
+      return "same"
+    }, pause: {}, now: { now }))
+    var revoked = false
+    XCTAssertThrowsError(try WindowRecovery.landing(
+      check: { if revoked { throw AXPermissionDenied() } },
+      read: { "same" }, pause: { revoked = true }
+    )) { XCTAssertTrue($0 is AXPermissionDenied) }
   }
 
   func testLostReopenOrUnverifiedLandingInvalidatesExactlyOnce() throws {
