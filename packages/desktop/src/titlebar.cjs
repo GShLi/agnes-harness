@@ -204,7 +204,13 @@ if (process.isMainFrame && location.origin === trustedOrigin && process.argv.inc
       const item = { slot, root, key, ref, href: location.href }
       active = item
       root.replaceChildren(document.createElement('slot'))
-      const result = await ipcRenderer.invoke('agh:control:preview', ref)
+      let result
+      try {
+        result = await ipcRenderer.invoke('agh:control:preview', ref)
+      } catch {
+        if (item === active) clear()
+        return
+      }
       if (!valid(item)) return
       if (!result) {
         item.missing = true
@@ -261,7 +267,12 @@ if (process.isMainFrame && location.origin === trustedOrigin && process.argv.inc
       root.replaceChildren(box)
       item.box = box
       item.expires = result.expires
-      item.timer = setTimeout(clear, Math.max(0, item.expires - Date.now()))
+      item.timer = setTimeout(
+        () => {
+          if (item === active) clear()
+        },
+        Math.max(0, item.expires - Date.now()),
+      )
       if (visible(box)) slot.dispatchEvent(new Event('agh-preview-ready'))
     }
     const refresh = () => {

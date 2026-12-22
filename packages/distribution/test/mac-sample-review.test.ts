@@ -57,9 +57,12 @@ async function preload(
       </div></div>
     </div>`
   Object.defineProperty(dom.document, 'readyState', { value: 'loading' })
-  const slot = dom.document.querySelector('[data-local-review]')!
+  const slot = dom.document.querySelector('[data-local-review]')
+  if (!slot) throw Error('missing review slot')
   slot.setAttribute('data-local-review', JSON.stringify([session, 'one', 1, summary]))
+  const shadow = vi.spyOn(slot, 'attachShadow')
   const ready = vi.fn()
+  let notify!: (event: unknown, id?: string) => void
   slot.addEventListener('agh-preview-ready', ready)
   for (const k of ['clientHeight', 'clientWidth'])
     Object.defineProperty(dom.HTMLElement.prototype, k, { get: () => 100, configurable: true })
@@ -83,7 +86,13 @@ async function preload(
       argv: ['--agh-desktop-origin=http://localhost', '--agh-control', argument],
     },
     require: () => ({
-      ipcRenderer: { on() {}, send, invoke: (_: string, r: unknown) => read(r) },
+      ipcRenderer: {
+        on(name: string, handler: typeof notify) {
+          if (name === 'agh:control:preview-changed') notify = handler
+        },
+        send,
+        invoke: (_: string, r: unknown) => read(r),
+      },
       contextBridge: { exposeInMainWorld() {} },
     }),
     window: {
@@ -106,7 +115,8 @@ async function preload(
   await vi.waitFor(() => expect(ready).toHaveBeenCalledOnce())
   expect(slot.shadowRoot).toBeNull()
   expect(dom.document.body.textContent).not.toContain('danger')
-  return { press, send }
+  const root = shadow.mock.results[0]?.value
+  return { press, send, update: (id?: string) => notify({}, id), displayed: () => root.textContent }
 }
 
 it('mounts a release preview without enabling the sample preload', async () => {
@@ -253,6 +263,28 @@ it
     'revoke',
     'switch',
     'switchDuringCheck',
+    'cancelBeforeRead',
+    'disabledBeforeRead',
+    'stoppedBeforeRead',
+    'revokeBeforeRead',
+    'switchBeforeRead',
+    'cancelAfterRead',
+    'disabledAfterRead',
+    'cancelDuringRead',
+    'cancelPendingDuringRead',
+    'switchDuringRead',
+    'revokeDuringRead',
+    'disabledDuringRead',
+    'errorDuringRead',
+    'replaceDuringRead',
+    'frameDuringRead',
+    'cancelImmediately',
+    'cancelAtReturn',
+    'switchAtReturn',
+    'revokeAtReturn',
+    'disableAtReturn',
+    'disableImmediately',
+    'cancelAfterClick',
     'disabled',
     'expired',
     'incomplete',
@@ -309,11 +341,13 @@ it
   const ipc = new Map<string, (event: unknown, ref: unknown) => unknown>()
   const register = (name: string, fn: (event: unknown, ref: unknown) => unknown) => ipc.set(name, fn)
   let focused = true,
-    enabled = true
+    enabled = true,
+    local = true
+  const status = vi.fn<() => boolean | Promise<boolean>>(() => enabled)
   const close = bindSubmissionReview(paths, { on: register, handle: register }, access, {
-    enabled: () => enabled,
+    enabled: status,
     transport: computerTransport('darwin'),
-    local: (event: unknown) => event === 'main',
+    local: (event: unknown) => local && event === 'main',
     visible,
     pending: () => false,
     focused: () => focused,
@@ -378,12 +412,13 @@ it
     expiresAt: new Date(row.expires).toISOString(),
   } as const
   let clicked = false
+  let published = row
   const source = {
     preview() {
       if (scenario === 'missing') throw Error('STALE_REVIEW')
       if (scenario === 'stale') row.summary += 'changed'
       if (scenario === 'incomplete') row.fields.content = ''
-      return row
+      return published
     },
   }
   const present = route.releasePresenter(
@@ -409,18 +444,114 @@ it
     expect(changed).not.toHaveBeenCalledWith(row.id)
     return
   }
-  const verify = await present(id, plan, decision, signal)
+  const reviewController = new AbortController()
+  const verify = await present(id, plan, decision, AbortSignal.any([signal, reviewController.signal]))
+  if (scenario.endsWith('AtReturn')) {
+    // Invalidate immediately before the asynchronous status probe completes.
+    status.mockReturnValueOnce(true).mockImplementationOnce(async () => {
+      await Promise.resolve()
+      if (scenario === 'cancelAtReturn') reviewController.abort()
+      if (scenario === 'switchAtReturn') {
+        access.viewChanged('other')
+        access.viewChanged(id.session)
+      }
+      if (scenario === 'revokeAtReturn') access.revoke(access.snapshot().grants[0].id)
+      return scenario !== 'disableAtReturn'
+    })
+    expect(await read('main', key)).toBeUndefined()
+    expect(await read('main', key)).toBeUndefined()
+    expect(await verify().catch(() => false)).toBe(false)
+    return
+  }
+  if (scenario.endsWith('DuringRead') || scenario.endsWith('Immediately')) {
+    const gate = Promise.withResolvers<boolean>()
+    if (scenario.endsWith('DuringRead')) status.mockImplementationOnce(() => gate.promise)
+    const result = read('main', key)
+    expect(result).toBeInstanceOf(Promise)
+    if (scenario.startsWith('cancel')) reviewController.abort()
+    if (scenario === 'disableImmediately') enabled = false
+    if (scenario === 'frameDuringRead') local = false
+    if (scenario === 'switchDuringRead') {
+      access.viewChanged('other')
+      access.viewChanged(id.session)
+    }
+    if (scenario === 'revokeDuringRead') access.revoke(access.snapshot().grants[0].id)
+    if (scenario === 'replaceDuringRead') {
+      published = { ...row, id: 'two', fields: { ...row.fields, content: 'second' } }
+      const verifyNext = await present(id, plan, { ...decision, id: 'two' }, signal)
+      changed.mockClear()
+      reviewController.abort()
+      gate.resolve(false)
+      expect(await result).toBeUndefined()
+      expect(await verify().catch(() => false)).toBe(false)
+      const next = { ...key, id: 'two' }
+      expect(await read('main', next)).toMatchObject({ fields: { content: 'second' } })
+      expect(changed).not.toHaveBeenCalled()
+      click('main', key)
+      expect(await verifyNext()).toBe(false)
+      click('main', next)
+      expect(await verifyNext()).toBe(true)
+      expect(await verifyNext()).toBe(false)
+      return
+    }
+    if (scenario === 'cancelPendingDuringRead') {
+      // A slow plugin status process must not hold the IPC request open.
+      expect(await result).toBeUndefined()
+      expect(await verify().catch(() => false)).toBe(false)
+      gate.resolve(true)
+      return
+    }
+    if (scenario === 'errorDuringRead') gate.reject(Error('unavailable'))
+    else gate.resolve(scenario !== 'disabledDuringRead')
+    expect(await result).toBeUndefined()
+    local = enabled = true
+    expect(await read('main', key)).toBeUndefined()
+    expect(await verify().catch(() => false)).toBe(false)
+    return
+  }
+  if (scenario.endsWith('BeforeRead')) {
+    if (scenario === 'cancelBeforeRead') reviewController.abort()
+    if (scenario === 'disabledBeforeRead') enabled = false
+    if (scenario === 'stoppedBeforeRead') access.stop()
+    if (scenario === 'revokeBeforeRead') access.revoke(access.snapshot().grants[0].id)
+    if (scenario === 'switchBeforeRead') {
+      access.viewChanged('other')
+      access.viewChanged(id.session)
+    }
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    const readable = (await read('main', key)) !== undefined
+    expect(await verify().catch(() => false)).toBe(false)
+    expect(readable).toBe(false)
+    return
+  }
   expect(read('frame', key)).toBeUndefined()
   expect(access.samplePreview(key)).toBeUndefined()
   for (const other of [{ session: 'other' }, { id: 'other' }, { summary: 'other' }, { revision: 2 }])
     expect(read('main', { ...key, ...other })).toBeUndefined()
-  const { press } = await preload(
+  const { press, update, displayed, send } = await preload(
     id.session,
     (r) => read('main', r),
     (r) => click('main', r),
     reviewArgument(paths),
   )
   expect(read('main', key)).toBeUndefined()
+  if (scenario === 'cancelAfterRead' || scenario === 'disabledAfterRead') {
+    expect(displayed()).toContain(row.fields.content)
+    changed.mockClear().mockImplementation(update)
+    if (scenario === 'cancelAfterRead') {
+      reviewController.abort()
+      expect(await verify().catch(() => false)).toBe(false)
+    } else enabled = false
+    await vi.waitFor(() => expect(changed).toHaveBeenCalledWith(), {
+      timeout: scenario === 'cancelAfterRead' ? 1000 : 2000,
+    })
+    expect(displayed()).not.toContain(row.fields.content)
+    expect(await read('main', key)).toBeUndefined()
+    press('span')
+    expect(send).not.toHaveBeenCalled()
+    expect(await verify().catch(() => false)).toBe(false)
+    return
+  }
   click('frame', key)
   click('main', { ...key, revision: 2 })
   focused = false
@@ -430,6 +561,7 @@ it
   press('span')
   press('span')
   clicked = true
+  if (scenario === 'cancelAfterClick') reviewController.abort()
   if (scenario === 'revoke') access.revoke(access.snapshot().grants[0].id)
   if (scenario === 'switch') {
     access.viewChanged('different')

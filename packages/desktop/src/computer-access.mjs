@@ -1,7 +1,7 @@
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto'
 import { existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { releaseReview, submissionPreview } from './submission-preview.mjs'
+import { previewWatches, releaseReview, submissionPreview } from './submission-preview.mjs'
 
 function check(ok) {
   if (!ok) throw Error('Invalid desktop authorization')
@@ -417,6 +417,7 @@ export function computerAccess(home, storage, settings, ask, visible, changed = 
     // Only the matching, still-visible request can be redeemed. A forwarded
     // public key by itself is never authority for an application decision.
     const decisions = new Map()
+    const watches = previewWatches()
     function connected(client) {
       connections.add(client)
       const lifetime = new AbortController()
@@ -457,7 +458,7 @@ export function computerAccess(home, storage, settings, ask, visible, changed = 
         )
       }
       client.setEncoding('utf8')
-      client.on('data', async (chunk) => {
+      client.on('data', async function receive(chunk) {
         try {
           data += chunk
           check(data.length < 256 * 1024)
@@ -571,6 +572,11 @@ export function computerAccess(home, storage, settings, ask, visible, changed = 
             return
           }
           check(req.token === token)
+          if (releaseEnabled && req.previewWatch === true && endpoint.kind === 'macos-unix') {
+            client.off('data', receive)
+            watches.register(client)
+            return
+          }
           if (typeof req.viewer === 'string') {
             const view = views.get(req.viewer)
             views.delete(req.viewer)
@@ -653,7 +659,7 @@ export function computerAccess(home, storage, settings, ask, visible, changed = 
               const application = result.reviewApplication()
               check(application)
               const currentView = (session) => handoffViews.get(client) === viewer && visible(session, true)
-              return releaseReview(req, application, currentView, changed, enabled, client)
+              return releaseReview(req, application, currentView, changed, enabled, client, watches)
             }
             lifetime.signal.addEventListener(
               'abort',
@@ -730,7 +736,7 @@ export function computerAccess(home, storage, settings, ask, visible, changed = 
       views.set(proof, { session, selection, until: now + 5000 })
       return proof
     },
-    reviewPreview: (ref) => review?.read(ref),
+    reviewPreview: (ref, current) => review?.read(ref, current),
     reviewClick: (ref) => review?.witness(ref) === true,
     samplePreview(ref) {
       if (sample && !sample.client.destroyed) return sample.preview.read(ref)
