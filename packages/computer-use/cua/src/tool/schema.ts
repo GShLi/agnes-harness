@@ -20,7 +20,23 @@ const drag = { ...input, button, durationMs: integer(1, 2000), modifiers: Type.O
 const wait = { after: ref, timeoutMs: integer(1, 5000) }
 const point = (maximum: number) => Type.Array(integer(0, maximum), { minItems: 2, maxItems: 2 })
 
-function catalog(vision: boolean): Record<Action, TProperties[]> {
+type Dialect = 'draft-07' | '2020-12'
+
+function locateSchema(dialect: Dialect) {
+  const positions = [integer(0, 65535), integer(1, 65536), integer(0, 65536), integer(0, 65536)]
+  const tuple = Type.Optional(Type.Tuple(positions))
+  if (dialect === 'draft-07') return tuple
+
+  // Core retains TypeBox's tuple metadata (including non-enumerable properties).
+  // Provider JSON uses prefixItems for the very same positions. The tuple's
+  // minItems and maxItems already enforce exact length in both dialects.
+  Object.defineProperty(tuple, 'items', { enumerable: false })
+  delete tuple.additionalItems
+  tuple.prefixItems = positions
+  return tuple
+}
+
+function catalog(vision: boolean, dialect: Dialect = 'draft-07'): Record<Action, TProperties[]> {
   const planes = [
     { fields: { ...target, space: Type.Literal('relative'), observation: ref }, point: point(999) },
     ...(vision
@@ -59,9 +75,7 @@ function catalog(vision: boolean): Record<Action, TProperties[]> {
         mode: Type.Literal('ax'),
         ...tree,
         includeMenu: Type.Optional(Type.Boolean()),
-        locate: Type.Optional(
-          Type.Tuple([integer(0, 65535), integer(1, 65536), integer(0, 65536), integer(0, 65536)]),
-        ),
+        locate: locateSchema(dialect),
       },
       ...(vision
         ? [
@@ -168,7 +182,7 @@ const queryControls = [
 
 // Providers require an object at the root. Keep the discriminated union one
 // level below it so unrelated action fields never share a property list.
-export function macActions(view: View = 'text') {
+export function macActions(view: View = 'text', dialect: Dialect = 'draft-07') {
   const background = { interaction: Type.Literal('background') }
   const delta = Type.Union([integer(-10, -1), integer(1, 10)])
   const scroll = {
@@ -179,7 +193,7 @@ export function macActions(view: View = 'text') {
     space: Type.Literal('relative'),
     point: point(999),
   }
-  const shared = catalog(view === 'vision')
+  const shared = catalog(view === 'vision', dialect)
   const supported = [
     'capabilities',
     'capture',
@@ -265,12 +279,12 @@ export function macActions(view: View = 'text') {
   ])
 }
 
-export function macModelSchema(view: View = 'text'): TSchema {
-  return closed({ request: macActions(view) })
+export function macModelSchema(view: View = 'text', dialect: Dialect = '2020-12'): TSchema {
+  return closed({ request: macActions(view, dialect) })
 }
 
 // Existing conversations may still use the original flat arguments. Keep
 // those exact variants executable, but advertise only the new representation.
-export function macToolSchema(view: View = 'vision'): TSchema {
-  return Type.Union([macModelSchema(view), ...macActions(view).anyOf], { type: 'object' })
+export function macToolSchema(view: View = 'vision', dialect: Dialect = '2020-12'): TSchema {
+  return Type.Union([macModelSchema(view, dialect), ...macActions(view, dialect).anyOf], { type: 'object' })
 }

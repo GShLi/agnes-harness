@@ -14,11 +14,15 @@ import {
   hashDirectory,
   OPTIONAL_BUNDLED_PACKAGES,
 } from '@agnes/package-manager'
+import { validateAgainst } from '@agnes/protocol'
+import { Ajv2020 } from 'ajv/dist/2020.js'
+import { Ajv } from 'ajv/dist/ajv.js'
 import { build } from 'esbuild'
 import { afterEach, expect, it, vi } from 'vitest'
 import { verifyPresentation } from '../../../tools/presentation-build.mjs'
 import { copyBundledExamples, copyBundledPlugins } from '../tools/build-local.js'
 import { copyExamplePayload } from '../tools/example-payload.js'
+import { compileMacChat } from './fixtures/mac-chat-schema.js'
 
 const roots: string[] = []
 afterEach(async () => {
@@ -121,6 +125,58 @@ it.each([
   expect(await readFile(new URL('../sea/build.mjs', import.meta.url), 'utf8')).toContain("'bundled-plugins'")
 })
 
+function checkMacSchemas(tool: ToolDef, legacy: ToolDef, pixels: boolean) {
+  const launch = { action: 'launch_app', app: 'a', newInstance: true, interaction: 'background' }
+  const capture = { action: 'capture', mode: 'ax', target: 't' }
+  const valid = [
+    [0, 1, 0, 0],
+    [65535, 65536, 65536, 65536],
+    [4, 2, 1, 0],
+  ]
+  const base: unknown[] = [0, 1, 0, 0]
+  const invalid = [
+    [],
+    [0, 1, 0],
+    [0, 1, 0, 0, 0],
+    ...[65535, 65536, 65536, 65536].flatMap((max, i) =>
+      [i === 1 ? 0 : -1, max + 1, 1.5, true, '1'].map((value) => base.with(i, value)),
+    ),
+  ]
+  for (const field of ['modelParameters', 'parameters'] as const) {
+    const schema = tool[field]
+    if (!schema) throw Error('Missing schema')
+    const json = JSON.parse(JSON.stringify(schema))
+    const old = JSON.parse(JSON.stringify(legacy[field]))
+    const current = new Ajv2020({ strict: false }).compile(json)
+    const previous = new Ajv({ strict: false }).compile(old)
+    const model = field === 'parameters' ? json.anyOf[0] : json
+    const branches: { properties: { action: { const: string } } }[] = model.properties.request.anyOf
+    expect(new Set(branches.map((branch) => branch.properties.action.const)).size).toBe(24)
+    const check = (request: unknown, expected: boolean) => {
+      for (const args of [{ request }, request]) {
+        const allowed = expected && (args !== request || field === 'parameters')
+        const label = `${field} ${JSON.stringify(args)}`
+        expect(current(args), label).toBe(allowed)
+        expect(previous(args), label).toBe(allowed)
+        expect(validateAgainst(schema, args).ok, label).toBe(allowed)
+      }
+    }
+    for (const locate of valid) check({ ...capture, locate }, true)
+    for (const locate of invalid) check({ ...capture, locate }, false)
+    check({ ...capture, locate: valid[0], extra: true }, false)
+    check({ ...capture, mode: 'vision' }, pixels)
+    check({ ...capture, mode: 'som', locate: valid[0] }, false)
+    check(launch, true)
+    check({ ...launch, newInstance: false }, false)
+    check({ ...launch, interaction: 'focus' }, false)
+  }
+  expect(tool.classify?.({ request: launch })).toMatchObject({
+    isReadOnly: false,
+    requiresApproval: 'destructive',
+    replay: 'never',
+  })
+}
+
 it.each([false, true])('registers the packaged computer tool (paired Mac: %s)', async (paired) => {
   const root = await mkdtemp(join(tmpdir(), 'agnes-computer-delivery-'))
   roots.push(root)
@@ -169,11 +225,16 @@ it.each([false, true])('registers the packaged computer tool (paired Mac: %s)', 
   for (const tool of [text, vision]) register(new ToolRegistry(), tool)
   const read = { request: { action: 'list_apps' } }
   const registered = registry.resolve('computer_use')
+  if (!registered) throw new Error('Missing registered tool')
   if (!paired) {
-    expect(registered?.classify?.(read.request)).toMatchObject({ isReadOnly: true })
-    expect(() => registered?.classify?.(read)).toThrow('INVALID_REQUEST')
+    expect(registered.classify?.(read.request)).toMatchObject({ isReadOnly: true })
+    expect(() => registered.classify?.(read)).toThrow('INVALID_REQUEST')
     return
   }
+  checkMacSchemas(text, createToolDefinition('text', 'draft-07'), false)
+  const legacyVision = createToolDefinition('vision', 'draft-07')
+  checkMacSchemas(vision, legacyVision, true)
+  checkMacSchemas(registered, legacyVision, true)
   const navigation = {
     action: 'key',
     interaction: 'focus',
@@ -192,7 +253,7 @@ it.each([false, true])('registers the packaged computer tool (paired Mac: %s)', 
   const capture = { request: { action: 'capture', mode: 'vision', target: 't', maxEdge: 1456 } }
   expect(() => text.classify?.(capture)).toThrow('INVALID_REQUEST')
   expect(vision.classify?.(capture)).toMatchObject({ isReadOnly: true })
-  expect(registered?.classify?.(capture)).toMatchObject({ isReadOnly: true })
+  expect(registered.classify?.(capture)).toMatchObject({ isReadOnly: true })
   const provider = fakeProvider([toolTurn('computer_use', read)])
   const { session } = await openSession({
     registry,
@@ -206,6 +267,9 @@ it.each([false, true])('registers the packaged computer tool (paired Mac: %s)', 
   expect(provider.requests[0]?.tools.map((tool) => tool.name)).toEqual(['computer_use'])
   // Only the JSON schema crosses the model boundary, without TypeBox symbols.
   expect(provider.requests[0]?.tools[0]?.parameters).toEqual(structuredClone(text.modelParameters))
+  const disclosed = provider.requests[0]?.tools[0]
+  if (!disclosed) throw new Error('Missing chat tool')
+  compileMacChat(JSON.parse(JSON.stringify(disclosed)))
   const write = { request: { action: 'invoke', target: 't', observation: 'o', element: 'e' } }
   for (const args of [read, write]) {
     await expect(session.invokeTool('computer_use', args, { depth: 1 })).rejects.toMatchObject({
