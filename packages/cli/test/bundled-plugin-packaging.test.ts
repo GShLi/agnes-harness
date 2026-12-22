@@ -3,6 +3,9 @@ import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:f
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { type ActionReviewPort, ToolRegistry } from '@agnes/core'
+import { actor, fakeProvider, fakeSeams, openSession, toolTurn } from '@agnes/core/testkit'
+import { checkToolDef, type ToolDef } from '@agnes/extension-api'
 import {
   BUNDLED_EXAMPLES,
   BUNDLED_PLUGIN_DIGESTS,
@@ -12,7 +15,7 @@ import {
   OPTIONAL_BUNDLED_PACKAGES,
 } from '@agnes/package-manager'
 import { build } from 'esbuild'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { verifyPresentation } from '../../../tools/presentation-build.mjs'
 import { copyBundledExamples, copyBundledPlugins } from '../tools/build-local.js'
 import { copyExamplePayload } from '../tools/example-payload.js'
@@ -116,6 +119,88 @@ it.each([
     expect.arrayContaining(['dist/local/bundled-plugins', 'dist/sea/bundled-plugins']),
   )
   expect(await readFile(new URL('../sea/build.mjs', import.meta.url), 'utf8')).toContain("'bundled-plugins'")
+})
+
+it.each([false, true])('registers the packaged computer tool (paired Mac: %s)', async (paired) => {
+  const root = await mkdtemp(join(tmpdir(), 'agnes-computer-delivery-'))
+  roots.push(root)
+  await copyBundledPlugins(root, '0.0.0', paired)
+  const entry = join(root, 'bundled-plugins', 'computer-use', 'index.mjs')
+  const { main, createToolDefinition } = await import(pathToFileURL(entry).href)
+  const text: ToolDef = createToolDefinition('text')
+  const vision: ToolDef = createToolDefinition('vision')
+  const reviewed: unknown[] = []
+  const unexpected = vi.fn((): never => {
+    throw new Error('No approval or dispatch expected')
+  })
+  const actionReview: ActionReviewPort = {
+    generation: 'g',
+    instanceId: 'i',
+    integrity: 'digest',
+    textModelParameters: () => text.modelParameters ?? text.parameters,
+    async prepare(_, args) {
+      reviewed.push(args)
+      return { kind: 'deny', code: 'DENIED' }
+    },
+    recheck: unexpected,
+    commitCheck: unexpected,
+    issuePermit: unexpected,
+    invocation: unexpected,
+  }
+  function register(registry: ToolRegistry, tool: ToolDef) {
+    expect(checkToolDef(tool, { prefix: '' })).toEqual({ ok: true })
+    registry.add(tool, {
+      source: 'test/desktop',
+      packageIdentity: '@agnes/computer-use',
+      packageVersion: '1',
+      trust: 'trusted',
+      executionDomain: 'host-native-action',
+      actionReview,
+    })
+  }
+  const registry = new ToolRegistry()
+  const resources: string[] = []
+  await main.apply({
+    profileRuntime: { register: ({ id }: { id: string }) => resources.push(id) },
+    tools: { register: (tool: ToolDef) => register(registry, tool) },
+  })
+  expect(resources).toEqual(['aghdesktop'])
+  expect(registry.list().map((tool) => tool.name)).toEqual(['computer_use'])
+  for (const tool of [text, vision]) register(new ToolRegistry(), tool)
+  const read = { request: { action: 'list_apps' } }
+  const registered = registry.resolve('computer_use')
+  if (!paired) {
+    expect(registered?.classify?.(read.request)).toMatchObject({ isReadOnly: true })
+    expect(() => registered?.classify?.(read)).toThrow('INVALID_REQUEST')
+    return
+  }
+  const capture = { request: { action: 'capture', mode: 'vision', target: 't', maxEdge: 1456 } }
+  expect(() => text.classify?.(capture)).toThrow('INVALID_REQUEST')
+  expect(vision.classify?.(capture)).toMatchObject({ isReadOnly: true })
+  expect(registered?.classify?.(capture)).toMatchObject({ isReadOnly: true })
+  const provider = fakeProvider([toolTurn('computer_use', read)])
+  const { session } = await openSession({
+    registry,
+    provider,
+    seams: fakeSeams({ approval: { ask: unexpected } }),
+    hostToolDispatch: { dispatch: unexpected },
+  })
+  await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'List apps' }] })
+  await session.acceptInput()
+  expect(await session.runInference()).toEqual({ phase: 'tools' })
+  expect(provider.requests[0]?.tools.map((tool) => tool.name)).toEqual(['computer_use'])
+  // Only the JSON schema crosses the model boundary, without TypeBox symbols.
+  expect(provider.requests[0]?.tools[0]?.parameters).toEqual(structuredClone(text.modelParameters))
+  const write = { request: { action: 'invoke', target: 't', observation: 'o', element: 'e' } }
+  for (const args of [read, write]) {
+    await expect(session.invokeTool('computer_use', args, { depth: 1 })).rejects.toMatchObject({
+      code: 'TOOL_NOT_FOUND',
+    })
+  }
+  expect(reviewed).toEqual([])
+  await session.runToolsPhase()
+  expect(reviewed).toEqual([read])
+  expect(unexpected).not.toHaveBeenCalled()
 })
 
 it('ships the optional Jev loop payload with a bundle generated from loop-jev', async () => {
