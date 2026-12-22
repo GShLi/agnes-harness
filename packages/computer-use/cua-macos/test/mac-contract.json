@@ -226,6 +226,180 @@
       "target": "t",
       "element": "e",
       "observation": "o",
+      "key": "ArrowUp",
+      "modifiers": ["meta"],
+      "interaction": "focus"
+    },
+    { "ArrowUp": 1, "ArrowDown": 1, "meta": 1, "shift": 1 }
+  ],
+  [
+    "prepare",
+    {
+      "action": "key",
+      "target": "t",
+      "element": "e",
+      "observation": "o",
+      "key": "ArrowUp",
+      "modifiers": ["meta", "shift"],
+      "interaction": "focus"
+    },
+    { "ArrowUp": 1, "ArrowDown": 1, "meta": 1, "shift": 1 }
+  ],
+  [
+    "prepare",
+    {
+      "action": "key",
+      "target": "t",
+      "element": "e",
+      "observation": "o",
+      "key": "ArrowDown",
+      "modifiers": ["meta"],
+      "interaction": "focus"
+    },
+    { "ArrowUp": 1, "ArrowDown": 1, "meta": 1, "shift": 1 }
+  ],
+  [
+    "prepare",
+    {
+      "action": "key",
+      "target": "t",
+      "element": "e",
+      "observation": "o",
+      "key": "ArrowDown",
+      "modifiers": ["meta", "shift"],
+      "interaction": "focus"
+    },
+    { "ArrowUp": 1, "ArrowDown": 1, "meta": 1, "shift": 1 }
+  ],
+  [
+    "deny",
+    {
+      "action": "key",
+      "target": "t",
+      "element": "e",
+      "observation": "o",
+      "key": "ArrowUp",
+      "modifiers": [],
+      "interaction": "focus"
+    }
+  ],
+  [
+    "deny",
+    {
+      "action": "key",
+      "target": "t",
+      "element": "e",
+      "observation": "o",
+      "key": "ArrowUp",
+      "modifiers": ["shift"],
+      "interaction": "focus"
+    }
+  ],
+  [
+    "deny",
+    {
+      "action": "key",
+      "target": "t",
+      "element": "e",
+      "observation": "o",
+      "key": "ArrowUp",
+      "modifiers": ["ctrl"],
+      "interaction": "focus"
+    }
+  ],
+  [
+    "deny",
+    {
+      "action": "key",
+      "target": "t",
+      "element": "e",
+      "observation": "o",
+      "key": "ArrowUp",
+      "modifiers": ["meta", "meta"],
+      "interaction": "focus"
+    }
+  ],
+  [
+    "deny",
+    {
+      "action": "key",
+      "target": "t",
+      "element": "e",
+      "observation": "o",
+      "key": "ArrowUp",
+      "modifiers": ["meta", "alt"],
+      "interaction": "focus"
+    }
+  ],
+  [
+    "deny",
+    {
+      "action": "key",
+      "target": "t",
+      "element": "e",
+      "observation": "o",
+      "key": "ArrowUp",
+      "modifiers": ["meta", "shift", "ctrl"],
+      "interaction": "focus"
+    }
+  ],
+  [
+    "deny",
+    {
+      "action": "key",
+      "target": "t",
+      "element": "e",
+      "observation": "o",
+      "key": "ArrowDown",
+      "modifiers": ["meta"],
+      "interaction": "background"
+    }
+  ],
+  [
+    "deny",
+    {
+      "action": "key",
+      "target": "t",
+      "element": "e",
+      "observation": "o",
+      "key": "ArrowDown",
+      "modifiers": ["meta"],
+      "interaction": "system_input"
+    }
+  ],
+  [
+    "deny",
+    {
+      "action": "key",
+      "target": "t",
+      "element": "e",
+      "observation": "o",
+      "key": "ArrowDown",
+      "modifiers": ["meta"],
+      "interaction": "focus",
+      "holdMs": 1
+    }
+  ],
+  [
+    "deny",
+    {
+      "action": "key",
+      "target": "t",
+      "element": "e",
+      "observation": "o",
+      "key": "ArrowDown",
+      "modifiers": ["meta"],
+      "interaction": "focus",
+      "phase": "down"
+    }
+  ],
+  [
+    "prepare",
+    {
+      "action": "key",
+      "target": "t",
+      "element": "e",
+      "observation": "o",
       "key": "ArrowRight",
       "modifiers": [],
       "interaction": "focus"

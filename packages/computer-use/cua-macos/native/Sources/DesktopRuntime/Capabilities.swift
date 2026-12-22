@@ -15,6 +15,17 @@ struct CapabilityEpoch {
 }
 
 enum MacCapability {
+  static func navigation(up: [String], down: [String], reason: String?, observation: String?) -> Object {
+    let elements = Array(Set(up + down)).sorted()
+    var result = row("key", "AXSelectedTextRange",
+      reason: reason ?? (elements.count == 1 && observation != nil ? nil : "NO_MATCHING_CONTROL"),
+      elements: elements, observation: observation)
+    result["way"] = "focus"
+    result["limits"] = ["ArrowUp": up.isEmpty ? 0 : 1, "ArrowDown": down.isEmpty ? 0 : 1,
+                        "meta": 1, "shift": 1]
+    return result
+  }
+
   static func row(
     _ action: String, _ mechanism: String, variant: String? = nil, reason: String? = nil,
     elements: [String]? = nil, observation: String? = nil, history: Bool = false
@@ -205,6 +216,11 @@ extension Desktop {
     }
     items.append(keyboard("AXSelectedTextRange", controls["metaA"] ?? []))
     if authorizedDesktop && access.pressMarker != nil {
+      if !ownedSample && !needsCreatedEditor {
+        items.append(MacCapability.navigation(
+          up: controls["ArrowUp"] ?? [], down: controls["ArrowDown"] ?? [],
+          reason: blocked ?? missing, observation: obs?.id))
+      }
       var left = controls["ArrowLeft"] ?? []
       var right = controls["ArrowRight"] ?? []
       if blocked == nil, missing == nil, let obs, !left.isEmpty || !right.isEmpty {
@@ -296,6 +312,11 @@ extension Observation {
         allow("select_text")
         if el.insertionPoint != nil {
           if (try? KeyboardPlan(.selectAll, el, self)) != nil { allow("metaA") }
+          for end in [false, true] {
+            if (try? KeyboardPlan(.document(end: end, shift: false), el, self)) != nil {
+              allow(end ? "ArrowDown" : "ArrowUp")
+            }
+          }
           for right in [false, true] {
             let move = Shortcut.move(right: right, shift: false, hold: 1)
             if (try? KeyboardPlan(move, el, self)) != nil {

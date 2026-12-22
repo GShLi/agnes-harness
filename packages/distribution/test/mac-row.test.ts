@@ -397,6 +397,34 @@ it('matches the shared Swift capability limits', async () => {
     },
   )
   expect(new Set(summary.items.map((item) => item.action))).toEqual(actions)
+  const navigation = summary.items.find((item) => item.limits.ArrowUp === 1)
+  expect(navigation).toMatchObject({
+    action: 'key',
+    way: 'focus',
+    mechanism: 'AXSelectedTextRange',
+    canExecute: false,
+  })
+  if (!navigation) throw new Error('missing document navigation')
+  for (const desktop of [false, true]) {
+    const supported = { ...navigation, observation: 'one', elements: ['body'], canExecute: true }
+    const { items } = macCapabilities(
+      { ...summary, items: [{ ...supported, status: 'supported', reason: undefined }] },
+      { screen: true, accessibility: true, locked: false, helperBuild: 'fixture' },
+      {
+        generation: 'test',
+        target: 'doc',
+        vision: false,
+        desktop,
+        writesAllowed: true,
+        requiresReview: () => false,
+        drafts: macInput(),
+      },
+    )
+    expect(items.find((item) => item.action === 'key')).toMatchObject({
+      canExecute: desktop,
+      canRequest: desktop,
+    })
+  }
   for (const [, request, limits] of data) {
     if (limits)
       expect(

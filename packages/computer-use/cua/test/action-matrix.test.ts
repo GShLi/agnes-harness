@@ -411,6 +411,10 @@ it.each(['text', 'vision'] as const)(
       holdMs: 1000,
     })
     await run({ ...field, interaction: 'focus', action: 'key', key: 'ArrowRight', modifiers: [] })
+    for (const key of ['ArrowUp', 'ArrowDown']) {
+      await run({ ...field, interaction: 'focus', action: 'key', key, modifiers: ['meta'] })
+      await run({ ...field, interaction: 'focus', action: 'key', key, modifiers: ['meta', 'shift'] })
+    }
     const from = { element: button.element },
       to = { element: field.element }
     await run({ ...button, interaction, action: 'click', button: 'left', count: 1 })

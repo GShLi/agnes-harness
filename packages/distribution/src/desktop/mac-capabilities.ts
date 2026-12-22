@@ -154,6 +154,16 @@ function catalog(vision: boolean): Capability[] {
             {
               ...common,
               action,
+              mechanism: 'AXSelectedTextRange',
+              way: 'focus',
+              limits: { ArrowUp: 1, ArrowDown: 1, meta: 1, shift: 1 },
+            },
+            'TARGET_REQUIRED',
+          ),
+          blocked(
+            {
+              ...common,
+              action,
               mechanism: 'CGEventToPid',
               way: 'focus',
               limits: { ArrowLeft: 1, ArrowRight: 1, shift: 1, holdMs: 1000 },
@@ -208,6 +218,7 @@ export function macCapabilities(
   const items = rows.map((c): Capability => {
     if (c.action === 'capabilities') return c
     if (c.action === 'paste' && (!desktop || !context.clipboard)) return blocked(c, 'BLOCKED', false)
+    if (target && !desktop && c.action === 'key' && c.way === 'focus') return blocked(c, 'BLOCKED', false)
     if (c.mechanism === 'CGEventToPid' && c.action !== 'key') {
       if (target && !desktop) return blocked(c, 'BLOCKED', false)
       if (!vision) {

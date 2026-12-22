@@ -712,7 +712,9 @@ async function connect(scope: Scope, signal: AbortSignal) {
                           ? '将选中窗口切换到前台'
                           : r.subject.effects.includes('key')
                             ? r.plan.mechanism === 'AXSelectedTextRange'
-                              ? '全选已聚焦编辑区的文字'
+                              ? r.plan.way === 'focus'
+                                ? '在当前本地文稿中移到文首或文末，或扩选到该位置'
+                                : '全选已聚焦编辑区的文字'
                               : r.plan.mechanism === 'CGEventToPid'
                                 ? '在前台编辑区移动光标或扩展选区'
                                 : '在选中窗口新建文档'

@@ -18,7 +18,10 @@ struct DevicePlan {
   let scroll: ScrollTarget?
   let keyboard: KeyboardPlan?
   var pointer: PointerPlan? = nil
-  var way: String { action == "paste" || mechanism == "CGEventToPid" ? "focus" : "background" }
+  var way: String {
+    action == "paste" || mechanism == "CGEventToPid" || keyboard?.shortcut?.navigatesDocument == true
+      ? "focus" : "background"
+  }
 
   var submission: Submission? {
     guard pointer == nil, let draft = observation.submission, draft.element.id == request["element"] as? String,
@@ -134,6 +137,10 @@ extension Desktop {
         creation = try NewDocument(el, shortcut: true)
       } else {
         try demand(el.selectable && !obs.restrictedWrite)
+        if shortcut.navigatesDocument {
+          try access.requireControl()
+          try demand(authorizedDesktop && !ownedSample && !needsCreatedEditor && access.pressMarker != nil)
+        }
         if case .move = shortcut { try demand(authorizedDesktop && access.pressMarker != nil) }
       }
       keyboard = try KeyboardPlan(shortcut, el, obs)
@@ -351,6 +358,11 @@ extension Desktop {
         if plan.action == "set_value" && plan.request["textRef"] == nil {
           return try el.setScalar(plan.request, beforeSend: beforeSend)
         }
+        if let keyboard = plan.keyboard, keyboard.shortcut?.navigatesDocument == true {
+          keyResult = keyboard.navigate(
+            el, plan: plan, action: actionID, activity: dispatchActivity, beforeSend: beforeSend)
+          return keyResult == .completed
+        }
         if let command = el.catalog.command {
           return try el.executeCommand(command, beforeSend: beforeSend)
         }
@@ -394,6 +406,9 @@ extension Desktop {
     }
     let verified = try access.dispatch(
       lease, epoch: plan.epoch, action: actionID, activity: activity, body: send)
+    if plan.keyboard?.shortcut?.navigatesDocument == true && keyResult == .refused {
+      return stopped("STALE_TARGET", "reobserve")
+    }
     if plan.action == "paste" || plan.mechanism == "CGEventToPid" {
       if keyResult == .refused {
         return plan.action == "paste" ? stopped("UNAVAILABLE", "stop") : stopped("STALE_TARGET", "reobserve")
