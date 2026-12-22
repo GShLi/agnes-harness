@@ -257,6 +257,7 @@ function focusWorkbench() {
       additionalArguments: [
         `--agh-desktop-origin=${origin}`,
         ...(windowConfig.control ? ['--agh-control'] : []),
+        ...(windowConfig.sampleReview ? ['--agh-sample-review'] : []),
       ],
     },
   })
@@ -408,7 +409,12 @@ async function installComputerAccess(paths, origin, transport) {
   )
   const controller = computerUseController(paths, dialog, app.getLocale().startsWith('zh'), access)
   await controller.defaults().catch(() => console.warn('Could not stage Computer Use. Retry from Plugins.'))
-  const close = access.listen(controller.enabled, transport)
+  if (paths.macDevelopment) {
+    ipcMain.on('agh:control:sample-click', (event, session, decision) => {
+      if (local(event) && mainWindow.isFocused() && !pending) access.sampleClick(session, decision)
+    })
+  }
+  const close = access.listen(controller.enabled, transport, paths.macDevelopment === true)
   app.on('browser-window-created', (_event, window) => {
     window.once('closed', () => {
       if (!mainWindow || mainWindow === window) controller.cancelGuide()
@@ -468,6 +474,7 @@ async function launch() {
   const transport = computerTransport(process.platform) // guards-allow-platform: select a supported native control transport.
   if (transport && (paths.macDevelopment || paths.macRelease)) {
     windowConfig.control = true
+    windowConfig.sampleReview = paths.macDevelopment === true
     await installComputerAccess(paths, origin, transport)
   }
   if (!shuttingDown) focusWorkbench()

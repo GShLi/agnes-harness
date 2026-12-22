@@ -39,6 +39,7 @@ final class Desktop {
   let instance = ref()
   let label: String
   let ownedSample: Bool
+  let sampleStep: Bool
   let model: Bool
   let authorizedDesktop: Bool
   // The interactive CLI itself requires typing commands between reads.
@@ -59,7 +60,7 @@ final class Desktop {
   var captures = [ContinuousClock.Instant]()
   init(
     process: ProcessRef, ownedSample: Bool, build: String, access: SessionFence, key: SymmetricKey,
-    model: Bool = false, authorizedDesktop: Bool = false, app: String = ref()
+    model: Bool = false, authorizedDesktop: Bool = false, sampleStep: Bool = false, app: String = ref()
   )
     throws
   {
@@ -67,6 +68,7 @@ final class Desktop {
     self.process = process
     self.label = short(try process.validate().localizedName ?? process.bundle)
     self.ownedSample = ownedSample
+    self.sampleStep = sampleStep
     self.model = model
     self.authorizedDesktop = authorizedDesktop
     self.build = build

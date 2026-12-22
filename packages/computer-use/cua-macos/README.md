@@ -235,13 +235,15 @@ export AGH_HOME="$HOME/.agh-mac-cua"
 | 提交快捷键、粘贴 | 当前 Mac 动作集拒绝。后续执行器需重新核对实际后果与输入权限 |
 | 查证 | 原租约、原窗口、原控件只读一次。只关联同一动作、效果、操作、消息标识与基线后的唯一记录 |
 
+Sample B 的 Host 路径固定使用 step。调试 Desktop 必须启用电脑控制并显示当前本机会话。在内置审批卡上左击一次“允许一次”，无需额外弹窗。隔离预加载脚本记录该次决定，Host 仅在 Core 提供相同决定 ID 时消费一次。Helper 经独立连接验证 Desktop 进程，只接受从计划生成以来唯一一次送达该进程的左击，派发和原窗口核验使用同一计数。无来源、错误决定、键盘确认、额外输入或撤权均不能凭该点击继续。直接 Helper 的 app 测试不覆盖这个流程。
+
 AX 投递不代表接收成功。`receipt.business` 为 `confirmed` 表示隔离接收端已接受，不能推断已读。`local_echo` 仅表示本地显示，`unverified` 表示未核实。只有明确终拒且不会延迟生效才能报告 `not_applied`。回执丢失时，业务证据不会解除清理隔离。断线、接管、锁屏或撤权后停止查证，不切换方式补发。
 
 私有观测扩展使用已有协议的 `capture` 和 `list_actions`，仅供 Host 校验，不改变模型参数。契约摘要变化后须成套重建 Helper 和 Host。可在仓库根目录运行以下隔离回归，无需登录。
 
 ```sh
-mise exec -- node tools/toolchain/run.mjs exec vitest run packages/distribution/test/mac-submission-row.test.ts packages/distribution/src/desktop/mac-submission.test.ts packages/computer-use/cua-contract/test/wire.test.ts --maxWorkers=1
-swift test --package-path packages/computer-use/cua-macos/native --scratch-path "$(mktemp -d)" --filter SubmissionTests
+mise exec -- node tools/toolchain/run.mjs exec vitest run packages/distribution/test/mac-submission-row.test.ts packages/distribution/test/mac-sample-review.test.ts packages/distribution/src/desktop/mac-submission.test.ts packages/computer-use/cua-contract/test/wire.test.ts --maxWorkers=1
+swift test --package-path packages/computer-use/cua-macos/native --scratch-path "$(mktemp -d)" --filter 'SubmissionTests|SubmissionActivityTests'
 ```
 
 Host 用例使用模拟设备。Swift 用例在进程内操作真实 AppKit 按钮。已获辅助功能和屏幕录制权限的隔离 Mac 可另行运行 `desktop.e2e.test.ts` 的双窗验收（需已暂存的 debug 构建和 `AGH_CUA_MACOS_LIVE=1`）。

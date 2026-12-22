@@ -331,10 +331,10 @@ async function connect(scope: Scope, signal: AbortSignal) {
   const { id, profile, origin, identity } = scope
   const { generation, instanceId } = identity
   check(origin.mountIdentity)
-  const desktop =
-    scope.sample || scope.summary
-      ? undefined
-      : macApproval(scope.home, id, scope.query, identity.integrity, scope.stop)
+  const route = scope.summary
+    ? undefined
+    : macApproval(scope.home, id, scope.query, identity.integrity, scope.stop)
+  const desktop = scope.sample ? undefined : route
   if (!scope.summary && scope.payload.channel === 'release' && !desktop) throw Error('DESKTOP_UNAVAILABLE')
   const { verified, release, inspect } = await acquireMacDevice(scope.payload, signal, scope.summary)
   const owner: Call = {
@@ -353,7 +353,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
   }
   let live = true
   let app: string | undefined
-  const current = () => live && scope.current() && (!desktop || desktop.current())
+  const current = () => live && scope.current() && (!route || route.current())
   const allowed = (value: string) => current() && app === value
   let stopped = false
   const installation = (value: string) => !!desktop && stopped && allowed(value)
@@ -452,6 +452,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
       confirmExit()
       scope.stop()
     }
+    const sampleReview = scope.sample ? await route?.watchSample(signal) : undefined
     const provider = scope.summary
       ? undefined
       : createProvider(
@@ -471,7 +472,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
             desktop
               ? { kind: 'desktop', approve: desktop.approve, onExit }
               : scope.sample
-                ? { kind: 'sample', onExit }
+                ? { kind: 'sample', onExit, ...(sampleReview ? { review: sampleReview } : {}) }
                 : { kind: 'model', onExit },
           ),
         )
@@ -613,8 +614,12 @@ async function connect(scope: Scope, signal: AbortSignal) {
           }
         },
         async prepare(call, request, signal) {
-          if (request.action !== 'get_app' || !request.ensureRunning)
-            return runtime.prepare(call, request, signal)
+          if (request.action !== 'get_app' || !request.ensureRunning) {
+            const ready = await runtime.prepare(call, request, signal)
+            if (scope.sample && !sampleReview && ready.kind === 'write' && ready.approval === 'outward_once')
+              return { kind: 'deny', code: 'PAIRING_REQUIRED' }
+            return ready
+          }
           if (!allowed(request.app) || !lane) return { kind: 'deny', code: 'STALE_TARGET' }
           // A live process is always selected by a read. Never convert a
           // failure of that read into permission to open a different process.
@@ -661,7 +666,14 @@ async function connect(scope: Scope, signal: AbortSignal) {
         }
       },
       current: bindings.current,
-      issue: bindings.issue,
+      async issue(call, proof, signal) {
+        if (scope.sample && proof.kind === 'write' && proof.approval === 'outward_once') {
+          check(sampleReview && route && proof.decisionId && current())
+          check(await route.takeSampleClick(proof.decisionId, signal))
+          check(current())
+        }
+        return bindings.issue(call, proof, signal)
+      },
       requestAccess: async () => false,
       summary: (call, r) =>
         r.subject.risk === 'outward'
@@ -757,14 +769,14 @@ async function connect(scope: Scope, signal: AbortSignal) {
             })
           })
         } finally {
-          desktop?.close()
+          route?.close()
           bindings.close()
           release()
         }
       },
     }
   } catch (error) {
-    desktop?.close()
+    route?.close()
     bindings.close()
     release()
     throw error

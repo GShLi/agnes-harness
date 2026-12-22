@@ -7,6 +7,11 @@
   public enum DiagnosticSession {
     private typealias Object = [String: Any]
     public struct Bootstrap: Decodable {
+      struct SampleReview: Decodable {
+        let socket: String
+        let challenge: Data
+      }
+      let sampleReview: SampleReview?
       let secret: Data
       let arch, device, desktop, helperBuild, manifestDigest, contractSha256: String
     }
@@ -52,13 +57,22 @@
           withUnsafeBytes(of: UInt32(bytes.count).bigEndian) { Data($0) } + bytes)
     }
 
-    static func readBootstrap(_ initial: FileHandle) throws -> Bootstrap {
+    static func readBootstrap(_ initial: FileHandle, sample: Bool = false) throws -> Bootstrap {
       defer { try? initial.close() }
       let bytes = try packet(initial)
-      try Wire.object(bytes).fields([
+      var optional = Set<String>()
+      #if DEBUG && !AGH_RELEASE
+        if sample { optional.insert("sampleReview") }
+      #endif
+      let object = try Wire.object(bytes)
+      try object.fields([
         "platform", "protocol", "arch", "device", "desktop", "helperBuild", "manifestDigest",
         "contractSha256", "secret",
-      ])
+      ], optional)
+      if let review = object["sampleReview"] {
+        guard let fields = review as? Object else { throw Refusal.forbidden }
+        try fields.fields(["socket", "challenge"])
+      }
       let config = try JSONDecoder().decode(Bootstrap.self, from: bytes)
       #if AGH_RELEASE
         try demand(config.secret.count == 32 && config.helperBuild.hasSuffix("+release"))
@@ -71,8 +85,16 @@
       target: NSRunningApplication? = nil, sample: Bool = false, bootstrap: Bootstrap? = nil,
       model: Bool = false, authorizedDesktop: Bool = false
     ) throws {
-      try serve(reservation: nil, desktopPID: nil, target: target, sample: sample,
-        bootstrap: bootstrap, model: model, authorizedDesktop: authorizedDesktop, pending: nil)
+      let config = try bootstrap ?? readBootstrap(FileHandle(fileDescriptor: 4), sample: sample)
+      var desktopPID: pid_t?
+      if let review = config.sampleReview {
+        try demand(sample && target != nil && !model && !authorizedDesktop)
+        // Never accept a PID from the Host. Redeem this session's one-use
+        // challenge with the same OS peer validation as Desktop selection.
+        desktopPID = try DesktopPeer(path: review.socket, signature: review.challenge).confirm(sample: true)
+      }
+      try serve(reservation: nil, desktopPID: desktopPID, target: target, sample: sample,
+        bootstrap: config, model: model, authorizedDesktop: authorizedDesktop, pending: nil)
     }
 
     static func serve(
@@ -221,7 +243,8 @@
             if let selected {
               desktops[id] = try Desktop(
                 process: selected, ownedSample: sample, build: config.helperBuild, access: fence,
-                key: pairing.key, model: model, authorizedDesktop: authorizedDesktop)
+                key: pairing.key, model: model, authorizedDesktop: authorizedDesktop,
+                sampleStep: sample && p["permissionMode"] as? String == "step")
             }
             if let arbiter, let desktopPID, desktopPID != selected?.pid,
               p["permissionMode"] as? String == "step"

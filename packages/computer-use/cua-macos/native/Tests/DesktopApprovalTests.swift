@@ -36,25 +36,37 @@
     }
 
     func testBootstrapAcceptsOnlyTheCompiledHelperChannel() throws {
-      func bootstrap(_ build: String) throws -> DiagnosticSession.Bootstrap {
+      func bootstrap(_ build: String, sample: Bool = false, review: Object? = nil) throws -> DiagnosticSession.Bootstrap {
         let pipe = Pipe()
-        let packet = try JSONSerialization.data(withJSONObject: [
+        var fields: Object = [
           "platform": "macos", "protocol": 1, "arch": "arm64", "device": "test",
           "desktop": "fixture", "helperBuild": build, "manifestDigest": "test",
           "contractSha256": "fixture",
           "secret": Data(repeating: 2, count: 32).base64EncodedString(),
-        ])
+        ]
+        fields["sampleReview"] = review
+        let packet = try JSONSerialization.data(withJSONObject: fields)
         try pipe.fileHandleForWriting.write(
           contentsOf:
             withUnsafeBytes(of: UInt32(packet.count).bigEndian) { Data($0) } + packet)
         try pipe.fileHandleForWriting.close()
-        return try DiagnosticSession.readBootstrap(pipe.fileHandleForReading)
+        return try DiagnosticSession.readBootstrap(pipe.fileHandleForReading, sample: sample)
       }
+      var review: Object = [
+        "socket": "/tmp/agh-control-ABCD12/owner.sock",
+        "challenge": Data(repeating: 3, count: 64).base64EncodedString(),
+      ]
       #if AGH_RELEASE
+        XCTAssertThrowsError(try bootstrap("1.3.1+release", sample: true, review: review))
         XCTAssertEqual(InstalledApp.identifier, "ai.agnes.computer-use")
         XCTAssertNoThrow(try bootstrap("1.3.1+release"))
         XCTAssertThrowsError(try bootstrap("1.3.1+debug"))
       #else
+        XCTAssertThrowsError(try bootstrap("1.3.1+debug", review: review))
+        let source = try bootstrap("1.3.1+debug", sample: true, review: review).sampleReview
+        XCTAssertEqual(source?.challenge.count, 64)
+        review["desktopPID"] = 123
+        XCTAssertThrowsError(try bootstrap("1.3.1+debug", sample: true, review: review))
         XCTAssertEqual(InstalledApp.identifier, "ai.agnes.computer-use.debug")
         XCTAssertNoThrow(try bootstrap("1.3.1+debug"))
         XCTAssertThrowsError(try bootstrap("1.3.1+release"))

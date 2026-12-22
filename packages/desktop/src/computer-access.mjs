@@ -28,6 +28,8 @@ export function computerAccess(home, storage, settings, ask, visible) {
   const sessions = new Set()
   const cancelled = new Set()
   const connections = new Set()
+  // One active debug sample only. No persistent grant or permission change.
+  let sample
   function read() {
     if (state) return state
     if (existsSync(file)) {
@@ -53,6 +55,7 @@ export function computerAccess(home, storage, settings, ask, visible) {
   }
   function stop() {
     generation++
+    sample = undefined
     sessions.clear()
     cancelled.clear()
     for (const client of connections) client.destroy()
@@ -233,7 +236,7 @@ export function computerAccess(home, storage, settings, ask, visible) {
     }
   }
   let publish = () => {}
-  function listen(enabled, transport) {
+  function listen(enabled, transport, sampleEnabled = false) {
     check(transport?.bind)
     let endpoint
     const token = randomBytes(32).toString('hex')
@@ -255,7 +258,9 @@ export function computerAccess(home, storage, settings, ask, visible) {
         confirm,
         openOnce
       function register(result, accepted) {
-        const key = hash(Buffer.from(result.signature, 'base64'))
+        const key = result.challenge
+          ? 'sample:' + hash(Buffer.from(result.challenge, 'base64'))
+          : hash(Buffer.from(result.signature, 'base64'))
         const deadline = performance.now() + 5000
         check(!decisions.has(key))
         client.setTimeout(5000)
@@ -283,6 +288,14 @@ export function computerAccess(home, storage, settings, ask, visible) {
           const req = JSON.parse(data)
           data = ''
           if (phase !== 'initial') {
+            if (phase === 'sample') {
+              check(sample?.client === client && visible(sample.session))
+              const click = sample.click
+              sample.click = undefined
+              const clicked = !!click && click.id === req.decision && performance.now() < click.expires
+              client.write(JSON.stringify({ clicked, decision: req.decision }) + '\n')
+              return
+            }
             if (phase === 'live') {
               if (req.reason === 'launch') {
                 phase = 'launch'
@@ -324,6 +337,33 @@ export function computerAccess(home, storage, settings, ask, visible) {
           }
           check(req.token === token && typeof enabled === 'function' && (await enabled()))
           lifetime.signal.throwIfAborted()
+          if (req.sample === true) {
+            const { session } = req
+            check(sampleEnabled && !sample && typeof session === 'string' && session && visible(session))
+            const challenge = randomBytes(64).toString('base64')
+            const revision = generation
+            register(
+              {
+                challenge,
+                commit() {
+                  check(!sample && generation === revision && visible(session))
+                  sample = { session, client }
+                  lifetime.signal.addEventListener(
+                    'abort',
+                    () => {
+                      if (sample?.client === client) sample = undefined
+                    },
+                    { once: true },
+                  )
+                },
+              },
+              () => {
+                phase = 'sample'
+              },
+            )
+            client.write(JSON.stringify({ challenge }) + '\n')
+            return
+          }
           const result = await authorize(req, lifetime.signal)
           if (result.error) {
             client.end(JSON.stringify(result) + '\n')
@@ -370,6 +410,17 @@ export function computerAccess(home, storage, settings, ask, visible) {
     settings,
     authorize,
     listen,
+    sampleClick(session, id) {
+      if (
+        sample &&
+        sample.session === session &&
+        visible(session) &&
+        typeof id === 'string' &&
+        id &&
+        id.length <= 1024
+      )
+        sample.click = { id, expires: performance.now() + 5000 }
+    },
     stop,
     snapshot: () =>
       existsSync(file) ? { mode: read().mode, grants: read().grants } : { mode: 'app', grants: [] },
