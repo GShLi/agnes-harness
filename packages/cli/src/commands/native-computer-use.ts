@@ -16,6 +16,7 @@ const messages: Record<string, string> = {
   PERMISSIONS_REQUIRED: '请运行 agh computer-use permissions，分别允许辅助功能和屏幕录制。',
   TTY_REQUIRED: '请在本机交互式终端中运行。',
   PAIRING_REQUIRED: '未完成本机配对。',
+  STOP_UNCONFIRMED: '未确认本机急停或输入释放。请检查配套应用与连接，并手动核对在途操作。',
   CANCELLED: '本次操作已停止。若正在写入，请手动核对结果。',
   BLOCKED: '操作被拒绝，可能是控件不支持或观察已过期。请重新检查目标。',
   DEVELOPER_TOOLS_REQUIRED: '需要安装 Xcode 或命令行开发工具。',

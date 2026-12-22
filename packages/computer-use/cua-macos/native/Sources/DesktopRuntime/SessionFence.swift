@@ -14,6 +14,13 @@ final class SessionFence {
   private let lock = NSLock()
   private var lease: Lease?
   let keys = KeyGuardian()
+  private let desktopControl: DesktopControl?
+  private func checkDesktop() throws {
+    guard desktopControl?.current != false else {
+      invalidate()
+      throw Refusal.stale
+    }
+  }
   let watchLauncher: () -> Process
   private(set) var pressMarker: ResumeMarker?
   func protectKeys(_ marker: ResumeMarker) throws {
@@ -23,7 +30,7 @@ final class SessionFence {
 
   // Independent of the work lane's potentially blocking AX input guard.
   func holding(_ owner: KeyGuardian.Owner, activity: Int) -> Bool {
-    guard readActivity() == activity else { takeover(); return false }
+    guard readActivity() == activity, desktopControl?.current != false else { takeover(); return false }
     return lock.withLock {
       current && !takenOver && lease?.id == owner.lease && lease?.epoch == owner.epoch
         && lease?.action == owner.action && lease?.baseline == activity && lease?.closed == false
@@ -67,6 +74,7 @@ final class SessionFence {
   }
 
   func requireControl() throws {
+    try checkDesktop()
     guard !keys.blocked else { throw Refusal.unavailable }
     try lock.withLock {
       guard !takenOver else { throw UserBusy() }
@@ -88,9 +96,11 @@ final class SessionFence {
     }
   }
 
-  init(watchLauncher: @escaping () -> Process = KeyWatch.helper,
+  init(desktopControl: DesktopControl? = nil,
+       watchLauncher: @escaping () -> Process = KeyWatch.helper,
        activity: @escaping () -> Int = ActivityTracker.count,
        now: @escaping () -> ContinuousClock.Instant = { .now }) {
+    self.desktopControl = desktopControl
     self.watchLauncher = watchLauncher
     readActivity = activity
     self.now = now
@@ -100,6 +110,8 @@ final class SessionFence {
   private var current: Bool { live && ping + .seconds(15) > now() }
 
   func open(_ id: String, _ epoch: Int) throws {
+    try checkDesktop()
+    if let desktopControl { try demand(epoch >= desktopControl.stamp.controlEpoch) }
     try lock.withLock {
       guard current else { throw Refusal.stale }
       guard lease == nil else { throw LeaseBusy() }
@@ -108,12 +120,14 @@ final class SessionFence {
     }
   }
   func heartbeat() throws {
+    try checkDesktop()
     try lock.withLock {
       try demand(current)
       ping = now()
     }
   }
   func check(_ id: String, _ epoch: Int? = nil) throws {
+    try checkDesktop()
     try lock.withLock {
       guard current, let s = lease, s.id == id, !s.closed, epoch == nil || s.epoch == epoch
       else { throw Refusal.stale }
@@ -124,6 +138,7 @@ final class SessionFence {
   // Sampling may involve WindowServer. Never block stop on these checks.
   func checkDispatch(_ id: String, epoch: Int, action: String, activity: Int) throws {
     try checkInput(activity)
+    try checkDesktop()
     try lock.withLock {
       guard current, !takenOver, let s = lease, s.id == id, !s.closed, s.epoch == epoch,
         s.action == action, s.baseline == activity
@@ -207,6 +222,7 @@ final class SessionFence {
     throws -> T
   {
     try checkInput(activity)
+    try checkDesktop()
     try lock.withLock {
       guard current, !takenOver, var s = lease, s.id == id, !s.closed, s.epoch == epoch,
         s.action == nil,
@@ -260,7 +276,7 @@ final class LoginLock {
     let lock = try LoginLock()
     return try withExtendedLifetime(lock) { try lock.marker.snapshot() }
   }
-  init(clipboard: Bool = false) throws {
+  static func loginPath(clipboard: Bool = false) throws -> String {
     guard let session = CGSessionCopyCurrentDictionary() as? Object,
       let id = session["kCGSSessionAuditIDKey"] as? NSNumber
     else { throw Refusal.unavailable }
@@ -269,7 +285,13 @@ final class LoginLock {
     guard length > 0, length <= buffer.count else { throw Refusal.unavailable }
     let path = URL(fileURLWithPath: String(cString: buffer)).appendingPathComponent(
       "agh-desktop-\(getuid())-\(id)\(clipboard ? "-clipboard" : "").lock")
-    let fd = Darwin.open(path.path, O_CREAT | O_CLOEXEC | O_RDWR | O_NOFOLLOW, 0o600)
+    return path.path
+  }
+  convenience init(clipboard: Bool = false) throws {
+    try self.init(path: Self.loginPath(clipboard: clipboard))
+  }
+  init(path: String) throws {
+    let fd = Darwin.open(path, O_CREAT | O_CLOEXEC | O_RDWR | O_NOFOLLOW, 0o600)
     var attrs = stat()
     guard fd >= 0, fstat(fd, &attrs) == 0, attrs.st_uid == getuid(), attrs.st_nlink == 1,
       (attrs.st_mode & S_IFMT) == S_IFREG, flock(fd, LOCK_EX | LOCK_NB) == 0
@@ -278,7 +300,7 @@ final class LoginLock {
       throw Refusal.unavailable
     }
     self.fd = fd
-    self.path = path.path
+    self.path = path
   }
   var current: Bool {
     var held = stat()

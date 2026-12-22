@@ -14,7 +14,18 @@ export const SUBCOMMANDS: Readonly<Record<string, readonly string[]>> = {
   approvals: ['grants', 'revoke', 'suggest'],
   completion: [...SHELLS],
   ...(localMacBuild
-    ? { 'computer-use': ['native', 'install', 'status', 'demo', 'permissions', 'start', 'uninstall'] }
+    ? {
+        'computer-use': [
+          'native',
+          'install',
+          'status',
+          'stop-all',
+          'demo',
+          'permissions',
+          'start',
+          'uninstall',
+        ],
+      }
     : {}),
   credentials: ['list', 'rename', 'delete'],
   daemon: ['start', 'stop', 'status'],

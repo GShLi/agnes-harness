@@ -1,10 +1,18 @@
 import { randomUUID } from 'node:crypto'
 import { userInfo } from 'node:os'
+import { join } from 'node:path'
 import type { ActionPermitProof } from '@agnes/core'
 import { createRuntime, digest } from '@agnes/cua'
 import type { Call, CaptureResult, Payload, Request } from '@agnes/cua-contract'
-import { createProvider, type DevelopmentTarget, macDevelopmentDial } from '@agnes/cua-macos'
+import {
+  createProvider,
+  type DesktopStamp,
+  type DevelopmentTarget,
+  macControlStamp,
+  macDevelopmentDial,
+} from '@agnes/cua-macos'
 import { createDesktopBindings } from './bindings.js'
+import { executable } from './mac-files.js'
 import { macArchitecture, type macInstaller } from './mac-install.js'
 
 export type VerifiedMac = ReturnType<ReturnType<typeof macInstaller>['verify']>
@@ -30,7 +38,7 @@ async function unavailable(): Promise<never> {
 // A local user, a single paired process and one terminal. No model destination,
 // durable grants, plugin origin, history, clipboard or synthetic system input.
 export async function withMacSession<T>(
-  install: VerifiedMac,
+  install: VerifiedMac & { desktopControl?: DesktopStamp },
   target: DevelopmentTarget,
   signal: AbortSignal,
   body: (
@@ -40,6 +48,7 @@ export async function withMacSession<T>(
   ) => Promise<T>,
   trace?: (step: string) => void,
 ) {
+  const desktopControl = install.desktopControl ?? macControlStamp(join(install.app, executable))
   const owner: Call = {
     actor: `local-${userInfo().uid}`,
     profile: 'local-mac',
@@ -50,7 +59,7 @@ export async function withMacSession<T>(
     session: randomUUID(),
     lane: 'local',
     toolUseId: randomUUID(),
-    cancelEpoch: 0,
+    cancelEpoch: desktopControl.controlEpoch,
     definitionFingerprint: digest(allowedActions),
     permissionMode: 'step',
   }
@@ -92,6 +101,7 @@ export async function withMacSession<T>(
     macDevelopmentDial(
       {
         ...install,
+        desktopControl,
         allowedActions,
         grantCurrent: (_, rev) => !signal.aborted && Boolean(app) && rev === 1,
         consume: bindings.consume,

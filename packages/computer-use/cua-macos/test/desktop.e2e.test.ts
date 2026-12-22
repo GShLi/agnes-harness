@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Action, Basis, Call, LaunchSpec, ReadOp, ReadResult, WriteOp } from '@agnes/cua-contract'
 import { expect, it } from 'vitest'
-import { createProvider, macDevelopmentDial } from '../src/index.js'
+import { createProvider, macControlStamp, macDevelopmentDial } from '../src/index.js'
 
 const dir = fileURLToPath(new URL(`../dist/native/darwin-${process.arch}/`, import.meta.url))
 const sha = (data: Buffer) => createHash('sha256').update(data).digest('hex')
@@ -63,7 +63,9 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
       ]
       // Let these reach the sample helper so the client allowlist can't mask a missing refusal.
       const unsupported: Action[] = ['launch_app', 'show_window', 'focus_app', 'mouse_move', 'drag', 'paste']
+      const desktopControl = macControlStamp(join(app, 'Contents/MacOS/AGH Computer Use'))
       const install = {
+        desktopControl,
         app,
         contractSha256: m.contractSha256,
         helperBuild: m.helperBuild,
@@ -90,7 +92,7 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
           session: 's',
           lane: 'main',
           toolUseId: 't',
-          cancelEpoch: 0,
+          cancelEpoch: desktopControl.controlEpoch,
           definitionFingerprint: 'test',
           permissionMode: 'app',
         }
@@ -98,7 +100,7 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
         const bound = {
           lease,
           grantRevision: 1,
-          cancelEpoch: 0,
+          cancelEpoch: desktopControl.controlEpoch,
           scopes: ['ax'],
           targetDigest: 'target',
           argumentDigest: 'args',
@@ -226,7 +228,7 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
             planRevision: plan.planRevision,
             basis,
             operationId,
-            cancelEpoch: 0,
+            cancelEpoch: desktopControl.controlEpoch,
             token: ticket,
             subjectRevision: 'review',
             actionId: randomUUID(),
@@ -425,7 +427,7 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
           planRevision: plan.planRevision,
           token: ticket,
           subjectRevision: 'review',
-          cancelEpoch: 0,
+          cancelEpoch: desktopControl.controlEpoch,
         }
         expect(await conn.execute(lease, op, signal)).toMatchObject({ dispatch: 'sent' })
         const proof = await conn.read(
@@ -523,13 +525,13 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
         const revoked = await planWrite(current, { action: 'invoke', ...checkBoxRef(current) })
         const pending = expect(read({ ...wait, timeoutMs: 4000 })).rejects.toThrow('CANCELLED')
         await new Promise((resolve) => setTimeout(resolve, 100))
-        const stop = await conn.interrupt({ leaseId: lease.id, epoch: 1 }, 'revoke', signal)
+        const stop = await conn.interrupt({ leaseId: lease.id, epoch: lease.epoch + 1 }, 'revoke', signal)
         await pending
-        expect(stop).toMatchObject({ epoch: 1, cleanup: 'clear', inFlight: [] })
+        expect(stop).toMatchObject({ epoch: lease.epoch + 1, cleanup: 'clear', inFlight: [] })
         await expect(conn.execute(lease, revoked, signal)).rejects.toThrow('INVALID_REQUEST')
         await expect(capture(target)).rejects.toThrow()
         await conn.close(lease, signal)
-        const watcher = await conn.open({ ...call, cancelEpoch: 1 }, signal)
+        const watcher = await conn.open({ ...call, cancelEpoch: lease.epoch + 1 }, signal)
         const watch = reader(watcher)
         await expect(watch({ action: 'get_app', ...background, ensureRunning: false })).rejects.toThrow(
           'DENIED',

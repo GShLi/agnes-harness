@@ -78,10 +78,13 @@ public final class ClipboardWatch {
 
   public static func run() throws {
     let link = try receive()
+    // Pin the execution epoch before acknowledging readiness. The executor
+    // rechecks its own epoch after that acknowledgement and before sending text.
+    let control = try DesktopControl(loginPath: LoginLock.loginPath())
     let lock = try LoginLock(clipboard: true)
     try withExtendedLifetime(lock) {
       try serve(
-        link,
+        link, current: { control.current && lock.current },
         recheck: {
           lock.current && desktopAvailable() && Clipboard.permitted && Permissions.probe().ready
         }
@@ -96,7 +99,8 @@ public final class ClipboardWatch {
   }
 
   static func serve(
-    _ link: WatchLink, recheck: () -> Bool = { true }, snapshot: () throws -> Clipboard
+    _ link: WatchLink, current: () -> Bool, recheck: () -> Bool = { true },
+    snapshot: () throws -> Clipboard
   ) throws {
     var transaction: Clipboard?
     defer { _ = link.send(Data([(transaction?.finish() ?? .restored).rawValue])) }
@@ -112,13 +116,14 @@ public final class ClipboardWatch {
     } while data.last != 0
     guard let text = String(data: data.dropLast(), encoding: .utf8) else { return }
     try TextWrite.validate(text)
+    guard current() else { throw Refusal.stale }
     let backup = try snapshot()
     transaction = backup
     try backup.publish(
       text,
       valid: {
         // The final byte comparison can outlive the waiting executor.
-        .now < deadline && link.read(0) == nil
+        .now < deadline && link.read(0) == nil && current()
       }
     ) {
       // Revalidate in the executor after materializing even a slow backup.
@@ -130,10 +135,14 @@ public final class ClipboardWatch {
       CFRunLoopRunInMode(.defaultMode, 0.005, false)
       guard recheck(), .now < deadline else { throw Refusal.stale }
     }
-    guard link.send(Data([3])) else { return }
+    guard current(), link.send(Data([3])) else { return }
     let expiry = ContinuousClock.now + .seconds(2)
-    while .now < expiry, link.read(1200) == Data([3]) {
-      guard .now < expiry, backup.owns, link.send(Data([3])) else { return }
+    var idle = ContinuousClock.now + .milliseconds(1200)
+    while .now < min(expiry, idle), current() {
+      guard let request = link.read(20) else { continue }
+      guard request == Data([3]), .now < min(expiry, idle), backup.owns, current(),
+        link.send(Data([3])) else { return }
+      idle = .now + .milliseconds(1200)
     }
   }
 }

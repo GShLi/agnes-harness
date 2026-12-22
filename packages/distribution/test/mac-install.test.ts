@@ -14,16 +14,24 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { PassThrough } from 'node:stream'
 import { crc32 } from 'node:zlib'
 import { expect, it, onTestFinished, vi } from 'vitest'
+import { runMacCommand } from '../src/desktop/mac.js'
 import { withLease } from '../src/desktop/mac-device.js'
 import { executable, name } from '../src/desktop/mac-files.js'
 import { type MacPayload, macInstaller } from '../src/desktop/mac-install.js'
 import { ownerRef } from '../src/desktop/mac-registry.js'
 
 const system = vi.hoisted(() => ({ leaf: '', busy: false, healthy: true, trusted: true, interrupt: false }))
+const local = vi.hoisted(() => ({ home: '', execute: vi.fn() }))
+vi.mock('node:os', async (load) => {
+  const os = await load<typeof import('node:os')>()
+  return { ...os, userInfo: () => (local.home ? { ...os.userInfo(), homedir: local.home } : os.userInfo()) }
+})
 vi.mock('node:child_process', async (original) => ({
   ...(await original<typeof import('node:child_process')>()),
+  execFileSync: local.execute,
   spawnSync(command: string, args: string[]) {
     const result = (status: number, stdout = '') => ({
       status,
@@ -175,6 +183,59 @@ function fixture(
 
 const mac = it.skipIf(process.platform !== 'darwin')
 const owner = { home: '/fixture/a', profile: 'local-dev' }
+
+mac('stops through a verified local helper under an existing installation lease without a page', async () => {
+  const home = temporaryHome()
+  local.home = home
+  onTestFinished(() => {
+    local.home = ''
+    local.execute.mockReset()
+  })
+  const payload = fixture(1, 1, 'debug')
+  const installer = macInstaller(payload, home, { home, profile: 'fixture' })
+  installer.install()
+  const stdout = new PassThrough()
+  const run = () =>
+    runMacCommand(
+      'stop-all',
+      payload,
+      {
+        env: { AGH_HOME: home, AGNES_PROFILE: 'fixture' },
+        stdin: new PassThrough(),
+        stdout,
+      },
+      true,
+    )
+  await withLease(home, false, async () => {
+    for (const isolated of [false, true]) {
+      const receipt = {
+        stopped: true,
+        controlEpoch: 7,
+        inFlight: 'unknown',
+        outcome: 'unknown',
+        isolated,
+        cleanup: isolated ? 'unknown' : 'clear',
+      }
+      local.execute.mockReturnValueOnce(Buffer.from(JSON.stringify(receipt)))
+      expect(await run()).toBe(isolated ? 1 : 0)
+      expect(JSON.parse(stdout.read().toString())).toEqual(receipt)
+      expect(local.execute).toHaveBeenLastCalledWith(
+        join(installer.app, executable),
+        ['--stop-all'],
+        expect.objectContaining({ env: {}, timeout: 3000 }),
+      )
+    }
+    for (const reply of ['', '{}', '{"stopped":true,"cleanup":"clear"}']) {
+      local.execute.mockReturnValueOnce(Buffer.from(reply))
+      await expect(run()).rejects.toThrow('STOP_UNCONFIRMED')
+      expect(stdout.read()).toBeNull()
+    }
+    local.execute.mockClear()
+    system.trusted = false
+    await expect(run()).rejects.toThrow('STOP_UNCONFIRMED')
+    expect(local.execute).not.toHaveBeenCalled()
+  })
+})
 
 mac('retires only the verified history owner before releasing a shared app', () => {
   const home = temporaryHome()

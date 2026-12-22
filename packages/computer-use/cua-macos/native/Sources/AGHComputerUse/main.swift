@@ -31,6 +31,10 @@ case ["--self-test"]:
     } catch { exit(77) }
   case ["--clipboard-watch"]:
     do { try ClipboardWatch.run() } catch { exit(77) }
+  case ["--control-epoch"]:
+    do { FileHandle.standardOutput.write(try LocalStop.snapshot()) } catch { exit(77) }
+  case ["--stop-all"]:
+    do { FileHandle.standardOutput.write(try LocalStop.stopAll()) } catch { exit(77) }
   case ["--key-watch"]:
     do { try KeyWatch.run() } catch { exit(77) }
   case ["--desktop-session"]:

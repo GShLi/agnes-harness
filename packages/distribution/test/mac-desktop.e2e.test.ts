@@ -7,8 +7,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
 import { createToolDefinition } from '@agnes/computer-use'
 import { validateDistribution } from '@agnes/computer-use/host'
-import { createProvider, macDevelopmentDial } from '@agnes/cua-macos'
-import { syntheticCall as call, syntheticDesktop } from '@agnes/cua-testkit'
+import { createProvider, macControlStamp, macDevelopmentDial } from '@agnes/cua-macos'
+import { syntheticCall, syntheticDesktop } from '@agnes/cua-testkit'
 import { expect, it } from 'vitest'
 import { debugInputs } from '../../computer-use/cua-macos/scripts/artifact.mjs'
 import { createDesktopBindings, createDesktopEvidence, createDesktopGrants } from '../src/desktop/index.js'
@@ -52,6 +52,8 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
     try {
       execFileSync('/usr/bin/unzip', ['-q', join(base, 'staged/helper.zip'), '-d', dir])
       const app = join(dir, bundle.manifest.entry)
+      const desktopControl = macControlStamp(join(app, 'Contents/MacOS/AGH Computer Use'))
+      const call = { ...syntheticCall, cancelEpoch: desktopControl.controlEpoch }
       const helperBuild = bundle.manifest.helperBuild
       const allowedActions = [
         'list_apps',
@@ -104,6 +106,7 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
       })
       const provider = createProvider(
         macDevelopmentDial({
+          desktopControl,
           app,
           helperBuild,
           allowedActions,
@@ -147,7 +150,7 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
             cleanup: 'clear',
           },
           permissions: [],
-          controlEpoch: 0,
+          controlEpoch: desktopControl.controlEpoch,
         }),
       })
       const native = assembly.nativeAction(origin)
