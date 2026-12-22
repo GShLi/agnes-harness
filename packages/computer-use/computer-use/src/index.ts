@@ -30,13 +30,16 @@ const macInstructions = [
   'Recapture and verify after input. If next is verify or effects uncertain, inspect only, never repeat. Report confirmed creation separately from uncertain writes. Await user before writing again.',
 ].join(' ')
 
-export function createToolDefinition(view: 'text' | 'vision'): ToolDef {
+export function createToolDefinition(
+  view: 'text' | 'vision',
+  dialect: 'draft-07' | '2020-12' = '2020-12',
+): ToolDef {
   const parse = (input: unknown) => (pairedMac ? parseMacRequest(input, view) : parseRequest(input, view))
   return {
     name: 'computer_use',
     description: pairedMac ? macInstructions : toolDescription(view),
-    parameters: Type.Unsafe(pairedMac ? macToolSchema(view) : toolSchema('vision')),
-    modelParameters: Type.Unsafe(pairedMac ? macModelSchema(view) : toolSchema(view)),
+    parameters: Type.Unsafe(pairedMac ? macToolSchema(view, dialect) : toolSchema('vision')),
+    modelParameters: Type.Unsafe(pairedMac ? macModelSchema(view, dialect) : toolSchema(view)),
     meta: {
       isReadOnly: false,
       isDestructive: true,
