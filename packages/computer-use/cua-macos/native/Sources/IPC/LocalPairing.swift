@@ -25,7 +25,7 @@
       let client = URL(fileURLWithPath: String(cString: buffer))
       let candidates = ProcessRef.running().filter { $0.pid != parent && $0.pid != getpid() }
       guard model || !candidates.isEmpty else { throw Refusal.unavailable }
-      let selection: ProcessRef
+      let selection: DesktopApproval.Selection
       if desktop && model {
         selection = try DesktopApproval.select(candidates) {
           try demand(getppid() == parent && desktopAvailable() && Permissions.probe().ready)
@@ -33,7 +33,6 @@
       } else {
         let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 420, height: 28))
         picker.addItem(withTitle: "请选择一个测试应用…")
-        if model { picker.addItem(withTitle: "用“文本编辑”新建临时空白文档（请另存）") }
         for target in candidates {
           picker.addItem(withTitle: "\(target.bundle) (PID \(target.pid))")
         }
@@ -62,19 +61,27 @@
         guard alert.runModal() == .alertSecondButtonReturn, picker.indexOfSelectedItem > 0,
           getppid() == parent, desktopAvailable()
         else { throw Refusal.forbidden }
-        if model && picker.indexOfSelectedItem == 1 {
-          selection = try TextEditDocument.open()
-        } else {
-          selection = candidates[picker.indexOfSelectedItem - (model ? 2 : 1)]
-        }
+        selection = .running(candidates[picker.indexOfSelectedItem - 1])
       }
       guard getppid() == parent, desktopAvailable(), Permissions.probe().ready else {
         throw Refusal.forbidden
       }
-      let target = try selection.validate()
+      let target: NSRunningApplication?
+      let pending: DesktopLaunch?
+      let bundle: String
+      switch selection {
+      case .running(let process):
+        target = try process.validate()
+        pending = nil
+        bundle = process.bundle
+      case .installed(let launch):
+        target = nil
+        pending = launch
+        bundle = launch.installation.app.bundle
+      }
       let stop = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
       guard let button = stop.button else { throw Refusal.unavailable }
-      button.title = "停止控制 · \(selection.bundle)"
+      button.title = "停止控制 · \(bundle)"
       button.target = app
       button.action = #selector(NSApplication.terminate(_:))
       stopButton = stop
@@ -84,7 +91,8 @@
       DispatchQueue.global().async {
         do {
           try DiagnosticSession.run(
-            target: target, bootstrap: bootstrap, model: model, authorizedDesktop: desktop && model)
+            target: target, bootstrap: bootstrap, model: model, authorizedDesktop: desktop && model,
+            pending: pending)
         } catch { exit(77) }
       }
       app.run()
