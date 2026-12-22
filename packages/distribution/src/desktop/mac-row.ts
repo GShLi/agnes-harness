@@ -259,6 +259,14 @@ function createRow(
             const value = await invocation.invoke(toolUseId, input, signal)
             const result = value as Result
             if (
+              (request.action === 'show_window' || request.action === 'focus_app') &&
+              result.phase === 'write' &&
+              result.receipt.dispatch !== 'not_sent'
+            ) {
+              if (!result.ok) session.invalidateWindows()
+              drafts.clear()
+            }
+            if (
               result.phase === 'preflight' ||
               (result.ok && result.phase === 'write' && result.receipt.next === 'continue')
             )
@@ -510,18 +518,21 @@ async function connect(scope: Scope, signal: AbortSignal) {
       summary: (_, r) =>
         desktop
           ? 'Mac · ' +
-            (r.subject.effects.includes('show_window')
-              ? '恢复选中窗口，可能切换前台'
-              : r.subject.effects.includes('focus_app')
-                ? '将选中窗口切换到前台'
-                : r.subject.effects.includes('key')
-                  ? '在选中窗口新建文档'
-                  : '操作选中窗口的控件，可能新建文档或切换选项') +
+            (r.plan.mechanism === 'already_satisfied'
+              ? '仅复核当前窗口状态，不执行恢复或激活'
+              : r.subject.effects.includes('show_window')
+                ? '在后台恢复选中窗口'
+                : r.subject.effects.includes('focus_app')
+                  ? '将选中窗口切换到前台'
+                  : r.subject.effects.includes('key')
+                    ? '在选中窗口新建文档'
+                    : '操作选中窗口的控件，可能新建文档或切换选项') +
             '，仅此次操作。'
-          : 'Mac · ' + r.subject.effects.join(' ') + ' · 仅允许本次操作。请在本机确认目标与内容。',
+          : `Mac · ${r.subject.effects.join(' ')} · 仅允许本次操作。请在本机确认目标与内容。`,
     })
     return {
       review,
+      invalidateWindows: bindings.invalidateWindows,
       drafts,
       clearImage,
       async allowImage(toolUseId: string, signal: AbortSignal) {

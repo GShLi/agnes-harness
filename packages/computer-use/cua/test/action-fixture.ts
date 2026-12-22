@@ -197,14 +197,21 @@ export async function scenario(
   view: View,
   request: Request,
   variant?: Variant,
+  satisfied = false,
 ) {
   const { action } = request
   const route = action === 'get_app' && request.ensureRunning ? 'prepare' : routes[action]
   const call = { ...syntheticCall, toolUseId: randomUUID() }
   const { ports, state } = syntheticDesktop(call)
   const basis = basisFor(request, world.observation)
-  const way = action === 'show_window' || action === 'focus_app' ? 'focus' : 'background'
-  const mechanism = mechanisms[action] ?? 'fixture'
+  const way = satisfied
+    ? 'background'
+    : action === 'show_window'
+      ? 'restore'
+      : action === 'focus_app'
+        ? 'focus'
+        : 'background'
+  const mechanism = satisfied ? 'already_satisfied' : (mechanisms[action] ?? 'fixture')
   const cap = {
     action,
     ...(variant ? { variant } : {}),
@@ -216,7 +223,7 @@ export async function scenario(
     canExecute: true,
     limits: {},
   } as Capability
-  const effects = action === 'show_window' ? [action, 'focus_app'] : [action]
+  const effects = [action]
   const scopes =
     action === 'capture' && request.mode !== 'ax' ? [request.mode, 'readPixels', 'publishModel'] : ['ax']
   const binding = {
@@ -242,16 +249,16 @@ export async function scenario(
   const parked: Handoff[] = []
   const resolved: string[] = []
   const images: Uint8Array[] = []
-  const options = { caps: [cap], content, partial: false }
+  const options = { caps: [cap], content, partial: false, evidence: world.target }
   const output = route === 'observe' || route === 'discover' ? world.read(request as ReadOp) : undefined
   const readback =
     action === 'get_app' || action === 'launch_app'
       ? { instance: randomUUID(), started: true, needsWindow: false }
       : {
-          changed: true,
-          actualEffects: effects,
-          observationInvalidated: true,
-          verification: 'confirmed' as const,
+          changed: !satisfied,
+          actualEffects: satisfied ? [] : effects,
+          observationInvalidated: !satisfied,
+          verification: satisfied ? ('already_satisfied' as const) : ('confirmed' as const),
         }
   ports.readback = async () => readback
   ports.resolveContent = async (_, ref) => {
@@ -314,12 +321,29 @@ export async function scenario(
           operationId,
           way,
           mechanism,
-          dispatch: 'sent',
+          dispatch: satisfied ? 'not_sent' : 'sent',
+          ...(basis?.kind === 'window'
+            ? {
+                window: {
+                  target: basis.rev.bindingId,
+                  actualEffects: satisfied ? [] : effects,
+                  focusChanged: !satisfied && action === 'focus_app',
+                  onCurrentSpace: true,
+                },
+              }
+            : {}),
           business: 'not_applicable',
           cleanup: 'clear',
-          ...(options.partial
-            ? { code: 'PARTIAL', effect: 'partial', next: 'stop' }
-            : { code: 'OK', effect: 'confirmed', next: 'continue' }),
+          ...(satisfied
+            ? {
+                code: action === 'focus_app' ? 'ALREADY_ACTIVE' : 'ALREADY_APPLIED',
+                evidenceRef: options.evidence,
+                effect: 'not_attempted',
+                next: 'continue',
+              }
+            : options.partial
+              ? { code: 'PARTIAL', effect: 'partial', next: 'stop' }
+              : { code: 'OK', effect: 'confirmed', next: 'continue' }),
         })
         break
       }

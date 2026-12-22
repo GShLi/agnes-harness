@@ -19,27 +19,34 @@ it('requires new handoff targets and observations after restoring the background
   const ctx = call()
   const { basis, operationId } = await ports.resolveTarget(ctx, restore, signal)
   expect(basis).toMatchObject({ kind: 'window', rev: { bindingId: 'back', geometryRevision: 7 } })
-  // Supply a synthetic confirmed receipt at the Host boundary. Native
-  // restoration and the actual focus change require the window lab.
-  const result = await ports.readback(
-    ctx,
-    restore,
-    {
-      operationId,
-      actionId: 'restore',
-      effectId: 'effect',
-      way: 'restore',
-      mechanism: 'AXMinimized',
-      code: 'OK',
-      dispatch: 'sent',
-      effect: 'confirmed',
-      business: 'not_applicable',
-      cleanup: 'clear',
-      next: 'continue',
-    },
-    signal,
-  )
-  expect(result).toMatchObject({ observationInvalidated: true })
+  const receipt = {
+    operationId,
+    actionId: 'restore',
+    effectId: 'effect',
+    way: 'restore',
+    mechanism: 'AXMinimized',
+    code: 'OK',
+    dispatch: 'sent',
+    effect: 'confirmed',
+    business: 'not_applicable',
+    cleanup: 'clear',
+    next: 'continue',
+  } as const
+  // A delivery acknowledgement alone cannot prove which twin was restored.
+  await expect(ports.readback(ctx, restore, receipt, signal)).rejects.toThrow('STALE_REVIEW')
+  const window = {
+    target: 'back',
+    focusChanged: false,
+    onCurrentSpace: true,
+    actualEffects: ['show_window'],
+  } as const
+  const result = await ports.readback(ctx, restore, { ...receipt, window }, signal)
+  expect(result).toMatchObject({
+    observationInvalidated: true,
+    actualEffects: ['show_window'],
+    focusChanged: false,
+    onCurrentSpace: true,
+  })
   await expect(resolve(handoff('back'))).rejects.toThrow('STALE_TARGET')
   await refresh('after', 'newFront', 'restored', false)
   for (const invalid of [instance, 'front', 'back'])

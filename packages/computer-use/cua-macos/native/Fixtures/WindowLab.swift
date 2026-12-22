@@ -18,12 +18,21 @@ window.contentView?.addSubview(label)
 func notify(_ state: UInt8) {
   FileHandle.standardOutput.write(Data([state]))
 }
-for (event, state) in [(NSWindow.didMiniaturizeNotification, UInt8(2)),
-                       (NSWindow.didDeminiaturizeNotification, UInt8(3))] {
+for (event, state) in [
+  (NSWindow.didMiniaturizeNotification, UInt8(2)),
+  (NSWindow.didDeminiaturizeNotification, UInt8(3)),
+] {
   _ = NotificationCenter.default.addObserver(forName: event, object: window, queue: .main) { _ in
     notify(state)
   }
 }
+let sibling = NSWindow(
+  contentRect: NSRect(x: 170, y: 390, width: 380, height: 130),
+  styleMask: [.titled, .miniaturizable], backing: .buffered, defer: false)
+sibling.title = "AGHWindowLab"
+let sheet = NSWindow(
+  contentRect: NSRect(x: 0, y: 0, width: 260, height: 80),
+  styleMask: [.titled], backing: .buffered, defer: false)
 window.orderBack(nil)
 window.makeKey()
 DispatchQueue.main.async {
@@ -31,6 +40,16 @@ DispatchQueue.main.async {
   DispatchQueue.global().async {
     guard FileHandle.standardInput.readData(ofLength: 1) == Data([1]) else { exit(1) }
     DispatchQueue.main.async { window.miniaturize(nil) }
+    guard FileHandle.standardInput.readData(ofLength: 1) == Data([2]) else { exit(1) }
+    DispatchQueue.main.async {
+      sibling.orderBack(nil)
+      notify(4)
+    }
+    guard FileHandle.standardInput.readData(ofLength: 1) == Data([3]) else { exit(1) }
+    DispatchQueue.main.async {
+      window.beginSheet(sheet)
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { notify(5) }
+    }
   }
 }
 let owner = getppid()
