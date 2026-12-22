@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 
 // The work lane owns the epoch. Returning to an earlier set never revives an old plan.
 struct CapabilityEpoch {
@@ -29,7 +30,12 @@ enum MacCapability {
       }
       if sample && variant == "vision" { limits["historyMaskVersion"] = 1 }
     case "wait": limits["timeoutMs"] = 5000
-    case "key": limits["metaNOnly"] = 1
+    case "key":
+      switch mechanism {
+      case "AXSelectedTextRange": limits["metaAOnly"] = 1
+      case "CGEventToPid": limits = ["ArrowLeft": 1, "ArrowRight": 1, "shift": 1, "holdMs": 1000]
+      default: limits["metaNOnly"] = 1
+      }
     case "click": limits = ["leftOnly": 1, "count": 1]
     case "scroll": limits = ["axes": 1, "point": 999, "deltaLines": 10]
     case "set_value", "type": limits["textBytes"] = 4096
@@ -39,7 +45,7 @@ enum MacCapability {
     }
     var row: Object = [
       "action": action, "mechanism": mechanism, "backend": "macos",
-      "way": WindowOperation(rawValue: mechanism)?.way ?? "background",
+      "way": mechanism == "CGEventToPid" ? "focus" : WindowOperation(rawValue: mechanism)?.way ?? "background",
       "limits": limits,
       "canRequest": ![
         "USER_BUSY", "NO_MATCHING_CONTROL", "WINDOW_MINIMIZED", "UNAVAILABLE", "RATE_LIMIT",
@@ -128,6 +134,33 @@ extension Desktop {
       if scalar { row["limits"] = ["scalarOnly": 1, key: 1] }
       items.append(row)
     }
+    func keyboard(_ mechanism: String, _ elements: [String]) -> Object {
+      MacCapability.row("key", mechanism,
+        reason: blocked ?? missing ?? (elements.isEmpty ? "NO_MATCHING_CONTROL" : nil),
+        elements: elements, observation: obs?.id)
+    }
+    items.append(keyboard("AXSelectedTextRange", controls["metaA"] ?? []))
+    if authorizedDesktop && access.pressMarker != nil {
+      var left = controls["ArrowLeft"] ?? []
+      var right = controls["ArrowRight"] ?? []
+      if blocked == nil, missing == nil, let obs, !left.isEmpty || !right.isEmpty {
+        let code = CGKeyCode(left.isEmpty ? kVK_RightArrow : kVK_LeftArrow)
+        // Dry arm: no pulse and no down. A missing watcher or tap must
+        // never publish a usable directed keyboard route.
+        if !access.keys.blocked,
+          let watch = try? KeyWatch(obs.window.window.owner, code: code, shift: false,
+            hold: 1, child: access.watchLauncher()) {
+          watch.end()
+        } else {
+          left = []
+          right = []
+        }
+      }
+      var row = keyboard("CGEventToPid", Array(Set(left + right)).sorted())
+      row["limits"] = ["ArrowLeft": left.isEmpty ? 0 : 1, "ArrowRight": right.isEmpty ? 0 : 1,
+                       "shift": 1, "holdMs": 1000]
+      items.append(row)
+    }
     guard let target else { return items }
     if capabilityEpoch.update(items + [["target": target]]) {
       plans.removeAll()
@@ -177,7 +210,8 @@ extension Observation {
         allow("invoke")
       }
       if role == kAXWindowRole || focus.map({ CFEqual($0, el.control.node) }) == true,
-        (try? NewDocument(el, shortcut: true)) != nil
+        (try? NewDocument(el, shortcut: true)) != nil,
+        (try? KeyboardPlan(.newDocument, el, self)) != nil
       {
         allow("key")
       }
@@ -185,8 +219,20 @@ extension Observation {
       guard editing, el.enabled, !PixelControl.sensitive(window.title), let value = el.value else {
         continue
       }
-      if !restrictedWrite && el.selectable { allow("select_text") }
+      if !restrictedWrite && el.selectable {
+        allow("select_text")
+        if el.insertionPoint != nil {
+          if (try? KeyboardPlan(.selectAll, el, self)) != nil { allow("metaA") }
+          for right in [false, true] {
+            let move = Shortcut.move(right: right, shift: false, hold: 1)
+            if (try? KeyboardPlan(move, el, self)) != nil {
+              allow(right ? "ArrowRight" : "ArrowLeft")
+            }
+          }
+        }
+      }
       if let action = el.text?.purpose,
+        action != "type" || (try? KeyboardPlan(nil, el, self)) != nil,
         TextWrite.allowed(role: role, subrole: nil, value: value, action: action),
         !restrictedWrite
           || (editor?.matches(el, revision) == true && editor?.current(activity) == true)

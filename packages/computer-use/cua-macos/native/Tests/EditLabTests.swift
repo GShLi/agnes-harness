@@ -49,7 +49,7 @@ final class EditLabTests: XCTestCase {
     let process = try XCTUnwrap(ProcessRef(app))
     try demand(
       process.bundle == id && process.location.path == bundle.resolvingSymlinksInPath().path)
-    let access = SessionFence()
+    let access = SessionFence(watchLauncher: KeyWatchTests.peer)
     try access.open("lab", 1)
     let desktop = try Desktop(
       process: process, ownedSample: false, build: "test", access: access,
@@ -75,7 +75,8 @@ final class EditLabTests: XCTestCase {
       return try XCTUnwrap(fields.first)
     }
     func prepare(
-      _ obs: Observation, _ element: ElementState, _ action: String, fields: Object? = nil
+      _ obs: Observation, _ element: ElementState, _ action: String, fields: Object? = nil,
+      arbiter: InputArbiter? = nil
     ) throws -> Object {
       var request: Object = [
         "action": action, "target": obs.target, "observation": obs.id, "element": element.id,
@@ -86,17 +87,24 @@ final class EditLabTests: XCTestCase {
       if let fields {
         request["textRef"] = nil
         request.merge(fields) { _, value in value }
+      } else if action == "key" {
+        request.removeValue(forKey: "textRef")
+        request["key"] = arbiter == nil ? "a" : "ArrowLeft"
+        request["modifiers"] = arbiter == nil ? ["meta"] : ["shift"]
+        request["interaction"] = arbiter == nil ? "background" : "focus"
+        try MacRequest.validate(request, method: "prepare")
       }
       let basis: Object = [
         "kind": "observation", "observation": obs.id, "rev": obs.rev, "validUntilTick": 10000,
       ]
-      return try desktop.prepare(
-        [
-          "request": request, "basis": basis, "operationId": "op",
-          "argumentDigest": "args", "targetDigest": "target",
-        ], "lab", 1, 1)
+      let args: Object = [
+        "request": request, "basis": basis, "operationId": "op",
+        "argumentDigest": "args", "targetDigest": "target",
+      ]
+      if arbiter != nil { return try desktop.prepareGuarded(args, "lab", 1, 1) }
+      return try desktop.prepare(args, "lab", 1, 1)
     }
-    func execute(_ plan: Object, _ content: String? = nil) throws -> Object {
+    func execute(_ plan: Object, _ content: String? = nil, arbiter: InputArbiter? = nil) throws -> Object {
       let id = try plan.string("planId")
       let revision = try plan.string("planRevision")
       let action = ref()
@@ -111,6 +119,19 @@ final class EditLabTests: XCTestCase {
         "token": Data(token).base64EncodedString(), "basis": try plan.object("basis"),
       ]
       payload["content"] = content
+      if let arbiter {
+        let done = expectation(description: "directed key acknowledgement")
+        DispatchQueue.global().async { [payload] in
+          defer { done.fulfill() }
+          do {
+            let result = try desktop.executeGuarded(payload, "lab", "connection", action, arbiter: arbiter)
+            XCTAssertEqual(result["code"] as? String, "OK")
+            XCTAssertEqual(result["cleanup"] as? String, "clear")
+          } catch { XCTFail("key dispatch failed: \(error)") }
+        }
+        wait(for: [done], timeout: 5)
+        return [:]
+      }
       return try desktop.execute(payload, "lab", "connection", action)
     }
 
@@ -133,10 +154,10 @@ final class EditLabTests: XCTestCase {
     XCTAssertThrowsError(try prepare(controls, level, "perform_action", fields: params))
     let press = try prepare(controls, box, "perform_action", fields: params)
     XCTAssertEqual(try execute(press).string("effect"), "confirmed")
-    let wait: Object = [
+    let waitRequest: Object = [
       "action": "wait", "target": controls.target, "after": controls.id, "timeoutMs": 1500,
     ]
-    let delta = try desktop.observe(wait, 1, ["ax"], 1, "lab")
+    let delta = try desktop.observe(waitRequest, 1, ["ax"], 1, "lab")
     XCTAssertEqual(try XCTUnwrap(delta.payload as? Object).object("data")["changed"] as? Bool, true)
     XCTAssertThrowsError(try prepare(controls, box, "perform_action", fields: params))
     let next = try capture("Target")
@@ -189,7 +210,32 @@ final class EditLabTests: XCTestCase {
     let result = try capture("Target")
     XCTAssertEqual(try field(result).value, "🥑月")
     XCTAssertEqual(try field(result, "Heading").value, "")
-    let late = try prepare(result, field(result), "type")
+    let all = try prepare(result, field(result), "key")
+    try interfere(1)
+    XCTAssertEqual(try execute(all).string("dispatch"), "not_sent")
+    try interfere(2)
+    let focused = try capture("Target")
+    XCTAssertThrowsError(try prepare(focused, field(other), "key"))
+    XCTAssertEqual(try execute(prepare(focused, field(focused), "key")).string("effect"), "confirmed")
+    let selected = try capture("Target")
+    XCTAssertEqual(try field(selected).text?.selection, NSRange(location: 0, length: 3))
+    XCTAssertEqual(try execute(prepare(selected, field(selected), "select_text")).string("effect"), "confirmed")
+    if ProcessInfo.processInfo.environment["AGH_CUA_KEY_LAB"] == "1" {
+      try XCTSkipUnless(CGPreflightPostEventAccess() && CGPreflightListenEventAccess())
+      try interfere(4)
+      RunLoop.current.run(until: Date(timeIntervalSinceNow: 1.2))
+      let arbiter = try InputArbiter(access)
+      let active = try capture("Target")
+      let arrow = try prepare(active, field(active), "key", arbiter: arbiter)
+      XCTAssertEqual(try arrow.string("way"), "focus")
+      _ = try execute(arrow, arbiter: arbiter)
+      let moved = try capture("Target")
+      XCTAssertEqual(try field(moved).text?.selection, NSRange(location: 2, length: 1))
+      XCTAssertEqual(try field(capture("Other")).value, "Protected draft")
+      XCTAssertEqual(try execute(prepare(moved, field(moved), "select_text")).string("effect"), "confirmed")
+    }
+    let again = try capture("Target")
+    let late = try prepare(again, field(again), "type")
     try interfere(3)
     XCTAssertEqual(try execute(late, "wrong").string("dispatch"), "not_sent")
     XCTAssertEqual(try field(capture("Target")).value, "User change")

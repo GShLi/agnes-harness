@@ -141,16 +141,27 @@
       }
 
       let fence = SessionFence()
+      let terminate = NotificationCenter.default.addObserver(
+        forName: NSApplication.willTerminateNotification, object: nil, queue: nil
+      ) { _ in
+        fence.invalidate()
+        fence.keys.drain()
+      }
+      defer { NotificationCenter.default.removeObserver(terminate) }
       if model, let reservation { fence.protect(reservation.marker) }
       let watchdog = DispatchSource.makeTimerSource(queue: .global(qos: .userInteractive))
       watchdog.schedule(deadline: .now() + .seconds(1), repeating: .seconds(1))
-      watchdog.setEventHandler { if fence.expired { exit(0) } }
+      watchdog.setEventHandler { if fence.expired { fence.invalidate(); fence.keys.drain(); exit(0) } }
       watchdog.resume()
       defer { watchdog.cancel() }
       let arbiter: InputArbiter? =
         try target == nil && pending == nil
         ? nil : DispatchQueue.main.sync { try InputArbiter(fence, holding: reservation) }
-      defer { withExtendedLifetime(arbiter) {} }
+      defer {
+        fence.invalidate()
+        fence.keys.drain()
+        withExtendedLifetime(arbiter) {}
+      }
       try reply(ready, ["proof": session.ready])
       let selected = target.flatMap(ProcessRef.init)
       if target != nil && selected == nil { throw Refusal.unavailable }
@@ -188,6 +199,7 @@
           }
         } catch {
           fence.invalidate()
+          fence.keys.drain()
           exit(0)
         }
       }

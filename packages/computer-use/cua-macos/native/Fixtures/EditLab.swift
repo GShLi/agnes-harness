@@ -1,7 +1,7 @@
 import AppKit
 
 // Two disposable documents with identically labelled fields. The parent can
-// simulate interference, but only AX can perform the writes under test.
+// simulate interference. Editing uses AX or directed events from the parent.
 let app = NSApplication.shared
 app.setActivationPolicy(.regular)
 app.finishLaunching()
@@ -53,6 +53,10 @@ DispatchQueue.main.async {
         case 1: target.0.makeFirstResponder(target.1)
         case 2: target.0.makeFirstResponder(target.2)
         case 3: target.2.string = "User change"
+        case 4:
+          target.0.makeKeyAndOrderFront(nil)
+          target.0.makeFirstResponder(target.2)
+          app.activate()
         default: exit(1)
         }
         ready()
