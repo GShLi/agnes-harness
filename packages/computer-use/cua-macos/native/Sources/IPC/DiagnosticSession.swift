@@ -302,7 +302,15 @@
                     }
                     result["payload"] = ["data": data]
                   case "observe":
-                    let output = try desktop.observe(r, grant, scopes, epoch, id)
+                    let output: Reply
+                    if name == "list_actions", scopes == ["ax"],
+                      let evidence = try desktop.readSubmission(
+                        r, operation: p.string("operationId"), grant: grant, lease: id, epoch: epoch)
+                    {
+                      output = evidence
+                    } else {
+                      output = try desktop.observe(r, grant, scopes, epoch, id)
+                    }
                     if let data = output.image {
                       let digest = sha(data)
                       let size = 128 * 1024

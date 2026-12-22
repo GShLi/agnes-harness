@@ -21,6 +21,8 @@ type Message = {
   contentRevision: number
 }
 export type MacDraft = Message & {
+  nonce: string
+  attachments: 0
   kind: 'outward'
   appIdentity: string
   submit: string
@@ -40,6 +42,11 @@ export type MacInboxEntry = Message & {
 }
 export interface MacSubmissionOptions {
   key: Uint8Array
+  // Explicit local routes are still checked against the native plan effects.
+  local?(call: Call, basis: Basis, request: Request): boolean
+  // An observer must explicitly support an original-operation lookup
+  // independent of the device reply. Never reconnect for this lookup.
+  canVerifyUncertain?(call: Call): boolean
   current(call: Call, appIdentity: string, revision: number): boolean
   // Independent Host-selected recipient and draft. Never derive this from the screen.
   expected(call: Call): Readonly<Message> | undefined
@@ -51,7 +58,12 @@ export interface MacSubmissionOptions {
     signal: AbortSignal,
   ): Promise<MacDraft | { kind: 'local' | 'unknown' }>
   // Original window only. A disconnected, locked or changed account must refuse the read.
-  readInbox(call: Call, basis: Basis, signal: AbortSignal): Promise<readonly MacInboxEntry[]>
+  readInbox(
+    call: Call,
+    basis: Basis,
+    signal: AbortSignal,
+    origin: Pick<Outward, 'operationId' | 'targetDigest' | 'argumentDigest'>,
+  ): Promise<readonly MacInboxEntry[]>
 }
 type Write = Extract<Ready, { kind: 'write' }>
 type Outward = Extract<Subject, { risk: 'outward' }>
@@ -75,7 +87,10 @@ function counter(n: number) {
 }
 function card(d: MacDraft, request: Request) {
   check(
-    request.action === 'invoke' &&
+    'element' in request &&
+      ['invoke', 'click', 'perform_action', 'key', 'paste'].includes(request.action) &&
+      text(d.nonce) &&
+      d.attachments === 0 &&
       text(d.submit) &&
       d.submit === request.element &&
       text(d.account) &&
@@ -95,6 +110,8 @@ function card(d: MacDraft, request: Request) {
     收件范围: d.recipientKind === 'person' ? '个人' : '群聊',
     收件人: d.recipient,
     正文: d.content,
+    版本: d.contentRevision,
+    附件: 0,
   })
   const summary = `外发消息 · 仅本次，以下为不可信界面内容 ${display}`
   check(summary.length <= 512)
@@ -219,6 +236,7 @@ export function createMacSubmission(options: MacSubmissionOptions) {
         const s = result.subject
         const id = digest(call)
         const prev = pending.get(id)
+        if (!prev && s.risk !== 'outward' && options.local?.(call, basis, request)) return result
         const f = await base.resolveTarget(call, request, signal)
         check(
           f.strong === true &&
@@ -235,7 +253,7 @@ export function createMacSubmission(options: MacSubmissionOptions) {
           d.kind === 'outward' &&
             d.appIdentity === f.identity &&
             basis.kind === 'observation' &&
-            request.action === 'invoke' &&
+            'observation' in request &&
             basis.observation === request.observation &&
             basis.rev.bindingId === request.target &&
             basis.rev.grantRevision === s.grantRevision &&
@@ -247,6 +265,7 @@ export function createMacSubmission(options: MacSubmissionOptions) {
         const subject: Outward = {
           ...s,
           risk: 'outward',
+          effects: [request.action, 'outward'],
           evidence: {
             ...message(d),
             submit: d.submit,
@@ -315,13 +334,14 @@ export function createMacSubmission(options: MacSubmissionOptions) {
             receipt.actionId === c.actionId &&
             receipt.operationId === c.operationId &&
             receipt.effectId === c.effectId &&
-            receipt.cleanup === 'clear' &&
-            receipt.dispatch === 'sent' &&
-            receipt.effect === 'confirmed',
+            receipt.dispatch !== 'not_sent' &&
+            receipt.cleanup !== 'failed' &&
+            ((receipt.dispatch === 'sent' && receipt.effect === 'confirmed' && receipt.cleanup === 'clear') ||
+              options.canVerifyUncertain?.(call) === true),
         )
         p.checked = true
         await authorized(call, p.subject, signal)
-        const rows = await options.readInbox(call, structuredClone(p.basis), signal)
+        const rows = await options.readInbox(call, structuredClone(p.basis), signal, p.subject)
         await authorized(call, p.subject, signal)
         return settle(rows, c, evidence)
       },

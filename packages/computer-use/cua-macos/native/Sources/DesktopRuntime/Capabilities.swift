@@ -136,6 +136,14 @@ extension Observation {
       guard (try? el.validate(editing: editing)) != nil else { continue }
       allow("list_actions")
       if el.pressed { allow("get_action_schema") }
+      if let submission, submission.element.id == el.id {
+        if (try? submission.check()) != nil {
+          allow("perform_action")
+          allow("click")
+          allow("invoke")
+        }
+        continue
+      }
       if role == kAXCheckBoxRole && el.pressed && el.value != nil {
         allow("perform_action")
         allow("click")

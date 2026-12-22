@@ -1,0 +1,304 @@
+import type { Execute } from '@agnes/cua-contract'
+import { macDevelopmentDial } from '@agnes/cua-macos'
+import { syntheticDesktop } from '@agnes/cua-testkit'
+import { expect, it, vi } from 'vitest'
+import { macNativeAction } from '../src/desktop/mac-row.js'
+import { setup } from './fixtures/desktop.js'
+
+const device = vi.hoisted(() => ({ mode: 'step', live: true, locked: false }))
+vi.mock('@agnes/cua-macos', async (load) => ({
+  ...(await load<typeof import('@agnes/cua-macos')>()),
+  macDevelopmentDial: vi.fn(),
+}))
+vi.mock('../src/desktop/mac-device.js', () => ({
+  acquireMacDevice: async () => ({
+    verified: { helperBuild: 'fixture', manifestDigest: 'a'.repeat(64) },
+    inspect: () => ({ accessibility: true, screen: true, locked: device.locked }),
+    release() {},
+  }),
+}))
+vi.mock('../src/desktop/mac-approval.js', () => ({
+  macApproval: () => ({ mode: device.mode, current: () => device.live, close() {} }),
+}))
+
+const draft = {
+  account: 'sender',
+  recipient: 'recipient-42',
+  recipientKind: 'person',
+  content: 'Hello',
+  contentRevision: 1,
+  focusRevision: 4,
+  baseline: 0,
+  attachments: 0,
+  submit: 'button',
+  nonce: 'secret-nonce',
+} as const
+const instruction = '账号「sender」向个人「recipient-42」发送「Hello」版本1'
+const target = 'window'
+const press = { target, observation: 'obs', element: draft.submit }
+const signal = new AbortController().signal
+
+it.each([
+  ['step', 'invoke', 'accepted'],
+  ['app', 'click', 'accepted'],
+  ['step', 'perform_action', 'local_echo'],
+  ['step', 'click', 'lost'],
+  ['app', 'invoke', 'disconnected'],
+  ['step', 'click', 'pending'],
+  ['step', 'invoke', 'changed'],
+  ['step', 'invoke', 'weak'],
+  ['step', 'invoke', 'revoked'],
+  ['step', 'invoke', 'locked'],
+  ['step', 'invoke', 'takeover'],
+  ['step', 'invoke', 'capabilities'],
+  ['step', 'invoke', 'wrongNonce'],
+  ['step', 'invoke', 'missing'],
+  ['step', 'invoke', 'mismatch'],
+  ['app', 'invoke', 'partial'],
+  ['step', 'invoke', 'noIntent'],
+  ['step', 'invoke', 'ordinary'],
+] as const)(
+  'runs %s %s through admission, permit and private observation (%s)',
+  async (mode, action, scenario) => {
+    const { origin, id } = setup()
+    device.mode = mode
+    device.live = true
+    device.locked = false
+    const { helper, state } = syntheticDesktop()
+    const basis = state.facts.basis
+    if (basis?.kind !== 'observation') throw Error('missing observation')
+    const base = {
+      backend: 'macos',
+      way: 'background',
+      mechanism: 'AX',
+      status: 'supported',
+      canRequest: true,
+      canExecute: true,
+      limits: {},
+    } as const
+    let revision = 1
+    let busy = false
+    let checks = 0
+    let delivered: Execute | undefined
+    const ordinary = scenario === 'ordinary'
+    helper.probe = async () => [
+      { ...base, action: 'find_apps' },
+      { ...base, action: 'get_app', ensureRunning: false },
+      { ...base, action: 'list_windows' },
+      { ...base, action: 'capture', variant: 'ax' },
+      {
+        ...base,
+        action,
+        observation: 'obs',
+        revision,
+        elements: [draft.submit],
+        ...(busy ? { reason: 'USER_BUSY', canExecute: false } : {}),
+      },
+    ]
+    helper.read = async (op) => {
+      switch (op.request.action) {
+        case 'find_apps':
+          return {
+            data: {
+              apps: [
+                {
+                  app: 'a',
+                  running: true,
+                  label: 'Synthetic',
+                  identityStrength: scenario === 'weak' ? 'weak' : 'strong',
+                },
+              ],
+            },
+          }
+        case 'get_app':
+          return { data: { instance: 'i', started: false, needsWindow: false } }
+        case 'list_windows':
+          return {
+            data: {
+              snapshot: 's',
+              windows: [
+                {
+                  target,
+                  label: 'Fixture',
+                  focused: false,
+                  onCurrentSpace: true,
+                  geometryRevision: 1,
+                  visibility: 'visible',
+                },
+              ],
+            },
+          }
+        case 'capture':
+          return {
+            data: {
+              target,
+              observation: 'obs',
+              mode: 'ax',
+              validForMs: 15000,
+              integrity: 'complete',
+              truncated: false,
+              hasUnreadableElements: false,
+              limits: [],
+              elements: [
+                {
+                  element: draft.submit,
+                  role: ordinary ? 'AXCheckBox' : 'AXButton',
+                  label: 'untrusted',
+                  enabled: true,
+                  actions: ['act'],
+                },
+              ],
+            },
+            rev: basis.rev,
+            ...(ordinary || scenario === 'missing' ? {} : { privateSubmission: draft }),
+          }
+        case 'list_actions': {
+          checks++
+          if (!delivered) throw Error('read before dispatch')
+          expect(op.request).toEqual({ action: 'list_actions', ...press })
+          expect(op.operationId).toBe(delivered.operationId)
+          expect(op.basis).toEqual(delivered.basis)
+          const { operationId, actionId, effectId } = delivered
+          return {
+            data: { actions: [] },
+            privateRecord: {
+              ...draft,
+              operationId,
+              actionId,
+              effectId,
+              seq: 1,
+              nonce: scenario === 'wrongNonce' ? 'other' : draft.nonce,
+              proof: scenario === 'local_echo' ? 'local_echo' : 'accepted',
+              mayStillSend: scenario === 'pending',
+            },
+          }
+        }
+        default:
+          throw Error('unexpected read')
+      }
+    }
+    state.subject = {
+      ...state.subject,
+      effects: ordinary || scenario === 'mismatch' || scenario === 'missing' ? [action] : [action, 'outward'],
+    }
+    vi.mocked(macDevelopmentDial).mockImplementation((install) => async () => {
+      const execute = helper.execute
+      helper.execute = async (lease, op, signal) => {
+        if (!install.consume(lease, op)) throw Error('invalid permit')
+        const receipt = await execute(lease, op, signal)
+        delivered = op
+        if (scenario === 'locked') device.locked = true
+        if (scenario === 'disconnected' || scenario === 'revoked') device.live = false
+        if (scenario === 'lost' || scenario === 'disconnected') throw Error('EOF')
+        if (scenario === 'partial')
+          return { ...receipt, code: 'PARTIAL', dispatch: 'may_have_sent', effect: 'partial' }
+        return receipt
+      }
+      return helper
+    })
+    const mount = macNativeAction(
+      { manifest: '', signature: '', archive: '', publicKey: '', contractSha256: '' },
+      'local-dev',
+      '/unused',
+    )
+    const row = mount(origin, { integrity: 'trusted', current: () => true })
+    if (!row) throw Error('missing row')
+    const { review, lifecycle } = row
+    const call = () => ({ ...id, generation: review.generation, toolUseId: crypto.randomUUID() })
+    const proof = {
+      generation: review.generation,
+      attempt: 1 as const,
+      authorizationId: 'grant',
+      effectId: crypto.randomUUID(),
+      intentSeq: '1',
+    }
+    const source = {
+      seq: 1,
+      text:
+        ordinary || scenario === 'noIntent'
+          ? '切换选项'
+          : scenario === 'changed'
+            ? instruction.replace('Hello', 'World')
+            : instruction,
+    }
+    await lifecycle.open(signal)
+    try {
+      for (const request of [
+        { action: 'find_apps', query: ordinary ? 'AGH Computer Use' : 'Synthetic' },
+        { action: 'get_app', app: 'a', ensureRunning: false, interaction: 'background' },
+        { action: 'list_windows', instance: 'i' },
+        { action: 'capture', target, mode: 'ax' },
+      ] as const) {
+        const next = call()
+        const ready = await review.prepare(next, { request }, signal, source)
+        if (ready.kind !== 'read') throw Error(JSON.stringify(ready))
+        const token = await review.issuePermit(
+          next,
+          { ...ready, ...proof, effectId: crypto.randomUUID() },
+          signal,
+        )
+        const result = await review.invocation(token).invoke(next.toolUseId, { request }, signal)
+        expect(result).toMatchObject({ ok: true })
+        expect(JSON.stringify(result)).not.toMatch(/secret-nonce|sender|recipient-42|Hello/)
+      }
+      const next = call()
+      const request = {
+        ...press,
+        action,
+        ...(action === 'click'
+          ? { count: 1, button: 'left', interaction: 'background' }
+          : action === 'perform_action'
+            ? { actionRef: 'act', schemaRevision: 'schema' }
+            : {}),
+      }
+      const ready = await review.prepare(next, { request }, signal, source)
+      if (['weak', 'missing', 'mismatch', 'noIntent', 'changed'].includes(scenario)) {
+        expect(ready.kind).toBe('deny')
+        expect(state.accepted).toHaveLength(0)
+        return
+      }
+      if (ready.kind !== 'write') throw Error(JSON.stringify(ready))
+      expect(ready).toMatchObject(
+        ordinary
+          ? { risk: 'ordinary', approval: 'covered' }
+          : { risk: 'outward', approval: mode === 'step' ? 'outward_once' : 'covered' },
+      )
+      if (!ordinary) expect(ready.summary).toContain(draft.recipient)
+      if (scenario === 'takeover' || scenario === 'capabilities') {
+        if (scenario === 'takeover') busy = true
+        else revision++
+        await expect(review.recheck(next, ready.reviewId, signal)).rejects.toThrow()
+        expect(state.accepted).toHaveLength(0)
+        return
+      }
+      expect(await review.recheck(next, ready.reviewId, signal)).toEqual(ready)
+      const permit = { ...proof, ...ready }
+      if (ready.approval !== 'covered')
+        await expect(review.issuePermit(next, permit, signal)).rejects.toThrow()
+      const token = await review.issuePermit(
+        next,
+        { ...permit, ...(ready.approval === 'covered' ? {} : { decisionId: 'once' }) },
+        signal,
+      )
+      const result = await review.invocation(token).invoke(next.toolUseId, { request }, signal)
+      expect(state.accepted).toEqual([ready.operationId])
+      expect(() => review.invocation(token)).toThrow()
+      const terminal = ['lost', 'accepted', 'partial'].includes(scenario)
+      expect(checks).toBe(['revoked', 'locked', 'disconnected', 'ordinary'].includes(scenario) ? 0 : 1)
+      if (!ordinary)
+        expect(result).toMatchObject({
+          receipt: {
+            business: terminal ? 'confirmed' : scenario === 'local_echo' ? 'local_echo' : 'unverified',
+          },
+        })
+      if (scenario === 'lost' || scenario === 'disconnected')
+        expect(result).toMatchObject({ ok: false, receipt: { cleanup: 'unknown' } })
+      if (['local_echo', 'pending', 'wrongNonce'].includes(scenario)) {
+        expect(await review.prepare(call(), { request }, signal, source)).toMatchObject({ kind: 'deny' })
+        expect(state.accepted).toHaveLength(1)
+      }
+    } finally {
+      await lifecycle.close('exit')
+    }
+  },
+)

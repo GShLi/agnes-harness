@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { createRuntime } from '@agnes/cua'
+import { parseMacRequest } from '@agnes/cua/tool'
 import type { Call } from '@agnes/cua-contract'
 import { proof, syntheticCall, syntheticDesktop } from '@agnes/cua-testkit'
 import { expect, it, onTestFinished } from 'vitest'
@@ -12,6 +13,8 @@ function fixture(permissionMode: Call['permissionMode'] = 'step') {
   const { state, ports, helper, clock } = syntheticDesktop(call)
   const draft: MacDraft = {
     kind: 'outward',
+    nonce: 'synthetic',
+    attachments: 0,
     appIdentity: 'signed-editor',
     account: 'sender',
     recipient: 'recipient-42',
@@ -25,6 +28,7 @@ function fixture(permissionMode: Call['permissionMode'] = 'step') {
     plainTextOnly: true,
     complete: true,
   }
+  state.subject = { ...state.subject, effects: ['invoke', 'outward'] }
   const host = {
     draft,
     active: true,
@@ -72,7 +76,8 @@ function fixture(permissionMode: Call['permissionMode'] = 'step') {
     }
     return receipt
   }
-  const service = createRuntime(gate.wrap(ports), helper, undefined, clock.now)
+  const wrapped = gate.wrap(ports)
+  const service = createRuntime(wrapped, helper, undefined, clock.now)
   onTestFinished(async () => {
     gate.close()
     if (state.lost) await expect(service.close()).rejects.toThrow('CLEANUP_FAILED')
@@ -89,7 +94,7 @@ function fixture(permissionMode: Call['permissionMode'] = 'step') {
       commit: permissionMode === 'app' ? commit : { ...commit, decisionId: decisionId ?? '' },
     }
   }
-  return { call, host, state, service, prepare, clock }
+  return { call, host, state, service, prepare, clock, wrapped }
 }
 
 const accepted: MacInboxEntry = {
@@ -129,6 +134,8 @@ it.each(['app', 'step'] as const)(
 )
 
 it.each([
+  { attachments: 1 },
+  { nonce: '' },
   { account: 'wrong' },
   { recipientKind: 'group' },
   { recipient: 'wrong' },
@@ -154,6 +161,8 @@ it.each([
 
 it.each([
   'identity',
+  'nonce',
+  'attachments',
   'approval',
   'expired',
   'revoked',
@@ -170,6 +179,9 @@ it.each([
   switch (scenario) {
     case 'identity':
       state.facts = { ...state.facts, strong: false }
+      break
+    case 'attachments':
+      Object.assign(host.draft, { attachments: 1 })
       break
     case 'approval':
       Reflect.deleteProperty(commit, 'decisionId')
@@ -261,3 +273,30 @@ it('keeps only one permit live across racing reviews of a single call', async ()
   expect(host.inbox).toEqual([accepted])
   expect(state.accepted).toEqual(['operation'])
 })
+
+it.each(['key', 'paste'] as const)(
+  'classifies %s by effect while refusing its unavailable submit route',
+  async (action) => {
+    const { call, wrapped, state, service } = fixture()
+    const basis = state.facts.basis
+    if (!basis) throw Error('missing basis')
+    const op =
+      action === 'key'
+        ? { ...request, action, key: 'Enter', modifiers: [], interaction: 'background' as const }
+        : {
+            ...request,
+            action,
+            textRef: 'draft',
+            format: 'text' as const,
+            interaction: 'background' as const,
+          }
+    state.subject = { ...state.subject, risk: 'ordinary', effects: [action] }
+    expect(await wrapped.verifySubject(call, basis, op, signal)).toMatchObject({
+      kind: 'matched',
+      subject: { risk: 'outward', effects: [action, 'outward'] },
+    })
+    expect(() => parseMacRequest({ request: op })).toThrow('INVALID_REQUEST')
+    expect(await service.prepare(call, op, signal)).toMatchObject({ kind: 'deny' })
+    expect(state.accepted).toHaveLength(0)
+  },
+)

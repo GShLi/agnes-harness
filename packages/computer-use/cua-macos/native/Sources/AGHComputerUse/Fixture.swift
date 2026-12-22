@@ -1,8 +1,10 @@
 #if DEBUG
   import AppKit
+  import DesktopRuntime
 
   // This app has no IPC command handler. The parent must operate its actual AX controls.
   final class SampleWindow: NSWindow {
+    private let receiver = SampleReceiver()
     private var created: SampleWindow?
 
     @objc func newDocument(_ sender: Any) {
@@ -30,6 +32,11 @@
       toggle.frame = NSRect(x: 12, y: 12, width: 180, height: 26)
       contentView?.addSubview(text)
       contentView?.addSubview(toggle)
+      if name == "Sample B" {
+        let button = receiver.button()
+        button.frame = NSRect(x: 200, y: 10, width: 145, height: 32)
+        contentView?.addSubview(button)
+      }
       if name == "Sample A" {
         let button = NSButton(title: "New Document", target: self, action: #selector(newDocument(_:)))
         button.frame = NSRect(x: 200, y: 10, width: 145, height: 32)
