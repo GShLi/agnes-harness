@@ -287,6 +287,60 @@
     }
 
     #if DEBUG
+      // WindowServer can list an opening window before its opacity and bounds settle.
+      // Sample only the original process and window. A timeout never establishes a binding.
+      private func waitForPlacement(
+        pid: pid_t, number: CGWindowID, rect: CGRect,
+        now: () -> ContinuousClock.Instant = { .now },
+        pause: () async throws -> Void = { try await Task.sleep(for: .milliseconds(50)) },
+        sample: () throws -> (hidden: Bool, layers: [WindowLayer])
+      ) async throws -> WindowPlacement? {
+        let deadline = now() + .seconds(1)
+        while now() < deadline {
+          try Task.checkCancellation()
+          let (hidden, layers) = try sample()
+          let placement = WindowPlacement(hidden: hidden, minimized: false, pid: pid,
+            bounds: rect, index: 0, peers: [rect], layers: layers)
+          guard now() < deadline else { break }
+          if placement.id == number { return placement }
+          try await pause()
+        }
+        return nil
+      }
+
+      func testOpeningWindowRequiresCompleteEvidenceBeforeDeadline() async throws {
+        let rect = CGRect(x: 80, y: 80, width: 220, height: 90)
+        func layer(_ id: CGWindowID, alpha: CGFloat = 1) -> WindowLayer {
+          WindowLayer(id: id, pid: 42, bounds: rect, layer: 0, alpha: alpha)
+        }
+        let start = ContinuousClock.now
+        var instant = start
+        let result = try await waitForPlacement(
+          pid: 42, number: 7, rect: rect, now: { instant },
+          pause: { instant += .milliseconds(50) }
+        ) {
+          (false, [layer(7, alpha: instant < start + .milliseconds(400) ? 0.75 : 1)])
+        }
+        XCTAssertEqual(result?.id, 7)
+        XCTAssertEqual(instant, start + .milliseconds(400))
+
+        for layers in [[layer(7), layer(8)], [layer(8)], [layer(7, alpha: 0.75)], []] {
+          instant = start
+          let missing = try await waitForPlacement(
+            pid: 42, number: 7, rect: rect, now: { instant },
+            pause: { instant += .milliseconds(50) }
+          ) { (false, layers) }
+          XCTAssertNil(missing)
+          XCTAssertEqual(instant, start + .seconds(1))
+        }
+        instant = start
+        let late = try await waitForPlacement(pid: 42, number: 7, rect: rect, now: { instant }) {
+          instant += .seconds(1)
+          return (false, [layer(7)])
+        }
+        XCTAssertNil(late)
+      }
+
       // Exercise the real LaunchServices flags without weakening the signed
       // catalog. A disposable fixture is deliberately outside that catalog.
       func testBackgroundLaunchCreatesSeparateLabProcesses() async throws {
@@ -348,21 +402,13 @@
           let rect = CGRect(x: try XCTUnwrap(state["x"] as? CGFloat),
             y: try XCTUnwrap(state["y"] as? CGFloat), width: try XCTUnwrap(state["width"] as? CGFloat),
             height: try XCTUnwrap(state["height"] as? CGFloat))
-          let deadline = ContinuousClock.now + .seconds(1)
-          var layers = try WindowLayer.current()
-          while !layers.contains(where: { $0.pid == process.pid && $0.id == number }) && .now < deadline {
-            try await Task.sleep(for: .milliseconds(50))
-            layers = try WindowLayer.current()
+          let placement = try await waitForPlacement(pid: process.pid, number: number, rect: rect) {
+            try demand(process.isCurrent && front == workspace.frontmostApplication && !app.isActive)
+            return try (app.isHidden, WindowLayer.current())
           }
-          let landing = WindowPlacement(hidden: app.isHidden, minimized: false, pid: process.pid,
-            bounds: rect, index: 0, peers: [rect], layers: layers)
-          if layers.contains(where: { $0.pid == process.pid && $0.id == number }) {
-            XCTAssertEqual(landing.id, number)
-          } else {
-            // NSWindow.isOnActiveSpace alone cannot authenticate a WindowServer match.
-            XCTAssertNil(landing.id)
-            XCTAssertEqual(landing.state, "unknown")
-          }
+          let landing = try XCTUnwrap(placement, "WindowServer did not confirm the launched window in time")
+          XCTAssertEqual(landing.id, number)
+          XCTAssertTrue(["visible", "occluded"].contains(landing.state))
           print("LaunchLab WindowServer placement:", landing.state)
           try demand(front == workspace.frontmostApplication && !app.isActive)
           return process

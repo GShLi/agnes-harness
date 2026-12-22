@@ -263,7 +263,13 @@ export function computerAccess(home, storage, settings, ask, visible, changed = 
         requested = true
         const prompt = new AbortController()
         const decision = await ask(
-          { session, mode, reason: 'launch', choices: [{ name, bundle, index, strong: false, publisher }] },
+          {
+            session,
+            mode,
+            reason: 'launch',
+            ...(newInstance ? { newInstance: true } : {}),
+            choices: [{ name, bundle, index, strong: false, publisher }],
+          },
           AbortSignal.any([signal, prompt.signal]),
         )
         current()
