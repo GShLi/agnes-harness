@@ -49,13 +49,13 @@
     }
 
     enum Selection {
-      case running(ProcessRef, clipboard: Bool = false)
+      case running(ProcessRef, clipboard: Bool = false, launch: DesktopLaunch? = nil)
       case installed(DesktopLaunch)
     }
 
     static func decision(_ pipe: FileHandle, timeout: Int32 = 90000) throws -> Data {
       var data = Data()
-      // A stopped selection keeps fd 6 open for the subsequent launch intent.
+      // A launch-capable selection keeps fd 6 open for the subsequent launch intent.
       // Foundation can wait to fill upToCount even after a complete short line.
       var buffer = [UInt8](repeating: 0, count: 1024)
       let end = ContinuousClock.now + .milliseconds(timeout)
@@ -102,7 +102,14 @@
         let target = list[index]
         _ = try target.validate()
         try demand(identity(target).id == running[index].identity)
-        return .running(target, clipboard: try Wire.object(data)["clipboard"] != nil)
+        var launch: DesktopLaunch?
+        if running[index].strong, let record = try? DesktopInstallation.selectedInstallation(target),
+          record.app.identity == running[index].identity
+        {
+          launch = try DesktopLaunch(
+            record, intent: DesktopOffer.LaunchIntent(verified: data), pipe: pipe, selected: target)
+        }
+        return .running(target, clipboard: try Wire.object(data)["clipboard"] != nil, launch: launch)
       }
       return .installed(
         try DesktopLaunch(

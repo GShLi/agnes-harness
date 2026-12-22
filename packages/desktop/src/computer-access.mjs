@@ -115,7 +115,7 @@ export function computerAccess(home, storage, settings, ask, visible, changed = 
         typeof offer === 'string' &&
         visible(session),
     )
-    const { challenge, apps, protocol, resume, clipboard } = JSON.parse(offer)
+    const { challenge, apps, protocol, resume, clipboard, newInstance: supportsInstance } = JSON.parse(offer)
     check(resume === undefined || resume === true)
     if (protocol !== 3) return { error: 'DESKTOP_UPDATE_REQUIRED' }
     check(
@@ -250,10 +250,11 @@ export function computerAccess(home, storage, settings, ask, visible, changed = 
       signature,
       ...(paste ? { clipboard: true } : {}),
       ...(installed ? { launch: false, query } : {}),
-      async openOnce(operation) {
+      async openOnce(operation, newInstance = false) {
         current()
         check(
-          installed &&
+          typeof newInstance === 'boolean' &&
+            (newInstance ? selected.strong && supportsInstance === true : installed) &&
             committed &&
             !requested &&
             typeof operation === 'string' &&
@@ -273,7 +274,12 @@ export function computerAccess(home, storage, settings, ask, visible, changed = 
         return {
           launch: true,
           operation,
-          signature: signed(['agh-desktop-launch-v3', signature, operation].join('|')),
+          ...(newInstance ? { newInstance: true } : {}),
+          signature: signed(
+            [newInstance ? 'agh-desktop-instance-v1' : 'agh-desktop-launch-v3', signature, operation].join(
+              '|',
+            ),
+          ),
           commit() {
             prompt.abort()
             current()
@@ -428,7 +434,7 @@ export function computerAccess(home, storage, settings, ask, visible, changed = 
             if (phase === 'live') {
               if (req.reason === 'launch') {
                 phase = 'launch'
-                const result = await openOnce(req.operation)
+                const result = await openOnce(req.operation, req.newInstance)
                 lifetime.signal.throwIfAborted()
                 if (result.error) {
                   phase = 'live'

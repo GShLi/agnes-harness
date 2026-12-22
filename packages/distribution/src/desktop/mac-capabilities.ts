@@ -28,6 +28,7 @@ export const allowedActions = [
   'list_apps',
   'find_apps',
   'get_app',
+  'launch_app',
   'list_windows',
   'capture',
 ] as const
@@ -123,9 +124,20 @@ function catalog(vision: boolean): Capability[] {
         rows.push(blocked({ ...common, action, variant, limits }, 'TARGET_REQUIRED'))
       }
     } else if (action === 'wait') {
-      rows.push(
-        blocked({ ...common, action, variant: 'tree', limits: { timeoutMs: 5000 } }, 'OBSERVATION_REQUIRED'),
-      )
+      for (const variant of [
+        'tree',
+        'windows',
+        'state',
+        'focus',
+        'stable_tree',
+        'pixels',
+        'stable_pixels',
+      ] as const) {
+        if (!vision && variant.endsWith('pixels')) continue
+        rows.push(
+          blocked({ ...common, action, variant, limits: { timeoutMs: 5000 } }, 'OBSERVATION_REQUIRED'),
+        )
+      }
     } else {
       const limits: Record<string, number> = {}
       if (action === 'perform_action') limits.arguments = 0
@@ -162,7 +174,7 @@ function catalog(vision: boolean): Capability[] {
       rows.push(
         blocked(
           { ...common, way, action, limits },
-          ['list_apps', 'find_apps', 'get_app', 'list_windows'].includes(action)
+          ['list_apps', 'find_apps', 'get_app', 'launch_app', 'list_windows'].includes(action)
             ? 'APP_SELECTION_REQUIRED'
             : 'TARGET_REQUIRED',
         ),
@@ -205,7 +217,8 @@ export function macCapabilities(
     }
     // Resolve hard denials before any recoverable permission or consent prompt.
     if (!c.canRequest) return { ...c, canExecute: false }
-    const pixels = c.action === 'capture' && c.variant !== 'ax'
+    const pixels =
+      (c.action === 'capture' && c.variant !== 'ax') || (c.action === 'wait' && c.variant.endsWith('pixels'))
     if (target && pixels && (!vision || !desktop)) return blocked(c, 'BLOCKED', false)
     if (target && controls.some((action) => action === c.action)) {
       if (busy) return blocked(c, 'USER_BUSY', false)

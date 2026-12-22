@@ -128,7 +128,7 @@ describe('computer_use tool', () => {
       { request: { ...examples.capture, privateEditor: 'editor' } },
       { request: list, action: 'set_value' },
       { ...list, query: 'unrelated' },
-      { request: examples.launch_app },
+      { request: { ...examples.launch_app, interaction: 'focus' } },
       { request: { ...examples.get_app, ensureRunning: true, url: 'file:///tmp/app' } },
       { request: { ...examples.get_app, ensureRunning: true, interaction: 'focus' } },
       { request: { action: 'find_apps', query: '   ' } },

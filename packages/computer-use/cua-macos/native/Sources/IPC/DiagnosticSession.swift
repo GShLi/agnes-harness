@@ -111,7 +111,7 @@
       sample: Bool = false, bootstrap: Bootstrap?, model: Bool, authorizedDesktop: Bool,
       pending: DesktopLaunch?, clipboard: Bool = false
     ) throws {
-      try demand(pending == nil || (authorizedDesktop && model && target == nil && !sample))
+      try demand(pending == nil || (authorizedDesktop && model && !sample && target?.processIdentifier == pending?.selected?.pid))
       let control = FileHandle(fileDescriptor: 3)
       let config = try bootstrap ?? readBootstrap(FileHandle(fileDescriptor: 4))
       let desktopControl = try reservation != nil || target != nil || pending != nil
@@ -273,10 +273,11 @@
               desktops[id] = try Desktop(
                 process: selected, ownedSample: sample, build: config.helperBuild, access: fence,
                 key: pairing.key, model: model, authorizedDesktop: authorizedDesktop,
-                clipboard: clipboard, sampleStep: sample && p["permissionMode"] as? String == "step")
+                clipboard: clipboard, sampleStep: sample && p["permissionMode"] as? String == "step",
+                app: pending?.app ?? ref())
             }
             if let arbiter, let desktopPID, desktopPID != selected?.pid,
-              p["permissionMode"] as? String == "step"
+              pending != nil || p["permissionMode"] as? String == "step"
             {
               DispatchQueue.main.sync { arbiter.monitor(desktopPID, lease: id) }
             }
@@ -299,7 +300,11 @@
               try p.fields([], ["target"])
               if p["target"] != nil { _ = try p.string("target") }
               if let desktop = desktops[id] {
-                result["payload"] = try desktop.probe(p["target"] as? String)
+                var rows = try desktop.probe(p["target"] as? String)
+                if p["target"] == nil, let pending, pending.selected != nil {
+                  rows += pending.probe()
+                }
+                result["payload"] = rows
               } else {
                 try demand(p["target"] == nil)
                 result["payload"] = pending?.probe() ?? [Object]()
@@ -309,8 +314,8 @@
               let epoch = try p.number("cancelEpoch")
               try fence.check(id, epoch)
               if method == "execute" {
-                if let desktop {
-                  let plan = try p.string("planId")
+                let plan = try p.string("planId")
+                if let desktop, pending?.owns(plan) != true {
                   if let saved = desktop.plans[plan], saved.action == "paste" {
                     let limit = requestStart + .milliseconds(try h.number("timeoutMs"))
                     desktop.plans[plan]?.deadline = min(saved.deadline, limit)
@@ -321,7 +326,8 @@
                   let (receipt, process) = try pending.execute(
                     p, lease: id, connection: connection, action: h.string("actionId"),
                     key: pairing.key, fence: fence,
-                    deadline: requestStart + .milliseconds(try h.number("timeoutMs")))
+                    deadline: requestStart + .milliseconds(try h.number("timeoutMs")),
+                    checkSession: { try arbiter?.check() })
                   if let process {
                     desktops[id] = try Desktop(
                       process: process, ownedSample: false, build: config.helperBuild,
@@ -350,7 +356,10 @@
                   if let prior = grantRevisions[id] { try demand(prior == grant) }
                   grantRevisions[id] = grant
                 }
-                if let desktop {
+                if method == "discover", name == "get_app", let pending {
+                  pending.beforeApproval = ActivityTracker.stamp(fence)
+                }
+                if let desktop, name != "launch_app" {
                   switch method {
                   case "discover":
                     let deadline = requestStart + .milliseconds(try h.number("timeoutMs"))
@@ -401,13 +410,20 @@
                     result["payload"] = ["data": try pending.discover(r)]
                   case "prepare":
                     try demand(scopes == ["ax"])
+                    guard let arbiter, let before = pending.beforeApproval else { throw Refusal.stale }
+                    pending.beforeApproval = nil
+                    let current = ActivityTracker.stamp(fence)
+                    try fence.acceptReview(before.count, current: current.count,
+                      allowed: arbiter.tracker.allows(before, current: current, step: true))
                     result["payload"] = try pending.prepare(
                       p, lease: id, epoch: epoch, build: config.helperBuild
                     ) { peer in
                       try fence.check(id, epoch)
-                      try arbiter?.check()
+                      try arbiter.check()
                       guard try peer.confirm() == desktopPID else { throw Refusal.forbidden }
                     }
+                    try fence.observeActivity(current.count)
+                    try fence.checkInput(current.count)
                   default: throw Refusal.forbidden
                   }
                 } else {

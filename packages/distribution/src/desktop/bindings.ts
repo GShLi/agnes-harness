@@ -60,6 +60,7 @@ export function createDesktopBindings(options: Authority) {
   const salt = randomBytes(32)
   const references = new Map<string, string>()
   const strong = new Set<string>()
+  const instances = new Set<string>()
   const windows = new Map<string, number>()
   const frames = new Map<string, string>()
   const observations = new Map<string, Observation>()
@@ -76,13 +77,17 @@ export function createDesktopBindings(options: Authority) {
       r.action === 'list_apps' || r.action === 'find_apps' || (r.action === 'capabilities' && !r.target)
     const ref = 'target' in r ? r.target : 'instance' in r ? r.instance : 'app' in r ? r.app : undefined
     const identity = ref ? references.get(ref) : undefined
-    const focus = r.action === 'show_window' || r.action === 'focus_app'
+    const reopen = r.action === 'show_window' && 'instance' in r
+    const focus = (r.action === 'show_window' && 'target' in r) || r.action === 'focus_app'
+    if ('instance' in r && r.instance && !instances.has(r.instance)) throw Error('STALE_TARGET')
     if (
       (focus || r.action === 'handoff' || (r.action === 'capabilities' && r.target)) &&
       (!ref || !windows.has(ref))
     )
       throw new Error('STALE_TARGET')
     check(discovery || identity)
+    const pixelWait = r.action === 'wait' && (r.condition === 'pixels' || r.source === 'pixels')
+    if (pixelWait) check(options.pixels?.(call) && windows.has(r.target))
     const pixels = r.action === 'capture' && r.mode !== 'ax'
     if (pixels) check(options.pixels?.(call) && options.publishImage)
     let basis: Basis | undefined =
@@ -117,12 +122,19 @@ export function createDesktopBindings(options: Authority) {
         },
       }
     }
-    const launch = r.action === 'get_app' && r.ensureRunning
+    if (reopen) {
+      check(identity && instances.has(r.instance))
+      basis = { kind: 'instance', instance: r.instance, startedAt: r.instance, desktopEpoch: 1 }
+    }
+    const launch = (r.action === 'get_app' && r.ensureRunning) || r.action === 'launch_app'
     if (launch) {
-      check(identity === r.app && options.installation?.(identity))
+      check(
+        identity === r.app &&
+          (r.action === 'launch_app' ? strong.has(identity) : options.installation?.(identity)),
+      )
       basis = { kind: 'installation', identity, catalogRevision: 1 }
     }
-    if (!focus && !launch && !isRead(r) && r.action !== 'handoff')
+    if (!focus && !reopen && !launch && !isRead(r) && r.action !== 'handoff')
       check(
         basis?.kind === 'observation' &&
           basis.rev.bindingId === ref &&
@@ -139,7 +151,10 @@ export function createDesktopBindings(options: Authority) {
       targetDigest,
       argumentDigest,
       operationId: digest({ owner, toolUseId: call.toolUseId, targetDigest, argumentDigest }),
-      view: pixels || frame || (r.action === 'capabilities' && options.vision?.(call)) ? 'vision' : 'text',
+      view:
+        pixelWait || pixels || frame || (r.action === 'capabilities' && options.vision?.(call))
+          ? 'vision'
+          : 'text',
       base: 'default_ask',
       enabled: true,
       locked: false,
@@ -161,11 +176,13 @@ export function createDesktopBindings(options: Authority) {
       allowSystemInput: false,
       helperBuild: options.helperBuild,
       capabilityRevision: 1,
-      readModes: pixels
-        ? [...(r.mode === 'som' ? ['ax'] : []), r.mode, 'readPixels', 'publishModel']
-        : frame
-          ? ['ax', 'readPixels', 'publishModel']
-          : ['ax'],
+      readModes: pixelWait
+        ? ['ax', 'readPixels']
+        : pixels
+          ? [...(r.mode === 'som' ? ['ax'] : []), r.mode, 'readPixels', 'publishModel']
+          : frame
+            ? ['ax', 'readPixels', 'publishModel']
+            : ['ax'],
       destinations: [options.destination ?? 'model'],
       platform: 'darwin',
       backend: 'macos',
@@ -226,9 +243,15 @@ export function createDesktopBindings(options: Authority) {
       check(
         f.identity &&
           (basis.kind === 'installation'
-            ? r.action === 'get_app' && r.ensureRunning && r.app === f.identity
-            : (basis.kind === 'observation' || basis.kind === 'window') &&
-              basis.rev.grantRevision === revision) &&
+            ? (r.action === 'launch_app' || (r.action === 'get_app' && r.ensureRunning)) &&
+              r.app === f.identity
+            : basis.kind === 'instance'
+              ? r.action === 'show_window' &&
+                'instance' in r &&
+                basis.instance === r.instance &&
+                instances.has(r.instance)
+              : (basis.kind === 'observation' || basis.kind === 'window') &&
+                basis.rev.grantRevision === revision) &&
           equal(f.basis, basis),
       )
       if (!options.ordinary(call, r, f.identity)) return { kind: 'unknown' }
@@ -265,7 +288,16 @@ export function createDesktopBindings(options: Authority) {
           if (row.identityStrength === 'strong') strong.add(row.app)
           references.set(row.app, row.app)
         }
-      if ('instance' in data && f.identity) references.set(data.instance, f.identity)
+      if ('instance' in data && f.identity) {
+        if (request.action === 'launch_app') {
+          check(!references.has(data.instance))
+          invalidateWindows()
+          for (const old of instances) references.delete(old)
+          instances.clear()
+        }
+        instances.add(data.instance)
+        references.set(data.instance, f.identity)
+      }
       if ('windows' in data && f.identity) {
         invalidateWindows()
         for (const w of data.windows) {
@@ -366,6 +398,36 @@ export function createDesktopBindings(options: Authority) {
     async readback(call, r, receipt, signal) {
       signal.throwIfAborted()
       const { facts: f, request } = lookup(call)
+      if (f.basis?.kind === 'instance') {
+        const w = receipt.window
+        check(
+          r.action === 'show_window' &&
+            'instance' in r &&
+            request.action === r.action &&
+            f.basis.instance === r.instance &&
+            w?.target === r.instance &&
+            receipt.operationId === f.operationId &&
+            receipt.way === 'restore' &&
+            receipt.mechanism === 'kAEReopenApplication' &&
+            receipt.code === 'OK' &&
+            receipt.dispatch === 'sent' &&
+            receipt.effect === 'confirmed' &&
+            receipt.cleanup === 'clear' &&
+            receipt.next === 'continue' &&
+            w.onCurrentSpace === true &&
+            w.focusChanged === false &&
+            equal(w.actualEffects, [r.action]),
+        )
+        invalidateWindows()
+        return {
+          changed: true,
+          observationInvalidated: true,
+          actualEffects: [r.action],
+          verification: 'confirmed',
+          focusChanged: false,
+          onCurrentSpace: true,
+        }
+      }
       check(
         receipt.operationId === f.operationId &&
           (f.basis?.kind === 'observation' || f.basis?.kind === 'window') &&
@@ -413,7 +475,8 @@ export function createDesktopBindings(options: Authority) {
             equal(w.actualEffects, [r.action]) &&
             (focus
               ? receipt.way === 'focus' && ['AXRaise', 'NSRunningApplication'].includes(receipt.mechanism)
-              : receipt.way === 'restore' && receipt.mechanism === 'AXMinimized'),
+              : receipt.way === 'restore' &&
+                ['AXMinimized', 'NSRunningApplication.unhide'].includes(receipt.mechanism)),
         )
         invalidateWindows()
         return {

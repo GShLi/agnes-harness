@@ -124,7 +124,7 @@ const receipt: Rule = (x) => {
         pointer: shape({ systemPointerMoved: flag, focusChanged: flag }),
         window: shape(
           { target: ref, focusChanged: flag, onCurrentSpace: flag },
-          { actualEffects: array(one('focus_app', 'show_window'), 1) },
+          { receiverFocused: flag, actualEffects: array(one('focus_app', 'show_window'), 1) },
         ),
       },
     )(x)
@@ -362,14 +362,17 @@ const permission = either(
   ),
 )
 const application = shape({ app: ref, label, running: flag, identityStrength: one('strong', 'weak') })
-const windowRow = shape({
-  target: ref,
-  label,
-  visibility: ref,
-  onCurrentSpace: flag,
-  focused: flag,
-  geometryRevision: uint,
-})
+const windowRow = shape(
+  {
+    target: ref,
+    label,
+    visibility: ref,
+    onCurrentSpace: flag,
+    focused: flag,
+    geometryRevision: uint,
+  },
+  { receiverFocused: flag },
+)
 function readRule(r: ReadOp): Rule {
   switch (r.action) {
     case 'capabilities':

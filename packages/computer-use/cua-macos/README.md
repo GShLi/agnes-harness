@@ -104,7 +104,7 @@ mise exec -- node tools/toolchain/run.mjs --filter @agnes/cua-macos test:actions
 两个测试入口先验证包，使用临时目录和独立的 AppKit 样例，不替换已安装的应用，不启动模型，也不写入真实备忘录。测试期间保持桌面解锁、停留在当前空间，暂缓键鼠输入。不要并发运行两套窗口测试。
 
 - `test:document` 通过本机运行时和签名 Helper 只按一次新建按钮。核对新增窗口、重新观察、确认唯一的新空白编辑器，再写入随机标记。Helper 逐字读回后才返回成功。测试还会检查另一窗口仍有原草稿。
-- `test:actions` 包含上述专项。通用矩阵通过内存中的模拟 Helper 覆盖全部 24 个动作的文本和视觉请求、审核、传输、撤权和重复许可拒绝。macOS 模型接口公开其中 23 个动作。下表区分真机样例和其他验证路径。
+- `test:actions` 包含上述专项。通用矩阵通过内存中的模拟 Helper 覆盖全部 24 个动作的文本和视觉请求、审核、传输、撤权和重复许可拒绝。macOS 模型接口公开 24 个动作，执行条件由配对、审批和当前能力决定。下表区分真机样例和其他验证路径。
 
 | 动作 | 验证范围 |
 | --- | --- |
@@ -115,9 +115,9 @@ mise exec -- node tools/toolchain/run.mjs --filter @agnes/cua-macos test:actions
 | `handoff` | Host 接管并进入等待用户状态，不向 Helper 发送写指令 |
 | `paste` | 仅 Desktop 在本次连接显式授权后支持，调试样例拒绝。隔离剪贴板与编辑区验证见下文 |
 | `mouse_move`、`drag` | Desktop 仅对满足前台、单窗和命中条件的目标开放。内置样例不提供此路线 |
-| `launch_app` | 通用协议覆盖，macOS 模型接口不提供，样例拒绝执行 |
+| `launch_app` | 仅限签名可核实的唯一安装和独立单次审批，样例拒绝执行 |
 
-Desktop 窗口验收从 `list_windows` 返回的 `target` 开始。计划的 `effects` 限定获准动作，实际变化以 Helper 核验后的 `receipt.window` 为准。该字段的 `target` 只标识本次操作的原窗口。
+Desktop 窗口验收从 `list_windows` 返回的 `target` 开始。计划的 `effects` 限定获准动作，实际变化以 Helper 核验后的 `receipt.window` 为准。该字段的 `target` 标识原窗口，无窗重开时标识原实例。恢复后的接收窗由 `receiverFocused` 单列。
 
 - 窗口已在当前空间显示或目标已聚焦时，对应动作重验后返回 `already_satisfied`、`not_sent` 和 `not_attempted`。原引用保留，`actualEffects` 为空。
 - `show_window` 仅在目标应用处于后台时尝试 L3 恢复。恢复后重查原 AX 窗口、前台应用和当前空间，前台应用变化时停止。不能保证后台恢复时交还用户。
@@ -170,7 +170,9 @@ node tools/toolchain/run.mjs --filter @agnes/desktop start
 
 `find_apps` 只查找应用，不会打开应用或读取窗口内容。查询须包含非空白字符，最多 128 个 UTF-16 代码单元。禁止路径分隔符、冒号、控制字符、格式字符（含零宽连接符 U+200D）和行段分隔符。应用名含这类字符时，可用不含它们的部分名称查找。
 
-对于唯一匹配、签名可核验的未运行应用，先用 `{"request":{"action":"get_app","app":"<返回的引用>","ensureRunning":false,"interaction":"background"}}` 选择。收到 `NOT_RUNNING` 且需要打开时，使用同一引用将 `ensureRunning` 改为 `true`。即使已选择“始终允许”，也需单独点击“仅打开一次”。Helper 会再次核验安装与签名。已运行时只返回实例和 `started: false`。仅在启动已确认且实例读回成功后才返回 `started: true`。超时或断连后只重新查找并核对状态，不重发启动。需要独立新实例的 `launch_app` 尚未开放。
+对于唯一匹配、签名可核验的未运行应用，先用 `{"request":{"action":"get_app","app":"<返回的引用>","ensureRunning":false,"interaction":"background"}}` 选择。收到 `NOT_RUNNING` 且需要打开时，使用同一引用将 `ensureRunning` 改为 `true`。即使已选择“始终允许”，也需单独点击“仅打开一次”。Helper 会再次核验安装与签名。已运行时只返回实例和 `started: false`。仅在启动已确认且实例读回成功后才返回 `started: true`。超时或断连后只重新查找并核对状态，不重发启动。
+
+明确需要新实例时使用 `{"request":{"action":"launch_app","app":"<返回的引用>","interaction":"background","newInstance":true}}`。这会消耗独立的一次打开授权。系统返回旧进程时报告不支持。即使确认新进程已启动，也必须另行列窗确认落点和接收窗。若完整窗口列表为空，可尝试 `show_window(instance)` 向同一 PID 发送一次重开请求。隐藏单窗用 `show_window(target)`。隐藏多窗、无法唯一绑定的窗口、未经系统授权的重开均不执行。详见 [原生窗口恢复](native/WindowRecovery.md)。
 
 Desktop、Host 与 Helper 的私有应用授权协议为 v3，须成套升级或回退。已保存的应用权限格式不变。
 
@@ -270,7 +272,7 @@ export AGH_HOME="$HOME/.agh-mac-cua"
 - `USER_BUSY` 时停下，等待用户明确重新授权。重新采集不会恢复控制。遇到 `VERIFY_REQUIRED` 应先查证上次结果，不要重发写入。
 - 摘要的 `revision` 标识当前投影视图。目标项的 `revision` 由 Helper 维护，换代会作废旧计划。协议摘要覆盖新增字段，升级或回退时须成套替换 Host、插件和 Helper，重新选择目标并审批。启动仍使用 Desktop v3 的分步确认。
 
-共享样例位于 `test/mac-contract.json`。每行提供调用路径、请求及可选上限。`host` 仅由 Host 处理，`deny` 在模型和直接入口均关闭。当前 24 种通用动作中 Mac 可请求 23 种，尚未开放 `launch_app`。
+共享样例位于 `test/mac-contract.json`。每行提供调用路径、请求及可选上限。`host` 仅由 Host 处理，`deny` 在模型和直接入口均关闭。Mac 支持请求全部 24 种通用动作。单项能力受当前环境限制。
 
 ## Desktop 纯文本粘贴
 

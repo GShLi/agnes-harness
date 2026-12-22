@@ -11,6 +11,8 @@ extension WindowIdentity {
 }
 
 enum WindowOperation: String {
+  case unhide = "NSRunningApplication.unhide"
+  case reopen = "kAEReopenApplication"
   case restore = "AXMinimized"
   case raise = "AXRaise"
   case activate = "NSRunningApplication"
@@ -19,7 +21,7 @@ enum WindowOperation: String {
   var way: String {
     switch self {
     case .satisfied: return "background"
-    case .restore: return "restore"
+    case .restore, .unhide, .reopen: return "restore"
     case .raise, .activate: return "focus"
     }
   }
@@ -67,10 +69,21 @@ extension Desktop {
   func windowOperation(_ action: String, target: String) throws -> WindowOperation {
     guard authorizedDesktop, !ownedSample, desktopAvailable(), Permissions.probe().ready
     else { throw Refusal.forbidden }
+    if target == instance && action == "show_window" {
+      guard let snapshot = windowSnapshot, snapshot.instance == instance,
+        snapshot.expires > .now, snapshot.rows.isEmpty,
+        try WindowRecovery.resolve(process, selected: nil) == .reopen
+      else { throw Refusal.stale }
+      return .reopen
+    }
     guard let identity = windows[target] else { throw Refusal.stale }
     let minimized = minimizedTargets.contains(target)
     try identity.checkState(minimized: minimized)
     let app = try process.validate()
+    if action == "show_window" && app.isHidden && !minimized {
+      guard try WindowRecovery.resolve(process, selected: identity) == .unhide else { throw Refusal.stale }
+      return .unhide
+    }
     try demand(!app.isHidden && !PixelControl.sensitive(identity.title))
     let root = AXUIElementCreateApplication(process.pid)
     guard let front = NSWorkspace.shared.frontmostApplication,
@@ -83,15 +96,17 @@ extension Desktop {
         try WindowRef(owner: process, ax: focused).validate()
       }
     }
-    let visibility: WindowLayer.Visibility =
-      minimized
-      ? .unknown
-      : try WindowLayer.visibility(WindowLayer.current(), pid: process.pid, bounds: identity.rect)
+    var onCurrentSpace = false
+    if !minimized, let id = identity.screenID {
+      onCurrentSpace = try WindowLayer.visibility(
+        WindowLayer.current(), pid: process.pid, bounds: identity.rect, id: id) != .unknown
+    }
     let operation = try WindowOperation.resolve(
       action, minimized: minimized, active: app.isActive,
       focused: focused.map { CFEqual($0, identity.window.ax) } == true,
-      onCurrentSpace: visibility != .unknown)
-    try identity.checkPeers(root, activating: operation == .activate)
+      onCurrentSpace: onCurrentSpace)
+    try identity.checkPeers(
+      root, activating: operation == .activate, matchingScreen: !minimized)
     if operation == .raise {
       try demand(identity.window.ax.actions().contains(kAXRaiseAction))
     }
@@ -105,6 +120,16 @@ extension Desktop {
   func performWindowAction(
     _ plan: WindowPlan, actionID: String, activity: Int, attempt: WindowAttempt
   ) throws {
+    if let recovery = WindowRecovery(rawValue: plan.mechanism.rawValue) {
+      guard try windowOperation(plan.action, target: plan.target) == plan.mechanism else {
+        throw Refusal.stale
+      }
+      let rebound = try recovery.perform(
+        desktop: self, selected: windows[plan.target], lease: plan.lease, epoch: plan.epoch,
+        action: actionID, activity: activity, deadline: plan.deadline, attempt: attempt)
+      attempt.receiver = rebound.receiver
+      return
+    }
     guard let identity = windows[plan.target] else { throw Refusal.stale }
     let app = try process.validate()
     guard let front = NSWorkspace.shared.frontmostApplication else { throw Refusal.unavailable }
@@ -142,7 +167,7 @@ extension Desktop {
     case .activate:
       try beforeSend()
       guard app.activate(options: []) else { throw Refusal.unconfirmed }
-    case .satisfied: throw Refusal.stale
+    case .satisfied, .unhide, .reopen: throw Refusal.stale
     }
     attempt.dispatch = .sent
     if plan.mechanism == .restore {
@@ -172,12 +197,16 @@ extension Desktop {
     }
     let rebound = try WindowIdentity(identity.window)
     try rebound.check()
-    try rebound.checkPeers(root, activating: plan.mechanism == .activate)
-    guard rebound.title == identity.title,
-      try WindowLayer.visibility(WindowLayer.current(), pid: process.pid, bounds: rebound.rect)
+    try rebound.checkPeers(root, activating: plan.mechanism == .activate, matchingScreen: true)
+    guard !app.isHidden, rebound.title == identity.title,
+      try WindowLayer.visibility(
+        WindowLayer.current(), pid: process.pid, bounds: rebound.rect, id: identity.screenID)
         != .unknown
     else { throw Refusal.unconfirmed }
     attempt.onCurrentSpace = true
+    if let receiver = root.element(kAXFocusedWindowAttribute), receiver.belongs(to: process.pid) {
+      attempt.receiver = receiver == rebound.window.ax
+    }
     guard after == NSWorkspace.shared.frontmostApplication, desktopAvailable(),
       Permissions.probe().ready,
       try process.validate().isActive == (after == app),

@@ -450,10 +450,7 @@ it.each(['text', 'vision'] as const)(
       'probe',
     )
     assertCoverage((toolSchema(view) as TSchema).anyOf, passed)
-    const genericOnly = ['launch_app']
-    expect(new Set(mac.map((r) => r.action))).toEqual(
-      new Set(Object.keys(routes).filter((a) => !genericOnly.includes(a))),
-    )
+    expect(new Set(mac.map((r) => r.action))).toEqual(new Set(Object.keys(routes)))
     assertCoverage(schema.properties.request.anyOf, mac)
   },
 )
