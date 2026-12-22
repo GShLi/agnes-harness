@@ -392,6 +392,8 @@ it('drops expired and paused handoff actions and never treats an empty history a
       handoff: { ...handoff, revision: 5, expiresAt: new Date(Date.now() + 1000).toISOString() },
     }),
   )
+  expect(host.textContent).toContain('Sign in')
+  expect(host.textContent).toContain('trusted local chat')
   expect(host.textContent).not.toContain('Check 5')
 })
 
@@ -429,4 +431,45 @@ it('unmounts private images when switching record viewers or losing the session'
   act(() => readiness.set({ status: 'ready', sessionId: 'two', epoch: 2 }))
   expect(revoke).toHaveBeenCalledTimes(6)
   expect(host.textContent).toBe('')
+})
+
+it('keeps safety prompts and interpolated values in the Chinese desktop card', () => {
+  const { activity, host, root, click } = fixture()
+  const Activity = activity.component
+  const expiresAt = new Date(Date.now() + 30000).toISOString()
+  const snapshot = {
+    session: 'one',
+    toolUseId: 'call',
+    callSeq: 12,
+    ref: 'opaque',
+    revision: 2,
+    way: 'focus',
+    outcome: 'unknown',
+    shots: [{ phase: 'observation', state: 'available', expiresAt }],
+    handoff: { state: 'waiting_for_user', reason: 'login', revision: 1, appName: '合成编辑器', expiresAt },
+  }
+  const source = store(snapshot)
+  const context = {
+    desktopViewer: { ...source, Image: () => null },
+    t(key: string, vars: Readonly<Record<string, string | number>> = {}) {
+      return catalog['zh-CN'][key].replace(/\{(\w+)\}/g, (_, name) => String(vars[name]))
+    },
+  }
+  const pending = {
+    ...card,
+    data: { ...card.data, node: { ...card.data.node, status: 'awaiting_approval' } },
+  }
+  act(() => root.render(<Activity card={pending} context={context} />))
+  expect(host.textContent).toContain('核对目标、全文和后果')
+  expect(host.textContent).toContain('拒绝')
+  expect(host.textContent).toContain('勿重复提交')
+  expect(host.textContent).toContain('合成编辑器')
+  expect(host.textContent).toContain('密码或验证码')
+  click('查看图证')
+  expect(host.textContent).toContain('另行同意')
+  expect(host.textContent).toContain('1 分钟')
+  expect(host.textContent).not.toContain('对比')
+  act(() => source.set({ ...snapshot, revision: 3 }))
+  expect(host.textContent).toContain('许可已失效')
+  expect(host.textContent).not.toContain('放大')
 })

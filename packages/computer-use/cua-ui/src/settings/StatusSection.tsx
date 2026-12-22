@@ -1,14 +1,15 @@
 import type { ClientContext, UiExtensionContext } from '@agnes/web-client'
 import { Button, SettingsBlock, SettingsTag } from '@agnes/web-ui'
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { decodeManaged, decodePublicState, type PublicState } from '../state/public-state.js'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { desktopText } from '../locales/index.js'
+import { decodeManaged, decodePublicState, type PublicState, useDesktopScope } from '../state/public-state.js'
 
-type Status = { view: PublicState } | { managed: ReturnType<typeof decodeManaged> } | { failed: true }
+type Status = { view?: PublicState; managed?: ReturnType<typeof decodeManaged> }
 type Props = { context: UiExtensionContext }
 export function createStatusSection(ctx: ClientContext) {
   function Check({ context }: Props) {
-    const { t } = context
-    const [status, set] = useState<Status>()
+    const t = desktopText(context.t)
+    const [status, set] = useState<Status>({})
     const [checking, setChecking] = useState(true)
     const revision = useRef(0)
     const refresh = useCallback(async () => {
@@ -24,7 +25,7 @@ export function createStatusSection(ctx: ClientContext) {
         try {
           next = { managed: decodeManaged(await query('aghdesktop.status')) }
         } catch {
-          next = { failed: true }
+          next = {}
         }
       }
       if (current === revision.current) {
@@ -40,35 +41,34 @@ export function createStatusSection(ctx: ClientContext) {
         window.removeEventListener('focus', refresh)
       }
     }, [refresh])
-    const view = status && 'view' in status ? status.view : undefined
-    const runtime = checking ? 'loading' : view?.runtime
+    const { view, managed } = status
+    const runtime = checking || !view ? 'loading' : view.runtime
     return (
       <SettingsBlock
-        label={t('desktop.status')}
+        label={t('status')}
         bare
         actions={
           <Button size="small" disabled={checking} onClick={refresh}>
-            {t('desktop.retry')}
+            {t('retry')}
           </Button>
         }
       >
         <div role="status">
-          {!status || (checking && !view) ? (
-            t('desktop.loading')
+          {checking && !view ? (
+            t('loading')
           ) : view ? (
             <>
               <SettingsTag tone={runtime === 'ready' ? 'ok' : runtime === 'failed' ? 'error' : 'muted'}>
-                {t(`desktop.${runtime}`)}
+                {t(runtime)}
               </SettingsTag>
               <p>
-                {t(view.enabled ? 'desktop.enabled' : 'desktop.disabled')} ·{' '}
-                {t(`desktop.${view.installation}`)} {view.build}
+                {t(view.enabled ? 'enabled' : 'disabled')} · {t(view.installation)} {view.build}
               </p>
               {!!view.permissions.length && (
                 <ul>
                   {view.permissions.map((p) => (
                     <li key={p.kind}>
-                      {t(`desktop.${p.kind}`)} · {t(checking ? 'desktop.unknown' : `desktop.${p.state}`)}
+                      {t(p.kind)} · {t(checking ? 'unknown' : p.state)}
                     </li>
                   ))}
                 </ul>
@@ -76,13 +76,12 @@ export function createStatusSection(ctx: ClientContext) {
             </>
           ) : (
             <>
-              {'managed' in status && (
+              {managed && (
                 <p>
-                  {t('desktop.managed')} ·{' '}
-                  {t(status.managed === 'ready' ? 'desktop.running' : `desktop.${status.managed}`)}
+                  {t('managed')} · {t(managed === 'ready' ? 'running' : managed)}
                 </p>
               )}
-              {t('desktop.unavailable')}
+              {t('unavailable')}
             </>
           )}
         </div>
@@ -91,23 +90,16 @@ export function createStatusSection(ctx: ClientContext) {
             size="small"
             onClick={() => context.openPanel?.('plugins', { packageId: ctx.module.packageId })}
           >
-            {t('desktop.settings')}
+            {t('settings')}
           </Button>
         ) : (
-          <p>{t('desktop.guide')}</p>
+          t('settings')
         )}
       </SettingsBlock>
     )
   }
   return function StatusSection(props: Props) {
-    const binding = useSyncExternalStore(ctx.availability.subscribe, ctx.availability.getSnapshot)
-    const session = useSyncExternalStore(ctx.session.readiness.subscribe, ctx.session.readiness.getSnapshot)
-    if (binding?.availability !== 'active' || binding.lifetime !== 'profile') return null
-    return (
-      <Check
-        key={JSON.stringify([binding.owner, binding.activationId, session.sessionId, session.epoch])}
-        {...props}
-      />
-    )
+    const scope = useDesktopScope(ctx)
+    return scope.binding ? <Check key={scope.key} {...props} /> : null
   }
 }

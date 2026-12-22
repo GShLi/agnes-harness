@@ -27,6 +27,10 @@ export interface DesktopViewer {
   HandoffControls?: ComponentType<{ revision: number }>
 }
 
+function timed(value: unknown): value is Record<string, unknown> & { expiresAt: string } {
+  return object(value) && text(value.expiresAt) && Number.isFinite(Date.parse(value.expiresAt))
+}
+
 function review(raw: unknown, s: Selection, session: string): Review | undefined {
   if (
     !object(raw) ||
@@ -44,7 +48,7 @@ function review(raw: unknown, s: Selection, session: string): Review | undefined
   const shots: Preview[] = []
   for (const p of raw.shots) {
     if (
-      !object(p) ||
+      !timed(p) ||
       !member(p.phase, ['before', 'after', 'observation']) ||
       shots.some((it) => it.phase === p.phase) ||
       !member(p.state, [
@@ -56,9 +60,7 @@ function review(raw: unknown, s: Selection, session: string): Review | undefined
         'revoked',
         'failed',
         'unsupported',
-      ]) ||
-      !text(p.expiresAt) ||
-      !Number.isFinite(Date.parse(p.expiresAt))
+      ])
     )
       return
     shots.push({ phase: p.phase, state: p.state, expiresAt: p.expiresAt })
@@ -67,7 +69,7 @@ function review(raw: unknown, s: Selection, session: string): Review | undefined
   const h = raw.handoff
   if (h !== undefined) {
     if (
-      !object(h) ||
+      !timed(h) ||
       !member(h.reason, ['login', 'verification', 'user_action']) ||
       !text(h.appName) ||
       !count(h.revision) ||
@@ -80,9 +82,7 @@ function review(raw: unknown, s: Selection, session: string): Review | undefined
         'expired',
         'revoked',
         'completed',
-      ]) ||
-      !text(h.expiresAt) ||
-      !Number.isFinite(Date.parse(h.expiresAt))
+      ])
     )
       return
     result.handoff = {
@@ -101,25 +101,21 @@ export function useDesktopEvidence(viewer: DesktopViewer, s: Selection, session:
   const data = review(snapshot, s, session)
   // A late waiting snapshot must not restore controls after a newer pause or cancellation.
   const [lastHandoff, remember] = useState(0)
-  if (data?.handoff) {
-    if (data.handoff.revision < lastHandoff) delete data.handoff
-    else if (data.handoff.revision > lastHandoff) remember(data.handoff.revision)
+  const handoff = data?.handoff
+  if (handoff && data) {
+    if (handoff.revision < lastHandoff) delete data.handoff
+    else if (handoff.revision > lastHandoff) remember(handoff.revision)
   }
   const [, refresh] = useState(0)
   const now = Date.now()
   let next = Infinity
-  for (const p of data?.shots ?? []) {
-    if (p.state !== 'available') continue
-    const expiry = Date.parse(p.expiresAt)
-    if (expiry <= now) p.state = 'expired'
+  function expire(item: Preview | NonNullable<Review['handoff']>) {
+    const expiry = Date.parse(item.expiresAt)
+    if (expiry <= now) item.state = 'expired'
     else next = Math.min(next, expiry)
   }
-  const handoff = data?.handoff
-  if (handoff?.state === 'waiting_for_user' || handoff?.state === 'paused') {
-    const expiry = Date.parse(handoff.expiresAt)
-    if (expiry <= now) handoff.state = 'expired'
-    else next = Math.min(next, expiry)
-  }
+  for (const shot of data?.shots ?? []) if (shot.state === 'available') expire(shot)
+  if (handoff?.state === 'waiting_for_user' || handoff?.state === 'paused') expire(handoff)
   useEffect(() => {
     if (!Number.isFinite(next)) return
     const timer = setTimeout(() => refresh((n) => n + 1), Math.max(0, Math.min(60000, next - now)))
