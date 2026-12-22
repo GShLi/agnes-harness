@@ -10,6 +10,11 @@ final class EditLabTests: XCTestCase {
     try runLab(vision: false)
   }
 
+  func testLocalDocumentNavigation() throws {
+    try XCTSkipUnless(ProcessInfo.processInfo.environment["AGH_CUA_NAV_LAB"] == "1")
+    try runLab(vision: false, navigation: true)
+  }
+
   func testAuthorizedWindowVision() throws {
     try XCTSkipUnless(ProcessInfo.processInfo.environment["AGH_CUA_VISION_LAB"] == "1")
     try runLab(vision: true)
@@ -20,7 +25,7 @@ final class EditLabTests: XCTestCase {
     try runLab(vision: true, pointer: true)
   }
 
-  private func runLab(vision: Bool, pointer: Bool = false) throws {
+  private func runLab(vision: Bool, pointer: Bool = false, navigation: Bool = false) throws {
     try XCTSkipUnless(Permissions.probe().ready, "Requires existing AX and screen permissions")
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     let bundle = dir.appendingPathComponent("AGHEditLab.app")
@@ -50,6 +55,7 @@ final class EditLabTests: XCTestCase {
     child.executableURL = executable
     if vision { child.arguments = ["--vision"] }
     if pointer { child.arguments = ["--vision", "--twins"] }
+    if navigation { child.arguments = ["--navigation"] }
     child.standardInput = commands
     child.standardOutput = events
     try child.run()
@@ -161,6 +167,33 @@ final class EditLabTests: XCTestCase {
         return [:]
       }
       return try desktop.execute(payload, "lab", "connection", action)
+    }
+
+    if navigation {
+      try interfere(4)
+      RunLoop.current.run(until: Date(timeIntervalSinceNow: 1.2))
+      let arbiter = try InputArbiter(access)
+      func navigate(_ key: String, _ modifiers: [String]) throws -> Object {
+        let current = try capture("Target")
+        return try prepare(current, field(current), "key", fields: [
+          "key": key, "modifiers": modifiers, "interaction": "focus",
+        ], arbiter: arbiter)
+      }
+      let move = try navigate("ArrowUp", ["meta"])
+      XCTAssertEqual(try move.string("way"), "focus")
+      XCTAssertEqual(try move.string("mechanism"), "AXSelectedTextRange")
+      _ = try execute(move, arbiter: arbiter)
+      XCTAssertEqual(try field(capture("Target")).insertionPoint, 0)
+      XCTAssertThrowsError(try navigate("ArrowUp", ["meta"]))
+      let select = try navigate("ArrowDown", ["meta", "shift"])
+      _ = try execute(select, arbiter: arbiter)
+      let selected = try field(capture("Target"))
+      XCTAssertEqual(selected.text?.selection, NSRange(location: 0, length: 4))
+      XCTAssertEqual(selected.value, "🥑\n月")
+      XCTAssertEqual(try field(capture("Other")).value, "Protected draft")
+      try interfere(8)
+      XCTAssertThrowsError(try navigate("ArrowUp", ["meta"]))
+      return
     }
 
     if pointer {

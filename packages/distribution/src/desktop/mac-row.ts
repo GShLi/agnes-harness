@@ -9,7 +9,13 @@ import type { RowOrigin } from '@agnes/plugin-runtime/host'
 import { createDesktopAdmission } from './admission.js'
 import { createDesktopBindings } from './bindings.js'
 import { macApproval } from './mac-approval.js'
-import { allowedActions, controls, macCapabilities, summaryConnection } from './mac-capabilities.js'
+import {
+  allowedActions,
+  controls,
+  macCapabilities,
+  macLocalEffect,
+  summaryConnection,
+} from './mac-capabilities.js'
 import { acquireMacDevice } from './mac-device.js'
 import { afterHandoff, createMacHandoffs } from './mac-handoff.js'
 import { chooseHandoff, type HandoffViewer, parkMacSession, waitForMacExit } from './mac-handoff-control.js'
@@ -707,27 +713,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
         r.subject.risk === 'outward'
           ? outbox.summary(call, r)
           : desktop
-            ? 'Mac · ' +
-              (r.plan.mechanism === 'CGEventToPid' && !r.subject.effects.includes('key')
-                ? '对已聚焦窗口执行一次指针操作，可能改变选区或控件状态'
-                : r.plan.mechanism === 'already_satisfied'
-                  ? '仅复核当前窗口状态，不执行恢复或激活'
-                  : r.subject.effects.includes('launch_app')
-                    ? '在后台请求独立新实例'
-                    : r.subject.effects.includes('get_app')
-                      ? '打开已选择的应用'
-                      : r.subject.effects.includes('show_window')
-                        ? '在后台恢复选中窗口'
-                        : r.subject.effects.includes('focus_app')
-                          ? '将选中窗口切换到前台'
-                          : r.subject.effects.includes('key')
-                            ? r.plan.mechanism === 'AXSelectedTextRange'
-                              ? '全选已聚焦编辑区的文字'
-                              : r.plan.mechanism === 'CGEventToPid'
-                                ? '在前台编辑区移动光标或扩展选区'
-                                : '在选中窗口新建文档'
-                            : '操作选中窗口的控件，可能新建文档或切换选项') +
-              '，仅此次操作。'
+            ? `Mac · ${macLocalEffect(r.subject.effects, r.plan)}，仅此次操作。`
             : `Mac · ${r.subject.effects.join(' ')} · 仅允许本次操作。请在本机确认目标与内容。`,
     })
     return {

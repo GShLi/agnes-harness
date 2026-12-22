@@ -46,6 +46,13 @@ if twins {
     box?.target = counter
     box?.action = #selector(Receipts.record)
   }
+} else if CommandLine.arguments.contains("--navigation") {
+  target.1.removeFromSuperview()
+  let file = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("body.txt")
+  target.2.string = "🥑\n月"
+  try target.2.string.write(to: file, atomically: true, encoding: .utf8)
+  target.0.representedURL = file
+  target.2.setSelectedRange(NSRange(location: 2, length: 0))
 }
 if CommandLine.arguments.contains("--vision") {
   target.0.makeKeyAndOrderFront(nil)
@@ -74,6 +81,10 @@ DispatchQueue.main.async {
           target.0.makeKeyAndOrderFront(nil)
           target.0.makeFirstResponder(target.2)
           app.activate()
+        case 8:
+          target.2.setSelectedRange(NSRange(location: 2, length: 0))
+          other.0.makeKeyAndOrderFront(nil)
+          other.0.makeFirstResponder(other.2)
         case 6:
           other.0.close()
           target.0.makeKeyAndOrderFront(nil)

@@ -361,6 +361,15 @@ it('retires AX offers before switching windows and after a stale capability prob
   }
 })
 
+it('distinguishes focused document navigation from select-all and directed pointer clicks', async () => {
+  const { macLocalEffect } = await import('../src/desktop/mac-capabilities.js')
+  const mechanism = 'AXSelectedTextRange'
+  expect(macLocalEffect(['key'], { mechanism, way: 'focus' })).toContain('文首或文末')
+  expect(macLocalEffect(['key'], { mechanism, way: 'background' })).toContain('全选')
+  expect(macLocalEffect(['click'], { mechanism: 'CGEventToPid', way: 'focus' })).toContain('指针')
+  expect(macLocalEffect(['key'], { mechanism: 'CGEventToPid', way: 'focus' })).toContain('移动光标')
+})
+
 it('matches the shared Swift capability limits', async () => {
   const { readFileSync } = await import('node:fs')
   const { macCapabilities } = await import('../src/desktop/mac-capabilities.js')
@@ -397,6 +406,34 @@ it('matches the shared Swift capability limits', async () => {
     },
   )
   expect(new Set(summary.items.map((item) => item.action))).toEqual(actions)
+  const navigation = summary.items.find((item) => item.limits.ArrowUp === 1)
+  expect(navigation).toMatchObject({
+    action: 'key',
+    way: 'focus',
+    mechanism: 'AXSelectedTextRange',
+    canExecute: false,
+  })
+  if (!navigation) throw new Error('missing document navigation')
+  for (const desktop of [false, true]) {
+    const supported = { ...navigation, observation: 'one', elements: ['body'], canExecute: true }
+    const { items } = macCapabilities(
+      { ...summary, items: [{ ...supported, status: 'supported', reason: undefined }] },
+      { screen: true, accessibility: true, locked: false, helperBuild: 'fixture' },
+      {
+        generation: 'test',
+        target: 'doc',
+        vision: false,
+        desktop,
+        writesAllowed: true,
+        requiresReview: () => false,
+        drafts: macInput(),
+      },
+    )
+    expect(items.find((item) => item.action === 'key')).toMatchObject({
+      canExecute: desktop,
+      canRequest: desktop,
+    })
+  }
   for (const [, request, limits] of data) {
     if (limits)
       expect(

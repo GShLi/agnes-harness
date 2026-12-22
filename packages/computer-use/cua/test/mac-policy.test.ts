@@ -391,3 +391,60 @@ it('binds directed keys to the exact focused control, direction, modifier and ho
     await runtime.close()
   }
 })
+
+it('never routes document navigation through a generic key, select-all or stale focus grant', async () => {
+  const request = parseMacRequest({
+    ...inputs.key,
+    action: 'key',
+    interaction: 'focus',
+    key: 'ArrowDown',
+    modifiers: ['shift', 'meta'],
+  })
+  const { runtime, state, options, cap, call, frames } = await scenario(world, 'text', request)
+  try {
+    for (const patch of [
+      { elements: undefined },
+      { elements: ['other'] },
+      { observation: undefined },
+      { observation: 'other' },
+      { way: 'background' as const },
+      { mechanism: 'CGEventToPid' },
+      { limits: { metaAOnly: 1 } },
+      { limits: { ...cap.limits, ArrowDown: 0 } },
+      { limits: { ...cap.limits, shift: 0 } },
+      { limits: { ...cap.limits, meta: 0 } },
+    ]) {
+      options.caps = [{ ...cap, ...patch }]
+      expect(await runtime.prepare(call, request, signal)).toEqual({ kind: 'deny', code: 'UNSUPPORTED' })
+    }
+    options.caps = [cap]
+    state.facts = { ...state.facts, maxWay: 'background' }
+    expect(await runtime.prepare(call, request, signal)).toEqual({ kind: 'deny', code: 'UNSUPPORTED' })
+    expect(frames.some((f) => f.header.method === 'prepare' || f.header.method === 'execute')).toBe(false)
+  } finally {
+    await runtime.close()
+  }
+})
+
+it('retires a prepared navigation when only the requested boundary disappears', async () => {
+  const request = parseMacRequest({
+    ...inputs.key,
+    action: 'key',
+    interaction: 'focus',
+    key: 'ArrowUp',
+    modifiers: ['meta'],
+  })
+  const { runtime, options, cap, call, frames } = await scenario(world, 'text', request)
+  try {
+    const ready = await runtime.prepare(call, request, signal)
+    ok(ready.kind === 'write')
+    options.caps = [{ ...cap, limits: { ...cap.limits, ArrowUp: 0 } }]
+    expect(await runtime.invokeOnce(call, proof(ready, call), signal)).toMatchObject({
+      phase: 'preflight',
+      ok: false,
+    })
+    expect(frames.some((f) => f.header.method === 'execute')).toBe(false)
+  } finally {
+    await runtime.close()
+  }
+})

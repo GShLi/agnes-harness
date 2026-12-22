@@ -236,6 +236,16 @@ export function macActions(view: View = 'text') {
       modifiers: Type.Array(Type.Literal('shift'), { maxItems: 1 }),
       holdMs: Type.Optional(integer(1, 1000)),
     }),
+    closed({
+      action: Type.Literal('key'),
+      ...element,
+      interaction: Type.Literal('focus'),
+      key: choices('ArrowUp', 'ArrowDown'),
+      modifiers: Type.Union([
+        Type.Array(Type.Literal('meta'), { minItems: 1, maxItems: 1 }),
+        Type.Array(choices('meta', 'shift'), { minItems: 2, maxItems: 2, uniqueItems: true }),
+      ]),
+    }),
     ...(['mouse_move', 'click', 'drag', 'scroll'] as const).flatMap((action) =>
       shared[action].map((fields) =>
         closed({ action: Type.Literal(action), ...fields, interaction: Type.Literal('focus') }),
