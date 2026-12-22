@@ -172,7 +172,19 @@ it('reviews a global summary without pairing, selecting an app, launching or reu
         ]),
       },
     })
-    expect(JSON.stringify(result)).not.toMatch(/SCWindow|launch_app|mouse_move|paste|drag/)
+    expect(JSON.stringify(result)).not.toMatch(/SCWindow|launch_app|mouse_move|drag/)
+    expect(result).toMatchObject({
+      data: {
+        items: expect.arrayContaining([
+          expect.objectContaining({
+            action: 'paste',
+            canRequest: false,
+            canExecute: false,
+            reason: 'BLOCKED',
+          }),
+        ]),
+      },
+    })
     expect(() => review.invocation(handle)).toThrow()
     expect(macDevelopmentDial).not.toHaveBeenCalled()
     expect(lifecycle.snapshot()).toMatchObject({ paired: false, cleanup: 'clear' })
@@ -346,7 +358,7 @@ it('matches the shared Swift capability limits', async () => {
     Record<string, number>?,
   ][]
   const actions = new Set(data.filter(([route]) => route !== 'deny').map(([, r]) => r.action))
-  expect(actions.size).toBe(20)
+  expect(actions.size).toBe(21)
   expect(new Set(data.map(([, r]) => r.action)).size).toBe(24)
   const summary = macCapabilities(
     {

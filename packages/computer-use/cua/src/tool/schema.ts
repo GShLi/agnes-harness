@@ -242,6 +242,13 @@ export function macActions(view: View = 'text') {
     }),
     closed({ ...scroll, deltaLinesX: delta, deltaLinesY: Type.Literal(0) }),
     closed({ ...scroll, deltaLinesX: Type.Literal(0), deltaLinesY: delta }),
+    closed({
+      action: Type.Literal('paste'),
+      ...element,
+      interaction: Type.Literal('focus'),
+      textRef: ref,
+      format: Type.Literal('text'),
+    }),
     closed({ action: Type.Literal('type'), ...element, ...background, textRef: ref }),
     closed({ action: Type.Literal('invoke'), ...element }),
   ])

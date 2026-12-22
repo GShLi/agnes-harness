@@ -16,6 +16,7 @@
       let challenge: String
       let apps: [App]
       let resume: Bool?
+      let clipboard = true
     }
     private let resume: Bool
     private let apps: [App]
@@ -66,8 +67,12 @@
         try matches(query, index: index)
         input = "agh-desktop-select-v3|\(subject)|\(query)"
       } else {
-        try response.fields(fields)
-        input = "agh-desktop-v3|\(subject)"
+        try response.fields(fields, ["clipboard"])
+        let paste = response["clipboard"] != nil
+        if paste {
+          try demand(apps[index].strong && JSONDecoder().decode(Clipboard.self, from: bytes).clipboard)
+        }
+        input = (paste ? "agh-clipboard-v1|" : "") + "agh-desktop-v3|\(subject)"
       }
       // A Desktop unaware of takeover can sign the offer using a remembered
       // grant. Only a signature over the explicit resume subject is acceptable.
@@ -115,6 +120,7 @@
       }
     }
 
+    private struct Clipboard: Decodable { let clipboard: Bool }
     private struct Launch: Decodable { let launch: Bool }
   }
 #endif

@@ -40,7 +40,7 @@
     }
 
     enum Selection {
-      case running(ProcessRef)
+      case running(ProcessRef, clipboard: Bool = false)
       case installed(DesktopLaunch)
     }
 
@@ -93,7 +93,7 @@
         let target = list[index]
         _ = try target.validate()
         try demand(identity(target).id == running[index].identity)
-        return .running(target)
+        return .running(target, clipboard: try Wire.object(data)["clipboard"] != nil)
       }
       return .installed(
         try DesktopLaunch(

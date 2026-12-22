@@ -42,6 +42,7 @@ final class Desktop {
   let sampleStep: Bool
   let model: Bool
   let authorizedDesktop: Bool
+  let clipboard: Bool
   // The interactive CLI itself requires typing commands between reads.
   var tracksObservations: Bool { model || authorizedDesktop || ownedSample }
   let build: String
@@ -61,8 +62,8 @@ final class Desktop {
   var captures = [ContinuousClock.Instant]()
   init(
     process: ProcessRef, ownedSample: Bool, build: String, access: SessionFence, key: SymmetricKey,
-    model: Bool = false, authorizedDesktop: Bool = false, sampleStep: Bool = false,
-    app: String = ref()
+    model: Bool = false, authorizedDesktop: Bool = false, clipboard: Bool = false,
+    sampleStep: Bool = false, app: String = ref()
   )
     throws
   {
@@ -73,6 +74,7 @@ final class Desktop {
     self.sampleStep = sampleStep
     self.model = model
     self.authorizedDesktop = authorizedDesktop
+    self.clipboard = clipboard && authorizedDesktop && model && !ownedSample
     self.build = build
     self.access = access
     self.key = key
@@ -346,6 +348,7 @@ final class Desktop {
       target: target, window: identity, elements: nodes, depth: depth, limit: limit, revision: rev,
       expires: .now + .milliseconds(duration), editor: verified ? editor : nil,
       restrictedWrite: !complete || needsCreatedEditor, context: context, complete: complete)
+    obs.allowsPaste = clipboard && mode == "ax"
     var result: Object = [
       "mode": mode, "target": target, "observation": obs.id, "validForMs": duration,
       "integrity": complete ? "complete" : "partial",

@@ -52,6 +52,7 @@ export function desktopApproval(
   let live = false
   let historyId: string | undefined
   let selectedApp: string | undefined
+  let clipboard = false
   let launchPipe: Duplex | undefined
   const close = () => {
     live = false
@@ -101,6 +102,7 @@ export function desktopApproval(
       }
     },
     close,
+    clipboard: () => clipboard && live && !!client && !client.destroyed,
     current: () => live && !!client && !client.destroyed,
     async launch(operation: string, signal: AbortSignal) {
       const channel = client
@@ -207,6 +209,7 @@ export function desktopApproval(
         }
         signal.removeEventListener('abort', close)
         signal.throwIfAborted()
+        clipboard = reply.clipboard === true && reply.launch === undefined
         live = true
       }
     },

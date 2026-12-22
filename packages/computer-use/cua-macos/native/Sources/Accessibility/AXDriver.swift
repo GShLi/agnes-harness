@@ -330,8 +330,8 @@ enum TextWrite {
     return range
   }
 
-  static func inserting(_ text: String, into expected: String, at offset: Int) throws -> String {
-    try validate(text, multiline: false)
+  static func inserting(_ text: String, into expected: String, at offset: Int, multiline: Bool = false) throws -> String {
+    try validate(text, multiline: multiline)
     let location = try range(CFRange(location: offset, length: 0), in: expected)
     let result = (expected as NSString).replacingCharacters(in: location, with: text)
     try demand(result.utf8.count <= 65536)

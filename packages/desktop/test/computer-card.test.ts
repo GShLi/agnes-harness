@@ -97,12 +97,51 @@ it('keeps login, pixel access and attachment consent separate from app grants', 
     ['pixels', 'chat attachment'],
   ]) {
     show({ closed: true })
-    const root = show({ reason })
+    const root = show({ reason, clipboard: true, history: true })
     expect(root.textContent).toContain('Editor')
     expect(root.textContent).toContain(phrase)
     expect(root.textContent).not.toContain('Always allow')
     expect(root.querySelector('input')).toBeNull()
   }
+})
+
+it('keeps temporary paste separate from history and clears both when switching apps', () => {
+  const { show } = preload()
+  const root = show({
+    clipboard: true,
+    history: true,
+    choices: [
+      { name: 'Editor', bundle: 'org.editor', strong: true, running: true, index: 0 },
+      { name: 'Viewer', bundle: 'org.viewer', strong: false, running: true, index: 1 },
+      { name: 'Closed', bundle: 'org.closed', strong: true, running: false, index: 2 },
+    ],
+  })
+  const [picker, retention] = root.querySelectorAll('select')
+  const [pixels, paste] = root.querySelectorAll('input')
+  if (!picker || !retention || !pixels || !paste) throw Error('Missing choices')
+  function choose(index: number) {
+    picker.selectedIndex = index
+    picker.dispatchEvent(new picker.ownerDocument.defaultView.Event('change'))
+  }
+  expect(paste.disabled).toBe(true)
+  choose(1)
+  expect(paste.disabled).toBe(false)
+  paste.click()
+  expect(paste.checked).toBe(true)
+  expect(pixels.checked).toBe(false)
+  expect(retention.disabled).toBe(true)
+  pixels.click()
+  expect(paste.checked && pixels.checked).toBe(true)
+  for (const index of [2, 3]) {
+    choose(index)
+    expect(paste.disabled && paste.parentElement?.hidden).toBe(true)
+    expect(paste.checked || pixels.checked).toBe(false)
+    expect(retention.value).toBe('0')
+  }
+  choose(1)
+  expect(paste.checked || pixels.checked).toBe(false)
+  show({ verifying: true })
+  expect(pixels.disabled && paste.disabled && retention.disabled).toBe(true)
 })
 
 it('resets optional history on a target change and treats hostile labels as text', () => {

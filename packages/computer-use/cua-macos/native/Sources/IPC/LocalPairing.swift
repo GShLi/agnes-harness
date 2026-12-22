@@ -87,12 +87,15 @@
       let target: NSRunningApplication?
       let pending: DesktopLaunch?
       let bundle: String
+      let clipboard: Bool
       switch selection {
-      case .running(let process):
+      case .running(let process, let allowed):
+        clipboard = allowed
         target = try process.validate()
         pending = nil
         bundle = process.bundle
       case .installed(let launch):
+        clipboard = false
         target = nil
         pending = launch
         bundle = launch.installation.app.bundle
@@ -111,7 +114,7 @@
           try DiagnosticSession.serve(
             reservation: reservation, desktopPID: desktopPID, target: target,
             bootstrap: bootstrap, model: model, authorizedDesktop: desktop && model,
-            pending: pending)
+            pending: pending, clipboard: clipboard)
         } catch { exit(77) }
       }
       app.run()

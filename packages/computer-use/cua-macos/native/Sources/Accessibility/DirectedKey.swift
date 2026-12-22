@@ -89,13 +89,13 @@ final class PairReceipt {
     tap = nil
   }
 
-  func pair(_ code: CGKeyCode, shift: Bool) throws -> (CGEvent, CGEvent) {
+  func pair(_ code: CGKeyCode, shift: Bool, paste: Bool = false) throws -> (CGEvent, CGEvent) {
     guard let source = CGEventSource(stateID: .privateState),
       let down = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true),
       let up = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false)
     else { throw Refusal.unavailable }
     let binding = Expected(
-      code: code, flags: shift ? [.maskShift, .maskNumericPad] : [.maskNumericPad])
+      code: code, flags: paste ? [.maskCommand] : (shift ? [.maskShift, .maskNumericPad] : [.maskNumericPad]))
     try lock.withLock {
       guard expected == nil else { throw Refusal.forbidden }
       expected = binding
