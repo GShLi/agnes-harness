@@ -45,12 +45,23 @@ async function run(scenario: string, denial = 'private-failure-detail') {
         ? { ...ready, expiresAt: '2020-01-01T00:00:00Z' }
         : scenario === 'covered' || scenario === 'mandatory'
           ? ({ ...ready, mode: 'app', approval: 'covered' } as const)
-          : ready
+          : scenario.startsWith('local')
+            ? { ...ready, expiresAt: new Date(1_757_203_210_000).toISOString() }
+            : ready
+  const previews: string[] = []
   const approvals: string[] = []
   const proofs: ActionPermitProof[] = []
   const sent: string[] = []
   const sources: unknown[] = []
   const port: ActionReviewPort = {
+    ...(scenario.startsWith('local')
+      ? {
+          async present(_call, _ready, ticket) {
+            previews.push(ticket.id)
+            return async () => scenario !== 'local-blocked'
+          },
+        }
+      : {}),
     generation: 'g',
     instanceId: 'i',
     integrity: 'digest',
@@ -137,7 +148,10 @@ async function run(scenario: string, denial = 'private-failure-detail') {
       approval: {
         ask: async (request) => {
           approvals.push(request.summary)
-          return { verdict: scenario === 'reject' ? 'rejected' : 'allowed-once', answeredBy: actor }
+          return {
+            verdict: scenario === 'reject' ? 'rejected' : 'allowed-once',
+            answeredBy: scenario === 'local-other' ? { ...actor, id: 'other' } : actor,
+          }
         },
       },
     }),
@@ -151,12 +165,15 @@ async function run(scenario: string, denial = 'private-failure-detail') {
     expect(registry.resolve(name)?.parameters).toEqual(def.parameters)
   }
   await expect(session.invokeTool(name, {}, { depth: 1 })).rejects.toMatchObject({ code: 'TOOL_NOT_FOUND' })
-  await session.runToolsPhase()
+  if (scenario === 'local-blocked' || scenario === 'local-other')
+    await expect(session.runToolsPhase()).rejects.toThrow('DECISION_PREVIEW_REQUIRED')
+  else await session.runToolsPhase()
   const rows = await log.scan({ fromSeq: 1, toSeq: log.lastSeq })
   const intent = rows.find((e) => e.type === 'effect/intent' && (e.data as { kind: string }).kind === 'tool')
   expect(JSON.stringify(rows)).not.toContain('private-permit')
   return {
     sources,
+    previews,
     approvals,
     proofs,
     sent,
@@ -166,6 +183,15 @@ async function run(scenario: string, denial = 'private-failure-detail') {
   }
 }
 
+it('binds local presentation to the same Core decision and denies an unwitnessed answer', async () => {
+  const ok = await run('local')
+  expect(ok.previews).toEqual([ok.proofs[0]?.decisionId])
+  expect(ok.sent).toEqual(['private-permit'])
+  expect((await run('local-other')).sent).toEqual([])
+  const denied = await run('local-blocked')
+  expect(denied.proofs).toEqual([])
+  expect(denied.intent).toBeUndefined()
+})
 it('refuses self-attestation', () => {
   const registry = new ToolRegistry()
   const def = { ...(readTool() as ToolDef), actionReview: {} }

@@ -14,6 +14,16 @@
       name: "Example Plus", bundle: "org.example.plus", identity: String(repeating: "b", count: 64),
       strong: false, running: true)
 
+    func testPublisherBelongsToExactOfferAndWeakIdentityHasNoFallback() throws {
+      var app = installed
+      app.publisher = "Example Signer"
+      let offer = try DesktopOffer(apps: [app, running])
+      let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: offer.data) as? Object)
+      let apps = try XCTUnwrap(payload["apps"] as? [Object])
+      XCTAssertEqual(apps[0]["publisher"] as? String, "Example Signer")
+      XCTAssertNil(apps[1]["publisher"])
+    }
+
     private func reply(
       _ offer: DesktopOffer, index: Int = 0, query: String? = nil,
       resume: Bool = false, paste: Bool = false, extra: Object = [:]

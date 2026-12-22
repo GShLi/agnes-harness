@@ -70,8 +70,11 @@ type Outward = Extract<Subject, { risk: 'outward' }>
 type Pending = {
   subject: Outward
   basis: Basis
-  card: string
-  reviews: Map<string, Pick<Commit, 'subjectRevision' | 'planRevision'> & { expires: number }>
+  card: ReturnType<typeof card> | undefined
+  reviews: Map<
+    string,
+    Pick<Commit, 'subjectRevision' | 'planRevision'> & { expires: number; summary: string; decision?: string }
+  >
   commit?: Commit
   checked?: true
 }
@@ -80,7 +83,7 @@ function check(value: unknown): asserts value {
   if (!value) throw Error('STALE_REVIEW')
 }
 function text(s: string) {
-  return typeof s === 'string' && s.trim() && !/[\p{C}\p{Zl}\p{Zp}]/u.test(s.replaceAll('\n', ''))
+  return typeof s === 'string' && s.length <= 1024 && s.trim() && !/[\p{C}\p{Zl}\p{Zp}]/u.test(s)
 }
 function counter(n: number) {
   return Number.isSafeInteger(n) && n >= 0
@@ -93,6 +96,7 @@ function card(d: MacDraft, request: Request) {
       d.attachments === 0 &&
       text(d.submit) &&
       d.submit === request.element &&
+      text(d.appIdentity) &&
       text(d.account) &&
       text(d.recipient) &&
       text(d.content) &&
@@ -102,20 +106,27 @@ function card(d: MacDraft, request: Request) {
       d.plainTextOnly === true &&
       counter(d.focusRevision) &&
       counter(d.contentRevision) &&
+      d.contentRevision > 0 &&
       counter(d.baseline),
   )
-  const display = JSON.stringify({
-    应用: d.appIdentity,
-    账号: d.account,
-    收件范围: d.recipientKind === 'person' ? '个人' : '群聊',
-    收件人: d.recipient,
-    正文: d.content,
-    版本: d.contentRevision,
-    附件: 0,
-  })
-  const summary = `外发消息 · 仅本次，以下为不可信界面内容 ${display}`
-  check(summary.length <= 512)
-  return summary
+  return {
+    app: d.appIdentity,
+    account: d.account,
+    kind: d.recipientKind,
+    recipient: d.recipient,
+    content: d.content,
+    version: d.contentRevision,
+    attachments: d.attachments,
+    action: request.action,
+  }
+}
+
+export type SamplePreview = {
+  id: string
+  revision: number
+  expires: number
+  summary: string
+  fields: ReturnType<typeof card>
 }
 
 const unknown: SendFacts = {
@@ -168,13 +179,50 @@ export function createMacSubmission(options: MacSubmissionOptions) {
         Date.parse(r.expiresAt) > Date.now(),
     )
     live(call, p.subject)
-    check(p.reviews.size < 16)
+    check(
+      p.card &&
+        ['invoke', 'click', 'perform_action'].includes(p.card.action) &&
+        p.reviews.size < 16 &&
+        !p.reviews.has(r.reviewId) &&
+        r.plan.way === 'background' &&
+        r.plan.mechanism === 'AXPress',
+    )
+    const ref = mac('preview', [call, r.reviewId, r.subjectRevision, r.plan.planRevision, r.subject])
+    const summary = 'Mac · 外发消息 · 仅可在本机核对后提交一次 · ' + ref
     p.reviews.set(r.reviewId, {
       subjectRevision: r.subjectRevision,
       planRevision: r.plan.planRevision,
       expires: Date.parse(r.expiresAt),
+      summary,
     })
-    return p.card
+    return summary
+  }
+
+  function preview(
+    call: Call,
+    ready: { reviewId: string; subjectRevision: string; planRevision: string; summary: string },
+    decision: { id: string; revision: number; expires: number },
+  ): SamplePreview {
+    const p = pending.get(digest(call))
+    const row = p?.reviews.get(ready.reviewId)
+    check(
+      p?.card &&
+        !p.commit &&
+        call.permissionMode === 'step' &&
+        row &&
+        !row.decision &&
+        text(decision.id) &&
+        decision.revision === 1 &&
+        decision.expires > Date.now() &&
+        decision.expires <= row.expires &&
+        row.subjectRevision === ready.subjectRevision &&
+        row.planRevision === ready.planRevision &&
+        row.summary === ready.summary,
+    )
+    live(call, p.subject)
+    row.decision = decision.id
+    row.expires = decision.expires
+    return { ...decision, summary: row.summary, fields: { ...p.card } }
   }
 
   function settle(rows: readonly MacInboxEntry[], commit: Commit, e: SendEvidence): SendFacts {
@@ -302,6 +350,7 @@ export function createMacSubmission(options: MacSubmissionOptions) {
         check(
           !p.commit &&
             review &&
+            review.decision === commit.decisionId &&
             review.expires > Date.now() &&
             review.subjectRevision === commit.subjectRevision &&
             review.planRevision === commit.planRevision &&
@@ -320,7 +369,7 @@ export function createMacSubmission(options: MacSubmissionOptions) {
         // Burn before the first possible dispatch, including lost replies.
         for (const id of ids) used.add(id)
         p.commit = structuredClone(commit)
-        p.card = ''
+        p.card = undefined
         p.reviews.clear()
       },
       async verifySubmission(call, evidence, receipt, signal) {
@@ -350,6 +399,7 @@ export function createMacSubmission(options: MacSubmissionOptions) {
   return {
     wrap,
     summary,
+    preview,
     close() {
       closed = true
       for (const timer of expiry) clearTimeout(timer)

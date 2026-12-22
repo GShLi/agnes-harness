@@ -70,7 +70,13 @@ export async function requestToolDecision(
   call: PlannedCall,
   offered: ApprovalRequest,
   rewrite?: AskRewrite,
-  facts: { grantScopes?: readonly string[] | undefined; configGuarded?: boolean } = {},
+  facts: {
+    present?:
+      | ((decision: { id: string; revision: number; expires: number }) => Promise<() => Promise<boolean>>)
+      | undefined
+    grantScopes?: readonly string[] | undefined
+    configGuarded?: boolean
+  } = {},
 ): Promise<DecisionSnapshot> {
   const { grantScopes, configGuarded } = facts
   const source = toolDecisionSource(s, call)
@@ -114,6 +120,7 @@ export async function requestToolDecision(
       policyBinding: offered.policyBinding ?? '',
       profileHash: offered.profileHash ?? null,
       bindingHash: offered.bindingHash,
+      ...(facts.present ? { localPreview: true } : {}),
       approval: offered.approval ? { ...offered.approval } : null,
       context: offered.context ?? null,
       risk: offered.risk,
@@ -132,7 +139,17 @@ export async function requestToolDecision(
     options: offered.options ?? ['allowed-once', 'allowed-session', 'rejected'],
     responseSchema: APPROVAL_RESPONSE_SCHEMA,
   })
-  return s.decisions.get(handle, source)
+  const snapshot = await s.decisions.get(handle, source)
+  if (facts.present && !snapshot.result && !snapshot.invalidation && snapshot.request.expiresAt) {
+    const expires = Date.parse(snapshot.request.expiresAt)
+    try {
+      const check = await facts.present({ id: handle.id, revision: snapshot.revision, expires })
+      s.decisions.previews.bind(snapshot, check, s.d.clock())
+    } catch {
+      // Keep rejection available. A missing verifier can never authorize an answer.
+    }
+  }
+  return snapshot
 }
 
 export { deliverDecision as deliverToolDecision } from '../../step/decision-delivery.js'

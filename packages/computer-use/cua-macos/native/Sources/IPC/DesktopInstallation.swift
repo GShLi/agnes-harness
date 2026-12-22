@@ -86,7 +86,7 @@
           == errSecSuccess, let requirement,
         SecStaticCodeCheckValidity(disk, SecCSFlags(rawValue: checks), requirement)
           == errSecSuccess,
-        let id = DesktopApproval.signedIdentity(disk, path: url.path, bundle: bundle),
+        let signature = DesktopApproval.signedIdentity(disk, path: url.path, bundle: bundle),
         let package = Bundle(url: url)
       else { return nil }
       let name =
@@ -95,8 +95,9 @@
       let label = displayName(package, fallback: name, languages: Locale.preferredLanguages)
       let base = short(package.infoDictionary?["CFBundleName"] as? String ?? name)
       let app = DesktopOffer.App(
-        name: label, bundle: bundle, identity: id, strong: true,
-        running: false, alternateName: base.isEmpty || base == label ? nil : base)
+        name: label, bundle: bundle, identity: signature.id, strong: true,
+        running: false, alternateName: base.isEmpty || base == label ? nil : base,
+        publisher: signature.publisher)
       return Self(app: app, url: url)
     }
 

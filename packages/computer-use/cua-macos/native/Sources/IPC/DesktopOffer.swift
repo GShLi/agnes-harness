@@ -10,6 +10,7 @@
       let strong: Bool
       let running: Bool
       var alternateName: String? = nil
+      var publisher: String? = nil
     }
     private struct Payload: Encodable {
       let `protocol` = 3
