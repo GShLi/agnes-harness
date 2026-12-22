@@ -88,14 +88,14 @@ export function createRuntime(
             (w.approval === 'covered' || commit.decisionId))),
     )
     await ports.verifyCommit(call, commit, signal)
-    const revalidate = async () => {
-      const caps = await reviewer.recheck(p, signal)
+    const revalidate = async (completedRead = false) => {
+      const caps = await reviewer.recheck(p, signal, completedRead)
       check(!isolated && !closing)
       return caps
     }
     p.capabilities = await revalidate()
     if (w) return write(p, commit, conn, ports, signal, revalidate)
-    if (review.kind === 'read') return read(p, conn, ports, signal, revalidate)
+    if (review.kind === 'read') return read(p, conn, ports, signal, () => revalidate(true))
     return handoff(p, ports, signal)
   }
   async function drain(s: Session, controlSignal: AbortSignal): Promise<StopResult> {

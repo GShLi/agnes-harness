@@ -73,49 +73,7 @@ final class Desktop {
     self.key = key
   }
 
-  func probe(_ target: String?) throws -> [Object] {
-    _ = try process.validate()
-    if let target {
-      guard let w = windows[target] else { throw Refusal.stale }
-      try w.checkState(minimized: minimizedTargets.contains(target))
-    }
-    let permissions = Permissions.probe()
-    var items = [Object]()
-    func add(_ action: String, _ mechanism: String, _ variant: String? = nil) {
-      var row: Object = [
-        "action": action, "mechanism": mechanism, "way": "background", "backend": "macos",
-        "canRequest": true, "canExecute": true, "status": "supported", "limits": Object(),
-      ]
-      if let variant { row["variant"] = variant }
-      if let op = WindowOperation(rawValue: mechanism) { row["way"] = op.way }
-      if variant == "vision" && ownedSample { row["limits"] = ["historyMaskVersion": 1] }
-      items.append(row)
-    }
-    for action in ["list_apps", "find_apps", "get_app"] { add(action, "NSWorkspace") }
-    guard permissions.ready else { return items }
-    add("list_windows", "AXWindows")
-    if authorizedDesktop && !ownedSample {
-      for action in ["show_window", "focus_app"] {
-        if let target {
-          if let op = try? windowOperation(action, target: target) { add(action, op.rawValue) }
-        } else {
-          let routes: [WindowOperation] =
-            action == "show_window" ? [.restore] : [.raise, .activate]
-          for op in routes { add(action, op.rawValue) }
-        }
-      }
-    }
-    add("capture", "AXTree", "ax")
-    if (ownedSample || authorizedDesktop) && permissions.screen {
-      add("capture", "SCWindow", "vision")
-      add("capture", "SCWindowAX", "som")
-    }
-    add("wait", "AXTree", "tree")
-    add("list_actions", "AXActions")
-    add("get_action_schema", "AXActions")
-    for (action, mechanism) in Desktop.writes { add(action, mechanism) }
-    return items
-  }
+  var capabilityEpoch = CapabilityEpoch()
 
   func discover(
     _ r: Object, deadline: ContinuousClock.Instant = .now + .seconds(5),
@@ -206,7 +164,7 @@ final class Desktop {
         ownedSample && mode == "vision" && scopes == ["vision", "historyScreenshots"]
           && (r["maxEdge"] as? Int) == 320 && r["depth"] == nil && r["limit"] == nil)
     }
-    try demand((0...12).contains(depth) && (1...500).contains(limit))
+    try demand((1...12).contains(depth) && (1...200).contains(limit))
     let check = { [access] in
       try access.check(lease, epoch)
       try demand(desktopAvailable() && Permissions.probe().ready)

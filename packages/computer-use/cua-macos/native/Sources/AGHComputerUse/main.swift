@@ -3,6 +3,8 @@ import Foundation
 
 // Local entry points only. No unauthenticated command transport.
 switch Array(CommandLine.arguments.dropFirst()) {
+case ["--capability-status"]:
+  FileHandle.standardOutput.write(try JSONEncoder().encode(Permissions.capabilityStatus()))
 case ["--probe"]:
   FileHandle.standardOutput.write(try JSONEncoder().encode(Permissions.probe()))
 case ["--self-test"]:

@@ -46,25 +46,32 @@ function variant(r: Request) {
   return undefined
 }
 const level: Record<Way, number> = { background: 0, restore: 1, focus: 2, system_input: 3 }
-function eligible(c: Capability, f: TargetFacts) {
+function permitted(c: Capability, f: TargetFacts) {
   return (
     !f.locked &&
     c.backend === f.backend &&
     f.admitted.includes(c.action) &&
-    c.status === 'supported' &&
-    c.canRequest &&
-    c.canExecute &&
     level[c.way] <= level[f.maxWay] &&
     (c.way !== 'system_input' || f.allowSystemInput) &&
     (c.action !== 'paste' || f.allowClipboard) &&
     (f.view === 'vision' || !['vision', 'som', 'pixels', 'stable_pixels'].includes(c.variant ?? ''))
   )
 }
+function eligible(c: Capability, f: TargetFacts) {
+  return permitted(c, f) && c.status === 'supported' && c.canRequest && c.canExecute
+}
 function match(c: Capability, r: Request, f: TargetFacts, plan?: Plan) {
   return (
     eligible(c, f) &&
     c.action === r.action &&
+    (c.ensureRunning === undefined || (r.action === 'get_app' && c.ensureRunning === r.ensureRunning)) &&
     c.variant === variant(r) &&
+    (!c.observation ||
+      ('observation' in r
+        ? r.observation === c.observation
+        : r.action === 'wait' && r.after === c.observation)) &&
+    (!c.elements || !('element' in r) || c.elements.includes(r.element)) &&
+    (!plan || plan.capabilityRevision === (c.revision ?? f.capabilityRevision)) &&
     (!('interaction' in r) || level[c.way] <= level[r.interaction]) &&
     (!plan || (c.way === plan.way && c.mechanism === plan.mechanism))
   )
@@ -199,11 +206,74 @@ export function createReviewer(ports: HostPorts, conn: Connection, now: () => nu
     }
     return structuredClone(s)
   }
-  async function probe(lease: Lease, request: Request, f: TargetFacts, signal: AbortSignal, plan?: Plan) {
+  async function probe(
+    lease: Lease,
+    request: Request,
+    f: TargetFacts,
+    signal: AbortSignal,
+    plan?: Plan,
+    completedRead = false,
+  ) {
     if (request.action === 'handoff') return []
     const items = await conn.probe(lease, 'target' in request ? request.target : undefined, signal)
-    check(request.action === 'capabilities' || items.some((c) => match(c, request, f, plan)), 'UNSUPPORTED')
-    return items.filter((c) => eligible(c, f))
+    if (request.action === 'capabilities') {
+      return items
+        .filter((c) => c.backend === f.backend && f.admitted.includes(c.action))
+        .map((c) => {
+          if (eligible(c, f)) return c
+          const restricted = !permitted(c, f)
+          return {
+            ...c,
+            canRequest: !restricted && c.canRequest,
+            canExecute: false,
+            status: restricted || c.status === 'supported' ? ('unavailable' as const) : c.status,
+            reason: restricted ? 'BLOCKED' : (c.reason ?? 'UNSUPPORTED'),
+          }
+        })
+    }
+    // A v3 launch can only obtain its executable capability by consuming the
+    // signed decision in prepare. Never use this candidate as a dispatch grant.
+    if (
+      !plan &&
+      request.action === 'get_app' &&
+      request.ensureRunning &&
+      f.basis?.kind === 'installation' &&
+      f.backend === 'macos' &&
+      items.some(
+        (c) =>
+          c.action === 'get_app' &&
+          c.ensureRunning &&
+          c.backend === f.backend &&
+          c.way === 'background' &&
+          c.mechanism === 'NSWorkspace' &&
+          c.status === 'requires_user' &&
+          c.canRequest &&
+          !c.canExecute &&
+          c.reason === 'LAUNCH_APPROVAL_REQUIRED',
+      )
+    )
+      return []
+    if (items.some((c) => c.action === request.action && c.reason === 'USER_BUSY')) throw Error('USER_BUSY')
+    // A successful wait can retire its own observation. A last permitted
+    // frame can exhaust the hourly budget. Neither allows another read.
+    if (
+      completedRead &&
+      items.some(
+        (c) =>
+          permitted(c, f) &&
+          c.action === request.action &&
+          c.variant === variant(request) &&
+          !c.canExecute &&
+          ((c.action === 'wait' && c.reason === 'OBSERVATION_REQUIRED') ||
+            (c.action === 'capture' && c.reason === 'RATE_LIMIT')),
+      )
+    )
+      return []
+    check(
+      items.some((c) => match(c, request, f, plan)),
+      'UNSUPPORTED',
+    )
+    return structuredClone(items.filter((c) => match(c, request, f)))
   }
   function checkDeadline({ facts, review, deadline }: Pending) {
     const tick = now()
@@ -222,7 +292,7 @@ export function createReviewer(ports: HostPorts, conn: Connection, now: () => nu
     if (accessReview) return accessReview
     signal.throwIfAborted()
     const lease = await open()
-    const capabilities = await probe(lease, request, f, signal)
+    let capabilities = await probe(lease, request, f, signal)
     let deadline = Math.min(
       start + 30000,
       start + lease.ttlMs,
@@ -239,7 +309,7 @@ export function createReviewer(ports: HostPorts, conn: Connection, now: () => nu
         kind: request.action === 'handoff' ? 'handoff' : 'read',
         reviewId,
         operationId: f.operationId,
-        subjectRevision: digest({ ...binding, expiresAt, deadline }),
+        subjectRevision: digest({ ...binding, capabilities, expiresAt, deadline }),
       }
     } else {
       check(f.basis && f.identity)
@@ -260,6 +330,8 @@ export function createReviewer(ports: HostPorts, conn: Connection, now: () => nu
           signal,
         ),
       )
+      if (request.action === 'get_app' && request.ensureRunning && !capabilities.length)
+        capabilities = await probe(lease, request, f, signal, plan)
       check(
         plan.planId &&
           plan.planRevision &&
@@ -268,7 +340,6 @@ export function createReviewer(ports: HostPorts, conn: Connection, now: () => nu
           plan.targetDigest === subject.targetDigest &&
           equal(plan.effects, subject.effects) &&
           plan.helperBuild === f.helperBuild &&
-          plan.capabilityRevision === f.capabilityRevision &&
           plan.expiresInMs > 0 &&
           plan.expiresInMs <= 30000 &&
           capabilities.some((c) => match(c, request, f, plan)),
@@ -298,19 +369,20 @@ export function createReviewer(ports: HostPorts, conn: Connection, now: () => nu
         subject,
         plan,
         approval: approvalFor(call.permissionMode, subject.risk),
-        subjectRevision: digest({ ...binding, expiresAt, subject, plan, deadline }),
+        subjectRevision: digest({ ...binding, capabilities, expiresAt, subject, plan, deadline }),
       }
     }
     const pending = { call, request, lease, facts: f, review, deadline, capabilities, grantRevision }
     checkDeadline(pending)
     return pending
   }
-  async function recheck(p: Pending, signal: AbortSignal) {
+  async function recheck(p: Pending, signal: AbortSignal, completedRead = false) {
     checkDeadline(p)
     const { facts, grantRevision, accessReview } = await inspect(p.call, p.request, signal)
     check(!accessReview && equal(facts, p.facts) && grantRevision === p.grantRevision)
     const w = p.review.kind === 'write' ? p.review : undefined
-    const caps = await probe(p.lease, p.request, facts, signal, w?.plan)
+    const caps = await probe(p.lease, p.request, facts, signal, w?.plan, completedRead)
+    if (!completedRead || p.request.action === 'capabilities') check(equal(caps, p.capabilities))
     if (w) {
       const s = await verify(p.call, p.request as WriteOp, facts, w.plan.basis, grantRevision, signal)
       check(equal(s, w.subject))

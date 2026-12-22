@@ -55,7 +55,7 @@ extension Desktop {
     windowPlans = windowPlans.filter { $0.value.deadline > .now }
     try demand(windowPlans.count < 32)
     windowPlans[prepared.id] = prepared.plan
-    return prepared.reply
+    return prepared.reply.merging(["capabilityRevision": capabilityEpoch.revision]) { _, next in next }
   }
 
   func executeWindowPlan(_ p: Object, _ lease: String, _ connection: String, _ headerAction: String)

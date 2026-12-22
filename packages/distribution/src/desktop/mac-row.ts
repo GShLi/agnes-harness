@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { ActionReviewCall, ActionReviewPort } from '@agnes/core'
 import { createRuntime, digest } from '@agnes/cua'
-import { parseMacRequest } from '@agnes/cua/tool'
+import { macModelSchema, parseMacRequest } from '@agnes/cua/tool'
 import type { Call, Lease, Result } from '@agnes/cua-contract'
 import { createProvider, macDevelopmentDial } from '@agnes/cua-macos'
 import type { ProfileManagedInit, ToolContext, ToolResult } from '@agnes/extension-api'
@@ -9,6 +9,7 @@ import type { RowOrigin } from '@agnes/plugin-runtime/host'
 import { createDesktopAdmission } from './admission.js'
 import { createDesktopBindings } from './bindings.js'
 import { macApproval } from './mac-approval.js'
+import { allowedActions, controls, macCapabilities, summaryConnection } from './mac-capabilities.js'
 import { acquireMacDevice } from './mac-device.js'
 import { createMacHandoffs } from './mac-handoff.js'
 import { macInput, macWriteGuard } from './mac-input.js'
@@ -16,32 +17,6 @@ import { type MacPayload, macArchitecture } from './mac-install.js'
 
 type Authority = { integrity: string; current(): boolean }
 type Lifecycle = NonNullable<ProfileManagedInit['nativeActionLifecycle']>
-const controls = [
-  'invoke',
-  'perform_action',
-  'key',
-  'click',
-  'scroll',
-  'set_value',
-  'type',
-  'select_text',
-  'show_window',
-  'focus_app',
-] as const
-const allowedActions = [
-  'capabilities',
-  'list_actions',
-  'get_action_schema',
-  'wait',
-  'handoff',
-  ...controls,
-  'list_apps',
-  'find_apps',
-  'get_app',
-  'list_windows',
-  'capture',
-] as const
-
 function check(condition: unknown): asserts condition {
   if (!condition) throw new Error('NATIVE_UNAVAILABLE')
 }
@@ -136,7 +111,11 @@ function createRow(
         { once: true },
       )
     },
-    snapshot: () => ({ enabled: current(), paired: !!active, cleanup: uncertain ? 'unknown' : 'clear' }),
+    snapshot: () => ({
+      enabled: current(),
+      paired: !!active && !active.summary,
+      cleanup: uncertain ? 'unknown' : 'clear',
+    }),
     async close() {
       opened = false
       controller.abort()
@@ -147,6 +126,7 @@ function createRow(
   }
   const review: ActionReviewPort = {
     ...identity,
+    textModelParameters: () => macModelSchema('text'),
     async prepare(id, input, signal, source) {
       if (!opened) return { kind: 'deny', code: 'RESOURCE_UNAVAILABLE' }
       if (controller.signal.aborted || uncertain) return { kind: 'deny', code: 'RESOURCE_RETIRED' }
@@ -155,7 +135,9 @@ function createRow(
       if (!source) return { kind: 'deny', code: 'DIRECT_INPUT_REQUIRED' }
       busy = true
       try {
-        const r = parseMacRequest(input)
+        const r = parseMacRequest(input, id.imageInput ? 'vision' : 'text')
+        const summary = r.action === 'capabilities' && !r.target
+        if (active?.summary && !summary) await drain()
         if (
           active &&
           (r.action === 'list_apps' || r.action === 'find_apps') &&
@@ -166,7 +148,7 @@ function createRow(
           check(current())
         }
         if (!active) {
-          if (r.action !== 'list_apps' && r.action !== 'find_apps')
+          if (!summary && r.action !== 'list_apps' && r.action !== 'find_apps')
             return { kind: 'deny', code: 'PAIRING_REQUIRED' }
           const sample =
             payload.channel !== 'release' && r.action === 'find_apps' && r.query === 'AGH Computer Use'
@@ -179,6 +161,8 @@ function createRow(
               identity,
               id,
               sample,
+              summary,
+              writes,
               home,
               query: r.action === 'find_apps' ? r.query : '',
               current,
@@ -223,6 +207,7 @@ function createRow(
             return { kind: 'deny', code: 'NO_DRAFT' }
           throw error
         }
+        if (r.action === 'capabilities') active.describe(id, r.target, source.seq)
         const launch = r.action === 'get_app' && r.ensureRunning && active.installation(r.app)
         if (launch && !writes.prepare(id.session, source.seq, id.toolUseId))
           return { kind: 'deny', code: 'VERIFY_REQUIRED' }
@@ -311,6 +296,7 @@ function createRow(
           } finally {
             busy = false
             session.clearImage()
+            if (session.summary) await drain()
             if (request.action === 'set_value' || request.action === 'type') drafts.clear()
           }
         },
@@ -328,6 +314,8 @@ type Scope = {
   id: ActionReviewCall
   home: string
   query: string
+  summary: boolean
+  writes: ReturnType<typeof macWriteGuard>
   sample: boolean
   current(): boolean
   stop(): void
@@ -337,11 +325,12 @@ async function connect(scope: Scope, signal: AbortSignal) {
   const { id, profile, origin, identity } = scope
   const { generation, instanceId } = identity
   check(origin.mountIdentity)
-  const desktop = scope.sample
-    ? undefined
-    : macApproval(scope.home, id, scope.query, identity.integrity, scope.stop)
-  if (scope.payload.channel === 'release' && !desktop) throw Error('DESKTOP_UNAVAILABLE')
-  const { verified, release } = await acquireMacDevice(scope.payload, signal)
+  const desktop =
+    scope.sample || scope.summary
+      ? undefined
+      : macApproval(scope.home, id, scope.query, identity.integrity, scope.stop)
+  if (!scope.summary && scope.payload.channel === 'release' && !desktop) throw Error('DESKTOP_UNAVAILABLE')
+  const { verified, release, inspect } = await acquireMacDevice(scope.payload, signal, scope.summary)
   const owner: Call = {
     actor: id.actor,
     session: id.session,
@@ -363,6 +352,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
   let stopped = false
   const installation = (value: string) => !!desktop && stopped && allowed(value)
   const drafts = macInput()
+  const queries = new Map<string, { target: string | undefined; seq: number; vision: boolean }>()
   let handoffs: ReturnType<typeof createMacHandoffs> | undefined
   function store() {
     check(desktop && current())
@@ -378,8 +368,11 @@ async function connect(scope: Scope, signal: AbortSignal) {
     image = undefined
   }
   const pixels = (call: Call) => current() && !!desktop && imageOwner === call.toolUseId
+  const critical = (action: string) =>
+    ['invoke', 'perform_action', 'click', 'key', 'show_window', 'focus_app'].includes(action)
   const bindings = createDesktopBindings({
     pixels,
+    vision: (call) => queries.get(call.toolUseId)?.vision === true,
     async publishImage(call, bytes, mimeType) {
       check(pixels(call) && imageInput)
       const publish = imageInput
@@ -392,8 +385,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
     owner,
     ...(desktop
       ? {
-          critical: (r: { action: string }) =>
-            ['invoke', 'perform_action', 'click', 'key', 'show_window', 'focus_app'].includes(r.action),
+          critical: (r: { action: string }) => critical(r.action),
         }
       : { requireHumanReview: true as const }),
     helperBuild: verified.helperBuild,
@@ -442,45 +434,64 @@ async function connect(scope: Scope, signal: AbortSignal) {
       confirmExit()
       scope.stop()
     }
-    const provider = createProvider(
-      macDevelopmentDial(
-        {
-          ...verified,
-          allowedActions,
-          consume(lease, operation) {
-            if (!bindings.consume(lease, operation)) return false
-            // Launch has no held input to clean up. If the helper exits, the
-            // row's unresolved-write fence still prohibits automatic replay.
-            if (operation.basis?.kind !== 'installation') inputAttempted = true
-            return true
+    const provider = scope.summary
+      ? undefined
+      : createProvider(
+          macDevelopmentDial(
+            {
+              ...verified,
+              allowedActions,
+              consume(lease, operation) {
+                if (!bindings.consume(lease, operation)) return false
+                // Launch has no held input to clean up. If the helper exits, the
+                // row's unresolved-write fence still prohibits automatic replay.
+                if (operation.basis?.kind !== 'installation') inputAttempted = true
+                return true
+              },
+              grantCurrent: (_, revision) => current() && !!app && revision === 1,
+            },
+            desktop
+              ? { kind: 'desktop', approve: desktop.approve, onExit }
+              : scope.sample
+                ? { kind: 'sample', onExit }
+                : { kind: 'model', onExit },
+          ),
+        )
+    const conn = !provider
+      ? summaryConnection()
+      : await provider.connect(
+          {
+            platform: 'darwin',
+            arch: macArchitecture(),
+            device: owner.device,
+            desktop: owner.desktop,
+            helperBuild: verified.helperBuild,
+            manifestDigest: verified.manifestDigest,
+            protocol: 1,
           },
-          grantCurrent: (_, revision) => current() && !!app && revision === 1,
-        },
-        desktop
-          ? { kind: 'desktop', approve: desktop.approve, onExit }
-          : scope.sample
-            ? { kind: 'sample', onExit }
-            : { kind: 'model', onExit },
-      ),
-    )
-    const conn = await provider.connect(
-      {
-        platform: 'darwin',
-        arch: macArchitecture(),
-        device: owner.device,
-        desktop: owner.desktop,
-        helperBuild: verified.helperBuild,
-        manifestDigest: verified.manifestDigest,
-        protocol: 1,
-      },
-      signal,
-    )
+          signal,
+        )
     let lane: Lease | undefined
     const runtime = createRuntime(
       {
         ...bindings.ports,
         async publish(...args) {
           const data = await bindings.ports.publish(...args)
+          if ('items' in data) {
+            const query = queries.get(args[0].toolUseId)
+            check(query)
+            queries.delete(args[0].toolUseId)
+            return macCapabilities(data, inspect(), {
+              ...query,
+              desktop: !!desktop,
+              generation,
+              drafts,
+              requiresReview: (action) =>
+                owner.permissionMode === 'step' &&
+                (desktop ? critical(action) : controls.some((c) => c === action)),
+              writesAllowed: scope.writes.allowed(owner.session, query.seq),
+            })
+          }
           const editor = args[1].privateEditor
           if (editor !== undefined && 'mode' in data && data.mode === 'ax')
             drafts.bindEditor(args[0].toolUseId, data, editor)
@@ -621,6 +632,11 @@ async function connect(scope: Scope, signal: AbortSignal) {
     })
     return {
       review,
+      summary: scope.summary,
+      describe(call: ActionReviewCall, target: string | undefined, seq: number) {
+        if (queries.size >= 512) queries.delete(queries.keys().next().value ?? '')
+        queries.set(call.toolUseId, { target, seq, vision: !!call.imageInput })
+      },
       invalidateWindows: bindings.invalidateWindows,
       installation,
       drafts,

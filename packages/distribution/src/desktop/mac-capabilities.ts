@@ -1,0 +1,200 @@
+import { randomUUID } from 'node:crypto'
+import { digest } from '@agnes/cua'
+import type { Action, ActionData, Capability, Connection, SystemPermission } from '@agnes/cua-contract'
+import type { macInput } from './mac-input.js'
+
+export const controls = [
+  'invoke',
+  'perform_action',
+  'key',
+  'click',
+  'scroll',
+  'set_value',
+  'type',
+  'select_text',
+  'show_window',
+  'focus_app',
+] as const
+export const allowedActions = [
+  'capabilities',
+  'list_actions',
+  'get_action_schema',
+  'wait',
+  'handoff',
+  ...controls,
+  'list_apps',
+  'find_apps',
+  'get_app',
+  'list_windows',
+  'capture',
+] as const
+
+type Summary = ActionData['capabilities']
+type Snapshot = {
+  inputMonitoring?: boolean
+  accessibility: boolean
+  screen: boolean
+  locked: boolean
+  helperBuild: string
+}
+
+// A Host-only read still goes through the regular admission, commit and single-use
+// checks. No device lease, application selection, confirmation or input channel.
+export function summaryConnection(): Connection {
+  async function denied(): Promise<never> {
+    throw Error('PAIRING_REQUIRED')
+  }
+  return {
+    async open(call) {
+      return { id: randomUUID(), connection: 'summary', epoch: call.cancelEpoch, ttlMs: 15000 }
+    },
+    async probe(_, target) {
+      return target === undefined ? [] : denied()
+    },
+    prepare: denied,
+    execute: denied,
+    read: denied,
+    async interrupt({ epoch }) {
+      return { epoch, cleanup: 'clear', inFlight: [] }
+    },
+    async close({ epoch }) {
+      return { epoch, cleanup: 'clear', inFlight: [] }
+    },
+    async dispose() {},
+  }
+}
+
+function host(action: 'capabilities' | 'handoff') {
+  return {
+    action,
+    way: 'background',
+    mechanism: 'Host',
+    backend: 'macos',
+    limits: {},
+    status: 'supported',
+    canRequest: true,
+    canExecute: true,
+  } as const
+}
+
+function blocked(c: Capability, reason: string, canRequest = true): Capability {
+  return { ...c, status: canRequest ? 'requires_user' : 'unavailable', reason, canRequest, canExecute: false }
+}
+
+function catalog(vision: boolean): Capability[] {
+  const rows: Capability[] = []
+  for (const action of allowedActions) {
+    if (action === 'capabilities') {
+      rows.push(host(action))
+      continue
+    }
+    const common = { ...host('capabilities'), mechanism: 'unbound' }
+    if (action === 'capture') {
+      for (const variant of ['ax', 'vision', 'som'] as const) {
+        if (variant !== 'ax' && !vision) continue
+        const limits: Record<string, number> = variant === 'vision' ? {} : { depth: 12, limit: 200 }
+        if (variant !== 'ax') Object.assign(limits, { maxEdge: 1456, perHour: 120 })
+        rows.push(blocked({ ...common, action, variant, limits }, 'TARGET_REQUIRED'))
+      }
+    } else if (action === 'wait') {
+      rows.push(
+        blocked({ ...common, action, variant: 'tree', limits: { timeoutMs: 5000 } }, 'OBSERVATION_REQUIRED'),
+      )
+    } else {
+      const limits: Record<string, number> = {}
+      if (action === 'perform_action') limits.arguments = 0
+      if (action === 'select_text') limits.wholeTextOnly = 1
+      if (action === 'find_apps') limits.queryUTF16 = 128
+      if (action === 'key') limits.metaNOnly = 1
+      if (action === 'click') Object.assign(limits, { leftOnly: 1, count: 1 })
+      if (action === 'scroll') Object.assign(limits, { axes: 1, point: 999, deltaLines: 10 })
+      if (action === 'type' || action === 'set_value') limits.textBytes = 4096
+      const way = action === 'focus_app' ? 'focus' : action === 'show_window' ? 'restore' : 'background'
+      rows.push(
+        blocked(
+          { ...common, way, action, limits },
+          ['list_apps', 'find_apps', 'get_app', 'list_windows'].includes(action)
+            ? 'APP_SELECTION_REQUIRED'
+            : 'TARGET_REQUIRED',
+        ),
+      )
+    }
+  }
+  return rows
+}
+
+export function macCapabilities(
+  data: Summary,
+  device: Snapshot,
+  context: {
+    target: string | undefined
+    vision: boolean
+    desktop: boolean
+    writesAllowed: boolean
+    requiresReview(action: Action): boolean
+    drafts: ReturnType<typeof macInput>
+    generation: string
+  },
+): Summary {
+  const { target, vision, desktop, writesAllowed, drafts } = context
+  const { locked, helperBuild, screen, accessibility } = device
+  const available = !locked && screen && accessibility
+  const rows: Capability[] = target
+    ? [...data.items, host('capabilities'), ...(desktop ? [host('handoff')] : [])]
+    : catalog(vision)
+  const busy = rows.some((c) => c.reason === 'USER_BUSY')
+  const items = rows.map((c): Capability => {
+    if (c.action === 'capabilities') return c
+    if (!available) return blocked(c, locked ? 'LOCKED' : 'PERMISSION_REQUIRED', !locked)
+    if (!target) return c
+    if (c.action === 'capture' && c.variant !== 'ax') {
+      if (!vision || !desktop) return blocked(c, 'BLOCKED', false)
+      if (c.canExecute) return blocked(c, 'PIXEL_CONSENT_REQUIRED')
+    }
+    if (!c.canExecute || c.status !== 'supported' || !c.canRequest) return { ...c, canExecute: false }
+    if (controls.some((action) => action === c.action)) {
+      if (busy) return blocked(c, 'USER_BUSY', false)
+      if (!writesAllowed) return blocked(c, 'VERIFY_REQUIRED', false)
+    }
+    if (c.action === 'type' || c.action === 'set_value') {
+      const elements = drafts.available(target, c.observation, c.action, c.elements ?? [])
+      if (!elements.length) return blocked({ ...c, elements }, 'NO_DRAFT')
+      c = { ...c, elements }
+    }
+    if (context.requiresReview(c.action)) return blocked(c, 'APPROVAL_REQUIRED')
+    return c
+  })
+  const revision = Number.parseInt(
+    digest([context.generation, device, target ?? null, items]).slice(0, 12),
+    16,
+  )
+  const checkedAt = new Date().toISOString()
+  const states = { accessibility, screen_capture: screen, input_monitoring: device.inputMonitoring }
+  const permissions: SystemPermission[] = (
+    ['accessibility', 'screen_capture', 'input_monitoring'] as const
+  ).map((kind) => ({
+    kind,
+    platform: 'darwin',
+    helperBuild,
+    checkedAt,
+    revision,
+    processEpoch: 0,
+    state: states[kind] === undefined ? 'unknown' : states[kind] ? 'granted' : 'not_granted',
+  }))
+  return {
+    ...data,
+    revision,
+    permissions,
+    locked,
+    items,
+    control: locked
+      ? 'locked'
+      : !available
+        ? 'permission_required'
+        : !target
+          ? 'unbound'
+          : busy
+            ? 'user_busy'
+            : 'active',
+  }
+}

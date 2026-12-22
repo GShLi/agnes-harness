@@ -1,6 +1,6 @@
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { outwardApprover } from '@agnes/core-effects/effects/approval-answer'
-import type { ToolContext, ToolPolicyDecision } from '@agnes/extension-api'
+import type { ToolContext, ToolDef, ToolPolicyDecision } from '@agnes/extension-api'
 import type { AssistantMessage, JsonValue, UserMessage } from '@agnes/protocol'
 import { actionReviewFor } from '../../registry/tools.js'
 import type { SessionImpl } from '../../step/session.js'
@@ -59,6 +59,8 @@ export interface ActionReviewPort {
   readonly instanceId: string
   readonly integrity: string
   readonly generation: string
+  /** Presentation only. The registered execution schema and review remain authoritative. */
+  textModelParameters?(): ToolDef['parameters']
   prepare(
     call: ActionReviewCall,
     input: JsonValue,

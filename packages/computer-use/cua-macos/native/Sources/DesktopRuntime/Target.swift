@@ -240,7 +240,7 @@ struct ScrollTarget {
 }
 
 extension AXUIElement {
-  fileprivate var scrollPosition: Double? {
+  var scrollPosition: Double? {
     guard let n = read(kAXValueAttribute) as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
       (0...1).contains(n.doubleValue)
     else { return nil }

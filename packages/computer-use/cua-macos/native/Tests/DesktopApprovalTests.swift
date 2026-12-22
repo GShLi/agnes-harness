@@ -132,6 +132,7 @@
       let intent = try DesktopOffer.LaunchIntent(verified: selection)
       let pipe = Pipe()
       let pending = DesktopLaunch(record, intent: intent, pipe: pipe.fileHandleForReading)
+      XCTAssertEqual(pending.probe().last?["canRequest"] as? Bool, false)
       let row = try pending.discover(["action": "find_apps", "query": query])
       let apps = try XCTUnwrap(row["apps"] as? [Object])
       XCTAssertEqual(apps.count, 1)
@@ -160,7 +161,10 @@
       }
       try pipe.fileHandleForWriting.write(
         contentsOf: launch(intent, operation: operation) + Data([10]))
+      XCTAssertEqual(pending.probe().last?["canRequest"] as? Bool, true)
+      XCTAssertEqual(pending.probe().last?["canExecute"] as? Bool, false)
       let ready = try plan()
+      XCTAssertEqual(pending.probe().last?["canExecute"] as? Bool, true)
       XCTAssertEqual(ready["effects"] as? [String], ["get_app"])
       XCTAssertThrowsError(try plan())
       // A genuine token with an expired transport deadline cannot dispatch.

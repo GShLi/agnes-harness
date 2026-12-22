@@ -28,12 +28,19 @@
     }
 
     func probe() -> [Object] {
-      ["find_apps", "get_app"].map {
-        [
-          "action": $0, "mechanism": "NSWorkspace", "way": "background", "backend": "macos",
-          "canRequest": true, "canExecute": true, "status": "supported", "limits": Object(),
-        ]
+      // The read may report NOT_RUNNING. Only prepare can consume a signed v3 launch decision.
+      var read = MacCapability.row("get_app", "NSWorkspace")
+      read["ensureRunning"] = false
+      var launch = MacCapability.row("get_app", "NSWorkspace")
+      launch["ensureRunning"] = true
+      if plan.map({ $0.deadline > .now }) != true {
+        let pending = checked && pipe != nil
+        launch["canExecute"] = false
+        launch["canRequest"] = pending
+        launch["status"] = pending ? "requires_user" : "unavailable"
+        launch["reason"] = pending ? "LAUNCH_APPROVAL_REQUIRED" : "NOT_RUNNING_CHECK_REQUIRED"
       }
+      return [MacCapability.row("find_apps", "NSWorkspace"), read, launch]
     }
 
     private func validate(_ r: Object, launch: Bool) throws {

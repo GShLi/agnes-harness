@@ -11,6 +11,21 @@
       let arch, device, desktop, helperBuild, manifestDigest, contractSha256: String
     }
 
+    static func failureCode(_ error: Error) -> String {
+      switch error {
+      case is DesktopLaunch.NotRunning: return "NOT_RUNNING"
+      case is LeaseBusy: return "RESOURCE_BUSY"
+      case is UserBusy: return "USER_BUSY"
+      case is AXPermissionDenied: return "PERMISSION_REQUIRED"
+      case is CancellationError: return "CANCELLED"
+      case Refusal.unconfirmed: return "UNKNOWN_OUTCOME"
+      case Refusal.stale: return "STALE_TARGET"
+      case Refusal.ambiguous: return "AMBIGUOUS"
+      case Refusal.forbidden: return "DENIED"
+      default: return "UNAVAILABLE"
+      }
+    }
+
     private static func read(_ file: FileHandle, count: Int) throws -> Data {
       var bytes = Data()
       while bytes.count < count {
@@ -222,10 +237,15 @@
             // A diagnostic lease has no Desktop. Keep its empty probe available.
             if desktops[id] != nil || pending != nil {
               try arbiter?.check()
-              guard Permissions.probe().ready else { throw AXPermissionDenied() }
+              guard Permissions.probe().ready else {
+                // A later TCC change cannot restore a previously reviewed plan.
+                fence.invalidate()
+                throw AXPermissionDenied()
+              }
             }
             if method == "probe" {
               try p.fields([], ["target"])
+              if p["target"] != nil { _ = try p.string("target") }
               if let desktop = desktops[id] {
                 result["payload"] = try desktop.probe(p["target"] as? String)
               } else {
@@ -265,6 +285,7 @@
                   (p["lease"] as? NSDictionary)?.isEqual(to: lease) == true
                 else { throw Refusal.stale }
                 let r = try p.object("request")
+                try MacRequest.validate(r, method: method)
                 let grant = try p.number("grantRevision")
                 let name = try r.string("action")
                 if !["list_apps", "find_apps"].contains(name) {
@@ -333,18 +354,7 @@
           result.removeValue(forKey: "payload")
           result["phase"] = method
           result["retryableRead"] = false
-          switch error {
-          case is DesktopLaunch.NotRunning: result["code"] = "NOT_RUNNING"
-          case is LeaseBusy: result["code"] = "RESOURCE_BUSY"
-          case is UserBusy: result["code"] = "USER_BUSY"
-          case is AXPermissionDenied: result["code"] = "PERMISSION_REQUIRED"
-          case is CancellationError: result["code"] = "CANCELLED"
-          case Refusal.unconfirmed: result["code"] = "UNKNOWN_OUTCOME"
-          case Refusal.stale: result["code"] = "STALE_TARGET"
-          case Refusal.ambiguous: result["code"] = "AMBIGUOUS"
-          case Refusal.forbidden: result["code"] = "DENIED"
-          default: result["code"] = "UNAVAILABLE"
-          }
+          result["code"] = failureCode(error)
         }
         try send(result)
       }

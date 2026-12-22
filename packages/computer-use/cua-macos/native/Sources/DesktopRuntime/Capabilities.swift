@@ -1,0 +1,193 @@
+import AppKit
+
+// The work lane owns the epoch. Returning to an earlier set never revives an old plan.
+struct CapabilityEpoch {
+  private var previous: NSArray?
+  private(set) var revision = 1
+  mutating func update(_ items: [Object]) -> Bool {
+    let snapshot = items as NSArray
+    guard previous != snapshot else { return false }
+    if previous != nil { revision += 1 }
+    previous = snapshot
+    return true
+  }
+}
+
+enum MacCapability {
+  static func row(
+    _ action: String, _ mechanism: String, variant: String? = nil, reason: String? = nil,
+    elements: [String]? = nil, observation: String? = nil, sample: Bool = false
+  ) -> Object {
+    var limits = [String: Int]()
+    switch action {
+    case "find_apps": limits["queryUTF16"] = 128
+    case "capture":
+      if variant != "vision" { limits = ["depth": 12, "limit": 200] }
+      if variant != "ax" {
+        limits["maxEdge"] = 1456
+        limits["perHour"] = 120
+      }
+      if sample && variant == "vision" { limits["historyMaskVersion"] = 1 }
+    case "wait": limits["timeoutMs"] = 5000
+    case "key": limits["metaNOnly"] = 1
+    case "click": limits = ["leftOnly": 1, "count": 1]
+    case "scroll": limits = ["axes": 1, "point": 999, "deltaLines": 10]
+    case "set_value", "type": limits["textBytes"] = 4096
+    case "select_text": limits["wholeTextOnly"] = 1
+    case "perform_action": limits["arguments"] = 0
+    default: break
+    }
+    var row: Object = [
+      "action": action, "mechanism": mechanism, "backend": "macos",
+      "way": WindowOperation(rawValue: mechanism)?.way ?? "background",
+      "limits": limits,
+      "canRequest": ![
+        "USER_BUSY", "NO_MATCHING_CONTROL", "WINDOW_MINIMIZED", "UNAVAILABLE", "RATE_LIMIT",
+      ].contains(reason ?? ""),
+      "canExecute": reason == nil,
+      "status": reason == nil ? "supported" : "unavailable",
+    ]
+    row["variant"] = variant
+    row["reason"] = reason
+    row["elements"] = elements
+    row["observation"] = observation
+    return row
+  }
+}
+
+extension Desktop {
+  func probe(_ target: String?) throws -> [Object] {
+    _ = try process.validate()
+    var items = ["list_apps", "find_apps", "get_app"].map { MacCapability.row($0, "NSWorkspace") }
+    items[2]["ensureRunning"] = false
+    items.append(MacCapability.row("list_windows", "AXWindows"))
+    let minimized = target.map(minimizedTargets.contains) ?? false
+    if let target {
+      guard let w = windows[target] else { throw Refusal.stale }
+      try w.checkState(minimized: minimized)
+    }
+    // Do not mistake the single authenticated approval click for a takeover.
+    // While a plan is pending, executeGuarded owns the activity comparison.
+    if tracksObservations && target != nil && reviewedActivity.isEmpty {
+      try? access.checkInput(access.activity)
+    }
+    let blocked = (try? access.requireControl()) == nil ? "USER_BUSY" : nil
+    let unavailable = target == nil ? "TARGET_REQUIRED" : minimized ? "WINDOW_MINIMIZED" : nil
+    if authorizedDesktop && !ownedSample {
+      for action in ["show_window", "focus_app"] {
+        let op = target.flatMap { try? windowOperation(action, target: $0) }
+        items.append(
+          MacCapability.row(
+            action, op?.rawValue ?? "unavailable",
+            reason: blocked ?? (op == nil ? (unavailable ?? "UNAVAILABLE") : nil)))
+      }
+    }
+    items.append(MacCapability.row("capture", "AXTree", variant: "ax", reason: unavailable))
+    if ownedSample || authorizedDesktop {
+      let full = captures.filter { $0 + .seconds(3600) > .now }.count >= 120
+      for mode in ["vision", "som"] {
+        items.append(
+          MacCapability.row(
+            "capture", mode == "vision" ? "SCWindow" : "SCWindowAX",
+            variant: mode, reason: unavailable ?? (full ? "RATE_LIMIT" : nil), sample: ownedSample))
+      }
+    }
+    let obs = target.flatMap { observations[$0] }.flatMap { $0.expires > .now ? $0 : nil }
+    let missing = unavailable ?? (obs?.elements.isEmpty != false ? "OBSERVATION_REQUIRED" : nil)
+    items.append(
+      MacCapability.row(
+        "wait", "AXTree", variant: "tree", reason: missing,
+        observation: obs?.id))
+    let controls = obs?.capableElements(activity: access.activity) ?? [:]
+    let routes = Self.writes.merging([
+      "list_actions": "AXActions", "get_action_schema": "AXActions",
+    ]) { a, _ in a }
+    for action in routes.keys.sorted() {
+      let elements = controls[action] ?? []
+      let reason =
+        (Self.writes[action] == nil ? nil : blocked) ?? missing
+        ?? (elements.isEmpty ? "NO_MATCHING_CONTROL" : nil)
+      items.append(
+        MacCapability.row(
+          action, routes[action]!, reason: reason,
+          elements: elements, observation: obs?.id))
+    }
+    guard let target else { return items }
+    if capabilityEpoch.update(items + [["target": target]]) {
+      plans.removeAll()
+      windowPlans.removeAll()
+      reviewedActivity.removeAll()
+    }
+    return items.map { $0.merging(["revision": capabilityEpoch.revision]) { _, next in next } }
+  }
+}
+
+extension Observation {
+  // Only opaque IDs from this exact observation leave the helper. Re-read the
+  // attributes used by prepare, without creating plans, taking pixels or dispatching.
+  func capableElements(activity: Int) -> [String: [String]] {
+    var results = [String: [String]]()
+    let app = AXUIElementCreateApplication(window.window.owner.pid)
+    let focus = app.element(kAXFocusedUIElementAttribute)
+    for el in elements {
+      func allow(_ action: String) { results[action, default: []].append(el.id) }
+      let role = el.control.role
+      let editing = el.text != nil
+      guard (try? el.validate(editing: editing)) != nil else { continue }
+      allow("list_actions")
+      if el.pressed { allow("get_action_schema") }
+      if role == kAXCheckBoxRole && el.pressed && el.value != nil {
+        allow("perform_action")
+        allow("click")
+        allow("invoke")
+      } else if el.pressed && (try? NewDocument(el, shortcut: false)) != nil {
+        allow("click")
+        allow("invoke")
+      }
+      if role == kAXWindowRole || focus.map({ CFEqual($0, el.control.node) }) == true,
+        (try? NewDocument(el, shortcut: true)) != nil
+      {
+        allow("key")
+      }
+      if role == kAXScrollAreaRole && el.hasScrollBar { allow("scroll") }
+      guard editing, el.enabled, !PixelControl.sensitive(window.title), let value = el.value else {
+        continue
+      }
+      if !restrictedWrite && el.selectable { allow("select_text") }
+      if let action = el.text?.purpose,
+        TextWrite.allowed(role: role, subrole: nil, value: value, action: action),
+        !restrictedWrite
+          || (editor?.matches(el, revision) == true && editor?.current(activity) == true)
+      {
+        allow(action)
+      }
+    }
+    return results
+  }
+}
+
+extension ElementState {
+  var selectable: Bool {
+    guard control.role == kAXTextAreaRole, text != nil, let value, !value.isEmpty else {
+      return false
+    }
+    var writable = DarwinBoolean(false)
+    return AXUIElementIsAttributeSettable(
+      control.node, kAXSelectedTextRangeAttribute as CFString, &writable)
+      == .success && writable.boolValue
+  }
+
+  var hasScrollBar: Bool {
+    guard let frame, frame.intersects(control.window.ax.bounds ?? .null) else { return false }
+    return [kAXHorizontalScrollBarAttribute, kAXVerticalScrollBarAttribute].contains { name in
+      guard let bar = control.node.element(name), bar.belongs(to: control.window.owner.pid),
+        bar.same(kAXWindowAttribute, control.window.ax),
+        bar.read(kAXRoleAttribute) as? String == kAXScrollBarRole,
+        bar.scrollPosition != nil
+      else { return false }
+      var writable = DarwinBoolean(false)
+      return AXUIElementIsAttributeSettable(bar, kAXValueAttribute as CFString, &writable)
+        == .success && writable.boolValue
+    }
+  }
+}

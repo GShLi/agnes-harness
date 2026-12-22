@@ -78,7 +78,7 @@ export function createDesktopAdmission(options: DesktopAdmissionOptions): Action
     async prepare(id, input, signal) {
       const { call, view } = binding(id)
       const request = options.pairedMac
-        ? parseMacRequest(input)
+        ? parseMacRequest(input, id.imageInput ? 'vision' : 'text')
         : parseRequest(input, id.imageInput ? 'vision' : 'text')
       const review = await service.prepare(call, request, signal)
       if (review.kind === 'deny') return review

@@ -27,6 +27,7 @@ type Authority = {
   installation?(app: string): boolean
   critical?(request: Request): boolean
   pixels?(call: Call): boolean
+  vision?(call: Call): boolean
   publishImage?(call: Call, bytes: Uint8Array, mime: 'image/png'): Promise<void>
   requireHumanReview?: true
   // This decision must be based on trusted application semantics, never AX labels.
@@ -65,7 +66,11 @@ export function createDesktopBindings(options: Authority) {
     const ref = 'target' in r ? r.target : 'instance' in r ? r.instance : 'app' in r ? r.app : undefined
     const identity = ref ? references.get(ref) : undefined
     const focus = r.action === 'show_window' || r.action === 'focus_app'
-    if ((focus || r.action === 'handoff') && (!ref || !windows.has(ref))) throw new Error('STALE_TARGET')
+    if (
+      (focus || r.action === 'handoff' || (r.action === 'capabilities' && r.target)) &&
+      (!ref || !windows.has(ref))
+    )
+      throw new Error('STALE_TARGET')
     check(discovery || identity)
     const pixels = r.action === 'capture' && r.mode !== 'ax'
     if (pixels) check(options.pixels?.(call) && options.publishImage)
@@ -112,11 +117,16 @@ export function createDesktopBindings(options: Authority) {
       targetDigest,
       argumentDigest,
       operationId: digest({ owner, toolUseId: call.toolUseId, targetDigest, argumentDigest }),
-      view: pixels ? 'vision' : 'text',
+      view: pixels || (r.action === 'capabilities' && options.vision?.(call)) ? 'vision' : 'text',
       base: 'default_ask',
       enabled: true,
       locked: false,
-      maxWay: r.action === 'show_window' ? 'restore' : focus ? 'focus' : 'background',
+      maxWay:
+        r.action === 'show_window'
+          ? 'restore'
+          : focus || r.action === 'capabilities'
+            ? 'focus'
+            : 'background',
       allowClipboard: false,
       allowSystemInput: false,
       helperBuild: options.helperBuild,

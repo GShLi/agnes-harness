@@ -233,6 +233,6 @@ export function macModelSchema(view: View = 'text'): TSchema {
 
 // Existing conversations may still use the original flat arguments. Keep
 // those exact variants executable, but advertise only the new representation.
-export function macToolSchema(): TSchema {
-  return Type.Union([macModelSchema('vision'), ...macActions('vision').anyOf], { type: 'object' })
+export function macToolSchema(view: View = 'vision'): TSchema {
+  return Type.Union([macModelSchema(view), ...macActions(view).anyOf], { type: 'object' })
 }

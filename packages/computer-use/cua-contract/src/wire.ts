@@ -408,6 +408,7 @@ const backend = one('macos', 'windows', 'x11', 'wayland', 'xwayland')
 const limits: Rule = (v) => object(v) && Object.entries(v).every(([k, n]) => ref(k) && uint(n))
 const capability: Rule = (x) => {
   if (!object(x) || typeof x.action !== 'string') return false
+  if (x.ensureRunning !== undefined && x.action !== 'get_app') return false
   const variant = variants.get(x.action)
   return shape(
     {
@@ -421,7 +422,7 @@ const capability: Rule = (x) => {
       status: one('supported', 'unavailable', 'requires_user', 'degraded'),
       ...(variant ? { variant } : {}),
     },
-    { reason: ref },
+    { reason: ref, revision: positive, observation: ref, elements: array(ref, 200), ensureRunning: bool },
   )(x)
 }
 const state = one('not_required', 'unknown', 'not_granted', 'restricted', 'restart_required', 'granted')

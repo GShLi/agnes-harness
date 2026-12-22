@@ -209,3 +209,15 @@ export AGH_HOME="$HOME/.agh-mac-cua"
 ```
 
 卸载只移除已核对且未占用的应用。系统权限记录需在系统设置中自行撤销。用户目录中的安装锁不保存配对或授权内容。更新时重新构建、安装并检查权限。若已换过 CLI 而出现签名或内容不匹配，请先核对并保留已有应用，将其移出目标位置后再安装。不要删除来源不明的同名文件。
+
+## 查询本轮能力
+
+在有人参与的对话中调用 `{"request":{"action":"capabilities"}}`，可读取已验证执行程序的系统权限和桌面状态。此查询不选择或启动目标应用，不显示权限引导，不取得执行租约。状态取自独立的只读探测进程，配对时仍要核对应用自身的权限。锁屏、非当前控制台或安全输入都会关闭操作。全局条目只说明可申请的范围。
+
+取得窗口引用后调用 `{"request":{"action":"capabilities","target":"w"}}`，将示例中的 `w` 换成当前目标。先采集 AX 树，再按 `observation` 和 `elements` 核对控件。查询本身不会生成输入内容或申请像素权限。只有 `status=supported` 且 `canExecute=true` 才表示当前满足执行条件。具体参数、控制权和许可在派发前仍会复查。
+
+- `canRequest` 表示是否可请求。查看 `reason` 和 `limits`，例如 `APPROVAL_REQUIRED` 需要单次审批，`NO_DRAFT` 需要与当前字段匹配的有效内容，`PIXEL_CONSENT_REQUIRED` 需要单次图像许可。
+- `USER_BUSY` 时停下，等待用户明确重新授权。重新采集不会恢复控制。遇到 `VERIFY_REQUIRED` 应先查证上次结果，不要重发写入。
+- 摘要的 `revision` 标识当前投影视图。目标项的 `revision` 由 Helper 维护，换代会作废旧计划。协议摘要覆盖新增字段，升级或回退时须成套替换 Host、插件和 Helper，重新选择目标并审批。启动仍使用 Desktop v3 的分步确认。
+
+共享样例位于 `test/mac-contract.json`。每行提供调用路径、请求及可选上限。`host` 仅由 Host 处理，`deny` 在模型和直接入口均关闭。当前 24 种通用动作中 Mac 可请求 20 种，尚未开放 `launch_app`、`mouse_move`、`drag` 和 `paste`。
