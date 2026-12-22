@@ -27,8 +27,9 @@ with `AGH_CUA_MACOS_CHAT=1 node tools/toolchain/run.mjs exec vitest run packages
 ## What runs here
 
 - `cua-contract` owns the request, review, receipt, lifecycle and wire types.
-  `cua/tool` validates the text and vision variants of the 24 actions. The plugin
-  currently registers the text view.
+  `cua/tool` validates the text and vision variants of the 24 actions. The paired
+  Mac plugin registers the vision definition. Host supplies a narrower text
+  schema for models without image input.
 - `computer-use` registers the tool and its profile resource. The installation
   code checks a paired manifest, detached signature, archive, ownership and rollback
   state through Host-provided storage and platform operations.
@@ -47,6 +48,22 @@ with `AGH_CUA_MACOS_CHAT=1 node tools/toolchain/run.mjs exec vitest run packages
 - `cua-testkit` supplies synthetic subjects, grants, receipts and a virtual clock.
   Its provider must stay outside the runtime bundle.
 
+## Paired Mac chat schemas
+
+Use the live TypeBox definition for Core validation. For Ajv2020, compile
+the JSON that the provider receives, e.g. `JSON.parse(JSON.stringify(tool.modelParameters))`.
+The live object also carries a non-enumerable TypeBox tuple descriptor that
+Ajv2020 would interpret as an incompatible array-valued `items` keyword.
+
+The default Mac JSON uses draft 2020-12 `prefixItems`. For a draft-07
+consumer, request `macModelSchema(view, 'draft-07')`, `macToolSchema(view, 'draft-07')`
+or the paired plugin's `createToolDefinition(view, 'draft-07')` before serialization.
+A draft-07 validator ignores `prefixItems` and cannot enforce positional bounds
+from the 2020-12 representation. Both projections use four integers for AX
+`locate` with inclusive ranges 0–65535, 1–65536, 0–65536 and 0–65536.
+The model uses a single `request` envelope. Execution also accepts existing flat calls.
+Executing `launch_app` requires separate one-time approval for a new instance.
+
 ## Reproducible checks
 
 From the repository root with the pinned Node and pnpm versions, use the repository
@@ -56,6 +73,7 @@ toolchain entry. Prefix commands with `mise exec --` in a mise-managed checkout.
 node tools/toolchain/run.mjs install --frozen-lockfile
 node tools/toolchain/run.mjs --filter @agnes/package-manager build:computer-use-payload
 node tools/toolchain/run.mjs typecheck
+node tools/toolchain/run.mjs exec vitest run packages/cli/test/bundled-plugin-packaging.test.ts --maxWorkers=1
 node tools/toolchain/run.mjs exec vitest run packages/computer-use/ packages/distribution/test/desktop.test.ts packages/core/test/action-review.test.ts packages/host-extensions/test/native-action-grant.test.ts --maxWorkers=1
 ```
 

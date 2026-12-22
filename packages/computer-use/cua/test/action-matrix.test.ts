@@ -28,6 +28,14 @@ function malformed(r: Request) {
       bad.push({ ...r, instance: 'other', target: 'other' })
       break
     case 'capture':
+      if (r.mode === 'ax')
+        for (const locate of [
+          [0, 0, 0, 0],
+          [65536, 1, 0, 0],
+          [0, 1, 0],
+          [0, 1, 0, 0, 0],
+        ])
+          bad.push({ ...r, locate })
       if (r.mode !== 'vision') bad.push({ ...r, limit: 201 }, { ...r, depth: 0 })
       if (r.mode !== 'ax') bad.push({ ...r, maxEdge: 7 }, { ...r, maxEdge: 1457 })
       break
@@ -332,7 +340,10 @@ it.each(['text', 'vision'] as const)(
     await run({ action: 'show_window', instance })
     await run({ action: 'show_window', target })
     await run({ action: 'focus_app', target })
-    const ax = await run({ action: 'capture', target, mode: 'ax', depth: 12, limit: 200 }, 'ax')
+    const ax = await run(
+      { action: 'capture', target, mode: 'ax', depth: 12, limit: 200, locate: [4, 2, 1, 0] },
+      'ax',
+    )
     if (ax.mode !== 'ax') throw new Error('Expected AX tree')
     const { observation, elements } = ax
     ok(elements[0] && elements[1]?.textRef)
