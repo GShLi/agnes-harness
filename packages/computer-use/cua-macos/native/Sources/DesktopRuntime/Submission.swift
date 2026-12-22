@@ -4,6 +4,17 @@ struct ReceiverState: Codable, Equatable {
   struct Message: Codable, Equatable {
     let nonce, account, recipient, recipientKind, content: String
     let contentRevision, attachments: Int
+
+    // Swift String equality folds canonically equivalent spellings. The
+    // approved bytes, including identifiers, must survive readback unchanged.
+    static func == (lhs: Self, rhs: Self) -> Bool {
+      lhs.nonce.utf8.elementsEqual(rhs.nonce.utf8)
+        && lhs.account.utf8.elementsEqual(rhs.account.utf8)
+        && lhs.recipient.utf8.elementsEqual(rhs.recipient.utf8)
+        && lhs.recipientKind.utf8.elementsEqual(rhs.recipientKind.utf8)
+        && lhs.content.utf8.elementsEqual(rhs.content.utf8)
+        && lhs.contentRevision == rhs.contentRevision && lhs.attachments == rhs.attachments
+    }
   }
   let message: Message
   let sequence: Int
@@ -11,7 +22,15 @@ struct ReceiverState: Codable, Equatable {
 
   static func read(_ marker: String?) -> ReceiverState? {
     guard let marker, marker.utf8.count <= 2048, let data = Data(base64Encoded: marker),
+      let row = try? Wire.object(data),
+      (try? row.fields(["message", "sequence", "status"])) != nil,
+      let message = try? row.object("message"),
+      (try? message.fields([
+        "nonce", "account", "recipient", "recipientKind", "content", "contentRevision", "attachments",
+      ])) != nil,
       let state = try? JSONDecoder().decode(Self.self, from: data),
+      ["person", "group"].contains(state.message.recipientKind),
+      !state.message.account.isEmpty, !state.message.recipient.isEmpty, !state.message.content.isEmpty,
       UUID(uuidString: state.message.nonce) != nil, state.message.attachments == 0,
       state.message.contentRevision > 0, state.sequence >= 0
     else { return nil }
@@ -65,10 +84,10 @@ struct ReceiverState: Codable, Equatable {
 struct Submission {
   let element: ElementState
   let state: ReceiverState
-  let focus: AXUIElement
+  let context: AXContext
   let revision: Int
 
-  static func capture(_ nodes: [ElementState], owned: Bool, revision: Int) -> Submission? {
+  static func capture(_ nodes: [ElementState], owned: Bool, context: AXContext, revision: Int) -> Submission? {
     #if DEBUG
       guard owned else { return nil }
       let candidates = nodes.filter {
@@ -77,11 +96,9 @@ struct Submission {
       }
       guard candidates.count == 1, let el = candidates.first, el.pressed,
         let marker = el.control.node.read(kAXIdentifierAttribute) as? String,
-        let state = ReceiverState.read(marker), state.status == "draft",
-        let focus = AXUIElementCreateApplication(el.control.window.owner.pid)
-          .element(kAXFocusedWindowAttribute)
+        let state = ReceiverState.read(marker), state.status == "draft"
       else { return nil }
-      let value = Submission(element: el, state: state, focus: focus, revision: revision)
+      let value = Submission(element: el, state: state, context: context, revision: revision)
       return (try? value.check()) == nil ? nil : value
     #else
       return nil
@@ -101,8 +118,8 @@ struct Submission {
   func marker() throws -> ReceiverState {
     let control = element.control
     let pid = control.window.owner.pid
-    guard AXUIElementCreateApplication(pid).same(kAXFocusedWindowAttribute, focus),
-      control.node.belongs(to: pid), control.node.same(kAXWindowAttribute, control.window.ax),
+    try context.check(control.window)
+    guard control.node.belongs(to: pid), control.node.same(kAXWindowAttribute, control.window.ax),
       control.node.read(kAXRoleAttribute) as? String == kAXButtonRole,
       let marker = ReceiverState.read(control.node.read(kAXIdentifierAttribute) as? String)
     else { throw Refusal.stale }
@@ -163,6 +180,9 @@ extension Desktop {
     try check()
     try obs.window.check()
     let marker = try submission.marker()
+    try check()
+    try obs.window.check()
+    try submission.context.check(obs.window.window)
     try check()
     let proof = try marker.proof(after: submission.state)
     var row = submission.draft

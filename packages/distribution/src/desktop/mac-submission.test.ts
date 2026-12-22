@@ -8,7 +8,11 @@ import { createMacSubmission, type MacDraft, type MacInboxEntry } from './mac-su
 
 const signal = new AbortController().signal
 const request = { action: 'invoke', target: 'window', observation: 'obs', element: 'submit' } as const
-function fixture(permissionMode: Call['permissionMode'] = 'step', content = 'Hello, world!') {
+function fixture(
+  permissionMode: Call['permissionMode'] = 'step',
+  content = 'Hello, world!',
+  recipientKind: MacDraft['recipientKind'] = 'person',
+) {
   const call = { ...syntheticCall, permissionMode }
   const { state, ports, helper, clock } = syntheticDesktop(call)
   const probe = helper.probe
@@ -27,7 +31,7 @@ function fixture(permissionMode: Call['permissionMode'] = 'step', content = 'Hel
     appIdentity: 'signed-editor',
     account: 'sender',
     recipient: 'recipient-42',
-    recipientKind: 'person',
+    recipientKind,
     unique: true,
     content,
     contentRevision: 2,
@@ -41,6 +45,7 @@ function fixture(permissionMode: Call['permissionMode'] = 'step', content = 'Hel
   const host = {
     draft,
     active: true,
+    reads: 0,
     inbox: [] as MacInboxEntry[],
     revokeDuringRead: false,
     deliver: false,
@@ -49,15 +54,17 @@ function fixture(permissionMode: Call['permissionMode'] = 'step', content = 'Hel
   const gate = createMacSubmission({
     key: randomBytes(32),
     current: () => host.active,
+    canVerifyUncertain: () => host.active && !state.lost,
     expected: () => ({
       account: 'sender',
       recipient: 'recipient-42',
-      recipientKind: 'person',
+      recipientKind,
       content,
       contentRevision: 2,
     }),
     inspect: async () => host.draft,
     readInbox: async () => {
+      host.reads++
       if (host.revokeDuringRead) host.active = false
       if (host.narrowDuringRead && state.grant.access === 'granted')
         state.grant = { ...state.grant, scope: { ...state.grant.scope, readModes: [] } }
@@ -68,14 +75,9 @@ function fixture(permissionMode: Call['permissionMode'] = 'step', content = 'Hel
   helper.execute = async (lease, op, abort) => {
     const receipt = await execute(lease, op, abort)
     if (host.deliver) {
-      const { account, recipient, recipientKind, content, contentRevision, baseline } = host.draft
       host.inbox.push({
-        account,
-        recipient,
-        recipientKind,
-        content,
-        contentRevision,
-        seq: baseline + 1,
+        ...host.draft,
+        seq: host.draft.baseline + 1,
         actionId: op.actionId,
         operationId: op.operationId,
         effectId: op.effectId,
@@ -113,7 +115,7 @@ function fixture(permissionMode: Call['permissionMode'] = 'step', content = 'Hel
       commit: permissionMode === 'app' ? commit : { ...commit, decisionId: decisionId ?? '' },
     }
   }
-  return { call, host, state, service, prepare, clock, wrapped, gate }
+  return { call, host, state, service, prepare, clock, wrapped, gate, helper }
 }
 
 it('keeps long plain text private and binds the exact preview once', async () => {
@@ -153,6 +155,16 @@ it.each(['absent', 'substituted'])('refuses a step permit with %s preview bindin
   expect(state.accepted).toEqual([])
 })
 const accepted: MacInboxEntry = {
+  kind: 'outward',
+  nonce: 'synthetic',
+  attachments: 0,
+  appIdentity: 'signed-editor',
+  unique: true,
+  baseline: 25,
+  submit: 'submit',
+  focusRevision: 3,
+  plainTextOnly: true,
+  complete: true,
   account: 'sender',
   recipient: 'recipient-42',
   recipientKind: 'person',
@@ -189,6 +201,10 @@ it.each(['app', 'step'] as const)(
 )
 
 it.each([
+  { references: ['quoted'] },
+  { mentions: ['other'] },
+  { composing: true },
+  { loggedIn: false },
   { attachments: 1 },
   { nonce: '' },
   { account: 'wrong' },
@@ -212,6 +228,13 @@ it.each([
   state.subject = { ...state.subject, risk: 'ordinary' }
   Object.assign(host.draft, changes)
   expect(await service.prepare(call, request, signal)).toMatchObject({ kind: 'deny' })
+})
+
+it.each(['app', 'step'] as const)('refuses matching but non-unique group names in %s mode', async (mode) => {
+  const { host, call, service, state } = fixture(mode, 'Hello', 'group')
+  host.draft.unique = false
+  expect(await service.prepare(call, request, signal)).toMatchObject({ kind: 'deny' })
+  expect(state.accepted).toEqual([])
 })
 
 it.each([
@@ -270,6 +293,11 @@ it.each([
   ['other account', [{ ...accepted, account: 'other' }], 'unverified'],
   ['other recipient', [{ ...accepted, recipient: 'other' }], 'unverified'],
   ['other content', [{ ...accepted, content: 'other' }], 'unverified'],
+  ['wrong nonce', [{ ...accepted, nonce: 'other' }], 'unverified'],
+  ['wrong field', [{ ...accepted, submit: 'other' }], 'unverified'],
+  ['edited back', [{ ...accepted, contentRevision: 4 }], 'unverified'],
+  ['unbound quote', [{ ...accepted, references: ['other'] }], 'unverified'],
+  ['unbound attachment', [Object.assign({ ...accepted }, { attachments: 1 })], 'unverified'],
   ['pending', [{ ...accepted, mayStillSend: true }], 'unverified'],
   ['echo', [{ ...accepted, proof: 'local_echo' }], 'local_echo'],
   ['rejected', [{ ...accepted, proof: 'final_rejection' }], 'not_applied'],
@@ -314,6 +342,42 @@ it('refuses weak identity before collecting any business data', async () => {
   })
   expect(await service.prepare(call, request, signal)).toMatchObject({ kind: 'deny' })
   expect(inspected).toBe(false)
+})
+
+it('does not review an unresolved envelope under fresh tool and operation IDs', async () => {
+  const { call, state, service, prepare } = fixture('app')
+  const first = await prepare()
+  expect(await service.invokeOnce(call, first.commit, signal)).toMatchObject({
+    receipt: { business: 'unverified' },
+  })
+  const next = { ...call, toolUseId: 'other' }
+  state.facts = { ...state.facts, operationId: 'other-operation' }
+  state.subject = { ...state.subject, operationId: 'other-operation' }
+  expect(await service.prepare(next, request, signal)).toMatchObject({ kind: 'deny' })
+  expect(state.accepted).toEqual(['operation'])
+})
+
+it.each(['partial', 'disconnected'])('keeps app coverage single-use after %s', async (scenario) => {
+  const { call, host, service, state, prepare, helper } = fixture('app')
+  const execute = helper.execute
+  helper.execute = async (...args) => {
+    const receipt = await execute(...args)
+    if (scenario === 'disconnected') {
+      host.active = false
+      state.lost = true
+      throw Error('EOF')
+    }
+    return { ...receipt, code: 'PARTIAL', dispatch: 'may_have_sent', effect: 'partial' }
+  }
+  const { commit } = await prepare()
+  host.deliver = true
+  expect(await service.invokeOnce(call, commit, signal)).toMatchObject({
+    ok: false,
+    receipt: { business: scenario === 'partial' ? 'confirmed' : 'unverified' },
+  })
+  expect(host.reads).toBe(scenario === 'partial' ? 1 : 0)
+  expect(host.inbox).toEqual([accepted])
+  expect(state.accepted).toEqual(['operation'])
 })
 
 it('keeps only one permit live across racing reviews of a single call', async () => {

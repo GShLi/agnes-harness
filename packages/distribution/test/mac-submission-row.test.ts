@@ -1,7 +1,10 @@
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { Execute } from '@agnes/cua-contract'
 import { macDevelopmentDial } from '@agnes/cua-macos'
 import { syntheticDesktop } from '@agnes/cua-testkit'
-import { expect, it, vi } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
 import { macNativeAction } from '../src/desktop/mac-row.js'
 import { setup } from './fixtures/desktop.js'
 
@@ -71,15 +74,20 @@ const press = { target, observation: 'obs', element: draft.submit }
 const signal = new AbortController().signal
 
 it.each([
+  ['app', 'invoke', 'releaseMarker'],
+  ['step', 'invoke', 'releaseMarker'],
+  ['app', 'invoke', 'releaseIntent'],
+  ['step', 'invoke', 'releaseIntent'],
+  ['step', 'invoke', 'newSource'],
   ['step', 'invoke', 'sample'],
   ['step', 'invoke', 'unrelated'],
   ['step', 'invoke', 'offline'],
   ['step', 'invoke', 'noPrivateRoute'],
   ['step', 'invoke', 'accepted'],
-  ['app', 'click', 'accepted'],
+  ['step', 'click', 'accepted'],
   ['step', 'perform_action', 'local_echo'],
   ['step', 'click', 'lost'],
-  ['app', 'invoke', 'disconnected'],
+  ['step', 'invoke', 'disconnected'],
   ['step', 'click', 'pending'],
   ['step', 'invoke', 'changed'],
   ['step', 'invoke', 'weak'],
@@ -90,7 +98,7 @@ it.each([
   ['step', 'invoke', 'wrongNonce'],
   ['step', 'invoke', 'missing'],
   ['step', 'invoke', 'mismatch'],
-  ['app', 'invoke', 'partial'],
+  ['step', 'invoke', 'partial'],
   ['step', 'invoke', 'noIntent'],
   ['step', 'invoke', 'ordinary'],
   ['step', 'set_value', 'ordinary'],
@@ -104,7 +112,8 @@ it.each([
     device.clicks = []
     device.witness = scenario !== 'unrelated'
     device.offline = scenario === 'offline'
-    const sample = mode === 'step' && scenario !== 'ordinary' && scenario !== 'noPrivateRoute'
+    const release = scenario === 'releaseMarker' || scenario === 'releaseIntent'
+    const sample = !release && mode === 'step' && scenario !== 'ordinary' && scenario !== 'noPrivateRoute'
     const { helper, state } = syntheticDesktop()
     const plan = helper.prepare
     helper.prepare = async (...args) => {
@@ -125,6 +134,7 @@ it.each([
     } as const
     let revision = 1
     let busy = false
+    let captures = 0
     let checks = 0
     let delivered: Execute | undefined
     const ordinary = scenario === 'ordinary'
@@ -178,6 +188,7 @@ it.each([
             },
           }
         case 'capture':
+          captures++
           return {
             data: {
               target,
@@ -245,10 +256,28 @@ it.each([
       }
       return helper
     })
+    const home = realpathSync.native(mkdtempSync(join(tmpdir(), 'agh-submit-')))
+    onTestFinished(() => rmSync(home, { recursive: true, force: true }))
     const mount = macNativeAction(
-      { manifest: '', signature: '', archive: '', publicKey: '', contractSha256: '' },
+      {
+        manifest: '',
+        signature: '',
+        archive: '',
+        publicKey: '',
+        contractSha256: '',
+        ...(release
+          ? {
+              channel: 'release' as const,
+              teamId: 'AAAAAAAAAA',
+              keyId: 'release-1' as const,
+              helperBuild: 'fixture+release',
+              releaseSequence: 1,
+              manifestSha256: 'a'.repeat(64),
+            }
+          : {}),
+      },
       'local-dev',
-      '/unused',
+      home,
     )
     const row = mount(origin, { integrity: 'trusted', current: () => true })
     if (!row) throw Error('missing row')
@@ -264,7 +293,7 @@ it.each([
     const source = {
       seq: 1,
       text:
-        ordinary || scenario === 'noIntent'
+        ordinary || scenario === 'noIntent' || scenario === 'releaseMarker'
           ? '切换选项'
           : scenario === 'changed'
             ? instruction.replace('Hello', 'World')
@@ -280,6 +309,23 @@ it.each([
       ] as const) {
         const next = call()
         const ready = await review.prepare(next, { request }, signal, source)
+        if ((scenario === 'releaseIntent' || scenario === 'noPrivateRoute') && request.action === 'capture') {
+          expect(ready).toEqual({ kind: 'deny', code: 'UNVERIFIED' })
+          for (const attempt of [
+            { ...press, action: 'invoke' },
+            { ...press, action: 'click', count: 1, button: 'left', interaction: 'background' },
+            { ...press, action: 'perform_action', actionRef: 'act', schemaRevision: 'schema' },
+            { ...press, action: 'paste', textRef: 'draft', format: 'text', interaction: 'focus' },
+          ]) {
+            expect(await review.prepare(call(), { request: attempt }, signal, source)).toEqual({
+              kind: 'deny',
+              code: 'UNVERIFIED',
+            })
+          }
+          expect(captures).toBe(0)
+          expect(state.accepted).toHaveLength(0)
+          return
+        }
         if (ready.kind !== 'read') throw Error(JSON.stringify(ready))
         const token = await review.issuePermit(
           next,
@@ -287,6 +333,13 @@ it.each([
           signal,
         )
         const result = await review.invocation(token).invoke(next.toolUseId, { request }, signal)
+        if (scenario === 'releaseMarker' && request.action === 'capture') {
+          expect(captures).toBe(1)
+          expect(result).toMatchObject({ ok: false })
+          expect(state.accepted).toHaveLength(0)
+          expect(JSON.stringify(result)).not.toMatch(/secret-nonce|sender|recipient-42|Hello/)
+          return
+        }
         expect(result).toMatchObject({ ok: true })
         expect(JSON.stringify(result)).not.toMatch(/secret-nonce|sender|recipient-42|Hello/)
       }
@@ -301,13 +354,14 @@ it.each([
             ? { actionRef: 'act', schemaRevision: 'schema' }
             : {}),
       }
+      if (scenario === 'newSource') source.seq++
       const ready = await review.prepare(next, { request }, signal, source)
-      if (scenario === 'offline' || scenario === 'noPrivateRoute') {
+      if (scenario === 'offline') {
         expect(ready).toEqual({ kind: 'deny', code: 'PAIRING_REQUIRED' })
         expect(state.accepted).toHaveLength(0)
         return
       }
-      if (['weak', 'missing', 'mismatch', 'noIntent', 'changed'].includes(scenario)) {
+      if (['newSource', 'weak', 'missing', 'mismatch', 'noIntent', 'changed'].includes(scenario)) {
         expect(ready.kind).toBe('deny')
         expect(state.accepted).toHaveLength(0)
         return

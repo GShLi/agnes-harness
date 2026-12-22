@@ -3,6 +3,34 @@ import XCTest
 
 @testable import DesktopRuntime
 
+#if !DEBUG
+  // Test target only. A non-networked AppKit receiver exercises the compiled
+  // release fence and correlation logic, without granting the Helper a source.
+  private final class OfflineReceiver: NSObject {
+    private(set) var deliveries = 0
+    let message = ReceiverState.Message(
+      nonce: UUID().uuidString, account: "actor", recipient: "stable-id", recipientKind: "group",
+      content: "Hello", contentRevision: 2, attachments: 0)
+
+    private func publish(_ button: NSButton) {
+      let state = ReceiverState(
+        message: message, sequence: deliveries, status: deliveries == 0 ? "draft" : "accepted")
+      button.setAccessibilityIdentifier((try? JSONEncoder().encode(state))?.base64EncodedString())
+    }
+
+    func button() -> NSButton {
+      let button = NSButton(title: "Store", target: self, action: #selector(receive(_:)))
+      publish(button)
+      return button
+    }
+
+    @objc private func receive(_ button: NSButton) {
+      deliveries += 1
+      publish(button)
+    }
+  }
+#endif
+
 final class SubmissionActivityTests: XCTestCase {
   // Replace only the event source and AX endpoint. Use Plan's dispatch baseline
   // and the actual readSubmission check on either side of the marker read.
@@ -20,14 +48,16 @@ final class SubmissionActivityTests: XCTestCase {
     if let source { tracker.recordDesktopClick(at: source) }
     let current = ActivityTracker.Stamp(count: count, left: UInt32(3 + clicks), uptime: 2)
     var events = [String]()
+    XCTAssertTrue(Thread.isMainThread)
+    _ = NSApplication.shared
     #if DEBUG
-      XCTAssertTrue(Thread.isMainThread)
-      _ = NSApplication.shared
       let receiver = SampleReceiver()
-      let button = receiver.button()
-      let draft = try XCTUnwrap(ReceiverState.read(button.accessibilityIdentifier()))
-      defer { XCTAssertEqual(receiver.deliveries, events.contains("dispatch") ? 1 : 0) }
+    #else
+      let receiver = OfflineReceiver()
     #endif
+    let button = receiver.button()
+    let draft = try XCTUnwrap(ReceiverState.read(button.accessibilityIdentifier()))
+    defer { XCTAssertEqual(receiver.deliveries, events.contains("dispatch") ? 1 : 0) }
     do {
       let sent = try tracker.withReview(
         fence, original: original, current: current, step: step, check: {}
@@ -39,9 +69,7 @@ final class SubmissionActivityTests: XCTestCase {
         try fence.dispatch("lease", epoch: 1, action: "submit", activity: activity.count) {
           try fence.checkDispatch("lease", epoch: 1, action: "submit", activity: activity.count)
           events.append("dispatch")
-          #if DEBUG
-            button.performClick(nil)
-          #endif
+          button.performClick(nil)
         }
         return activity
       }
@@ -49,14 +77,10 @@ final class SubmissionActivityTests: XCTestCase {
       if interrupt == "readRevoke" { _ = try fence.stop("lease", epoch: 2) }
       try sent.checkRead(fence, lease: "lease", epoch: 1)
       events.append("read")
-      #if DEBUG
-        let marker = try XCTUnwrap(ReceiverState.read(button.accessibilityIdentifier()))
-      #endif
+      let marker = try XCTUnwrap(ReceiverState.read(button.accessibilityIdentifier()))
       if interrupt == "during" { count += 1 }
       try sent.checkRead(fence, lease: "lease", epoch: 1)
-      #if DEBUG
-        XCTAssertEqual(try marker.proof(after: draft), "accepted")
-      #endif
+      XCTAssertEqual(try marker.proof(after: draft), "accepted")
       events.append("verified")
     } catch is UserBusy { events.append("busy") } catch Refusal.stale { events.append("revoked") }
     return events

@@ -209,6 +209,10 @@ function createRow(
         touch()
         if (r.action === 'handoff' && !active.desktop) return { kind: 'deny', code: 'DEVICE_UNAVAILABLE' }
         if (r.action === 'capture') active.retireFrame(r.target)
+        if (!active.outbox.prepare(id.toolUseId, source, r)) {
+          active.drafts.clear()
+          return { kind: 'deny', code: 'UNVERIFIED' }
+        }
         if (r.action === 'wait' && (r.condition === 'pixels' || r.source === 'pixels')) {
           if (!id.imageInput || !active.desktop) return { kind: 'deny', code: 'DEVICE_UNAVAILABLE' }
           if (!(await active.allowPixelWait(id.toolUseId, signal)))
@@ -222,7 +226,6 @@ function createRow(
             return { kind: 'deny', code: 'ACCESS_CANCELLED' }
         }
         try {
-          active.outbox.prepare(id.toolUseId, source)
           active.drafts.prepare(id.toolUseId, r, source)
         } catch (error) {
           if (error instanceof Error && error.message === 'NO_DRAFT')
@@ -566,6 +569,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
       () => app,
       current,
       readable,
+      scope.sample,
     )
     const launch = macLaunch(conn, () => lane, desktop, bindings, {
       allowed,
@@ -580,6 +584,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
       {
         ...outbox.wrap(bindings.ports),
         async publish(...args) {
+          outbox.validate(args[1])
           const data = await bindings.ports.publish(...args)
           if ('items' in data) {
             const query = queries.get(args[0].toolUseId)
@@ -615,7 +620,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
                 ids: data.elements.filter((e) => e.enabled && e.role === 'AXCheckBox').map((e) => e.element),
               })
           }
-          outbox.observe(args[1])
+          outbox.observe(args[0].toolUseId, args[1])
           const editor = args[1].privateEditor
           if (editor !== undefined && 'mode' in data && data.mode === 'ax')
             drafts.bindEditor(args[0].toolUseId, data, editor)
