@@ -11,7 +11,8 @@ import { createDesktopBindings } from './bindings.js'
 import { macApproval } from './mac-approval.js'
 import { allowedActions, controls, macCapabilities, summaryConnection } from './mac-capabilities.js'
 import { acquireMacDevice } from './mac-device.js'
-import { createMacHandoffs } from './mac-handoff.js'
+import { afterHandoff, createMacHandoffs } from './mac-handoff.js'
+import { chooseHandoff, type HandoffViewer, parkMacSession, waitForMacExit } from './mac-handoff-control.js'
 import { macHistoryPorts, samePrincipal } from './mac-history.js'
 import { macInput, macWriteGuard } from './mac-input.js'
 import { type MacPayload, macArchitecture } from './mac-install.js'
@@ -30,7 +31,7 @@ async function unavailable(): Promise<never> {
 
 // One managed resource per verified executable mount. The Host supplies both
 // the package digest and a live grant check, never the optional plugin.
-export function macNativeAction(payload: MacPayload, profile: string, home: string) {
+export function macNativeAction(payload: MacPayload, profile: string, home: string, viewer?: HandoffViewer) {
   const rows = new Map<string, ReturnType<typeof createRow>>()
   return (origin: RowOrigin, authority: Authority) => {
     if (
@@ -48,7 +49,7 @@ export function macNativeAction(payload: MacPayload, profile: string, home: stri
     const key = digest([origin.snapshotId, origin.rowRevision, origin.mountIdentity, authority.integrity])
     let row = rows.get(key)
     if (!row) {
-      row = createRow(home, payload, profile, origin, authority, key, () => rows.delete(key))
+      row = createRow(home, payload, profile, origin, authority, key, () => rows.delete(key), viewer)
       rows.set(key, row)
     }
     return row
@@ -63,6 +64,7 @@ function createRow(
   authority: Authority,
   generation: string,
   retire: () => void,
+  viewer: HandoffViewer | undefined,
 ) {
   const instanceId = randomUUID()
   const identity = { generation, instanceId, integrity: authority.integrity }
@@ -117,7 +119,7 @@ function createRow(
     },
     snapshot: () => ({
       enabled: current(),
-      paired: !!active && !active.summary,
+      paired: !!active && !active.summary && !active.parked(),
       cleanup: uncertain ? 'unknown' : 'clear',
     }),
     async close() {
@@ -139,6 +141,8 @@ function createRow(
       if (!source) return { kind: 'deny', code: 'DIRECT_INPUT_REQUIRED' }
       busy = true
       try {
+        if (!afterHandoff(home, profile, id, source.seq))
+          return { kind: 'deny', code: 'DIRECT_INPUT_REQUIRED' }
         const r = parseMacRequest(input, id.imageInput ? 'vision' : 'text')
         const summary = r.action === 'capabilities' && !r.target
         if (active?.summary && !summary) await drain()
@@ -167,6 +171,7 @@ function createRow(
               sample,
               summary,
               writes,
+              viewer,
               home,
               query: r.action === 'find_apps' ? r.query : '',
               current,
@@ -218,7 +223,7 @@ function createRow(
           !writes.allowed(id.session, source.seq)
         )
           return { kind: 'deny', code: 'VERIFY_REQUIRED' }
-        if (r.action === 'capabilities' || ('frame' in r && 'target' in r))
+        if (r.action === 'capabilities' || r.action === 'handoff' || ('frame' in r && 'target' in r))
           active.describe(id, r.target, source.seq, 'frame' in r)
         const launch = r.action === 'get_app' && r.ensureRunning && active.installation(r.app)
         if (launch && !writes.prepare(id.session, source.seq, id.toolUseId))
@@ -301,19 +306,17 @@ function createRow(
               }
             }
             if (result.ok && result.action === 'handoff') {
-              touch()
-              const completed = await session.handoff(result.data.handoffId, signal)
-              if (!completed) await drain()
-              return JSON.parse(
-                JSON.stringify({
-                  ...result,
-                  ok: completed,
-                  data: {
-                    state: completed ? 'completed' : 'cancelled',
-                    next: completed ? 'list_windows' : 'stop',
-                  },
-                }),
-              )
+              clearTimeout(timer)
+              try {
+                const data = await session.handoff(
+                  result.data.handoffId,
+                  toolUseId,
+                  AbortSignal.any([signal, controller.signal]),
+                )
+                return JSON.parse(JSON.stringify({ ...result, ok: false, data }))
+              } finally {
+                await drain()
+              }
             }
             return value
           } finally {
@@ -339,6 +342,7 @@ type Scope = {
   home: string
   query: string
   summary: boolean
+  viewer: HandoffViewer | undefined
   writes: ReturnType<typeof macWriteGuard>
   sample: boolean
   current(): boolean
@@ -385,7 +389,10 @@ async function connect(scope: Scope, signal: AbortSignal) {
   let handoffs: ReturnType<typeof createMacHandoffs> | undefined
   function store() {
     check(desktop && current())
-    handoffs ??= createMacHandoffs(scope.home, (_, identity) => (allowed(identity) ? 1 : 0))
+    handoffs ??= createMacHandoffs(scope.home, (_, identity) => (allowed(identity) ? 1 : 0), Date.now, {
+      org: id.org,
+      seq: (tool) => queries.get(tool)?.seq,
+    })
     return handoffs
   }
   // Only the helper-owned sample positively identifies a local toggle.
@@ -468,7 +475,8 @@ async function connect(scope: Scope, signal: AbortSignal) {
       loadHandoff: (...args) => store().loadHandoff(...args),
       revoke: unavailable,
       changeGrant: unavailable,
-      park: (...args) => store().park(...args),
+      park: (call, h, signal) =>
+        store().park(call, { ...h, expiresAt: new Date(Date.now() + 30 * 60_000).toISOString() }, signal),
       evidence: history.evidence,
     },
   })
@@ -480,10 +488,15 @@ async function connect(scope: Scope, signal: AbortSignal) {
       confirmExit = resolve
     })
     let inputAttempted = false
+    let parking: ReturnType<typeof parkMacSession> | undefined
+    const parked = new AbortController()
+    let disposing = false
     const onExit = () => {
-      live = false
       confirmExit()
-      scope.stop()
+      if (!parking || !disposing) {
+        live = false
+        scope.stop()
+      }
     }
     const sampleReview = scope.sample ? await route?.watchSample(signal) : undefined
     const provider = scope.summary
@@ -602,6 +615,10 @@ async function connect(scope: Scope, signal: AbortSignal) {
       },
       {
         ...conn,
+        dispose() {
+          disposing = true
+          return conn.dispose()
+        },
         read: (op, signal) => vision.read(conn, op, signal),
         async open(call, signal) {
           lane = await conn.open(call, signal)
@@ -731,28 +748,31 @@ async function connect(scope: Scope, signal: AbortSignal) {
       allowImage: vision.allowImage,
       bindImage: vision.bindImage,
       takeImage: vision.takeImage,
-      async handoff(key: string, signal: AbortSignal) {
+      parked: () => !!parking,
+      async handoff(key: string, toolUseId: string, signal: AbortSignal) {
         check(desktop)
         const db = store()
-        const record = await db.loadHandoff(owner, key)
-        bindings.invalidateWindows()
+        bindings.close()
         outbox.clear()
         toggles.clear()
         drafts.clear()
-        let approved = false
-        try {
-          approved = await desktop.confirm(record.reason, signal)
-        } finally {
-          if (!approved && current())
-            await db.advance(owner, key, record.revision, owner.cancelEpoch, 'cancelled')
-        }
-        if (!approved) return false
-        const resolve = db.resolver(owner, async (claim, abort, valid) => {
-          check(current() && !abort.aborted && (await valid()))
-          await db.advance(owner, key, claim.revision, owner.cancelEpoch, 'completed')
+        queries.clear()
+        vision.clearImage()
+        parking = parkMacSession(db, owner, key, AbortSignal.any([signal, parked.signal]), {
+          exited,
+          viewer: scope.viewer,
+          toolUseId,
+          release: runtime.close,
+          home: scope.home,
+          id,
+          integrity: identity.integrity,
+          verified,
+          readable,
+          choose: (record, s) => chooseHandoff(verified.app, inspect, record, s),
+          handoffCurrent: desktop.handoffCurrent,
+          confirm: desktop.confirm,
         })
-        const result = await resolve(key, record.revision, 'continue', signal)
-        return current() && result.state === 'completed'
+        return parking
       },
       desktop: !!desktop,
       query: scope.query,
@@ -764,6 +784,8 @@ async function connect(scope: Scope, signal: AbortSignal) {
         next.definitionFingerprint === id.definitionFingerprint,
       async close() {
         live = false
+        parked.abort()
+        await parking?.catch(() => undefined)
         vision.clearImage()
         outbox.close()
         handoffs?.close()
@@ -772,13 +794,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
           await runtime.close()
         } catch (error) {
           if (inputAttempted || !(error instanceof Error) || error.message !== 'CLEANUP_FAILED') throw error
-          await new Promise<void>((resolve, reject) => {
-            const deadline = setTimeout(() => reject(error), 1000)
-            void exited.then(() => {
-              clearTimeout(deadline)
-              resolve()
-            })
-          })
+          await waitForMacExit(exited, 1000, error)
         } finally {
           route?.close()
           history.close()

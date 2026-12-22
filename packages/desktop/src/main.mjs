@@ -393,15 +393,19 @@ async function installComputerAccess(paths, origin, transport) {
       workbenchUrl(parsedUrl(event.senderFrame.url), origin)
     )
   }
-  function visible(session) {
-    const url = parsedUrl(mainWindow?.webContents.getURL())
+  function localSession(address) {
+    const url = parsedUrl(address)
     return (
       workbenchUrl(url, origin) &&
       !url.searchParams.has('remote') &&
       !url.searchParams.has('page') &&
       !url.searchParams.has('settings') &&
-      url.searchParams.get('session') === session
+      url.searchParams.get('session')
     )
+  }
+  function visible(session, handoff = false) {
+    if (handoff && (!mainWindow?.isVisible() || mainWindow.isMinimized())) return false
+    return !!session && localSession(mainWindow?.webContents.getURL()) === session
   }
   let pending
   function ask(card, signal) {
@@ -464,8 +468,21 @@ async function installComputerAccess(paths, origin, transport) {
     access,
   )
   app.on('browser-window-created', (_event, window) => {
+    // Use the event URL: getURL() may already refer to the next session.
+    window.webContents.on('did-navigate-in-page', (_event, address, mainFrame) => {
+      if (mainFrame && mainWindow === window) access.viewChanged(localSession(address))
+    })
+    const leave = () => {
+      if (mainWindow === window) access.viewChanged()
+    }
+    window.webContents.on('did-navigate', leave)
+    window.on('hide', leave)
+    window.on('minimize', leave)
     window.once('closed', () => {
-      if (!mainWindow || mainWindow === window) controller.cancelGuide()
+      if (!mainWindow || mainWindow === window) {
+        access.viewChanged()
+        controller.cancelGuide()
+      }
     })
   })
   app.once('will-quit', () => {

@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import type { Duplex } from 'node:stream'
 import type { ActionReviewCall } from '@agnes/core'
 
@@ -129,6 +129,29 @@ export function desktopApproval(
     close,
     clipboard: () => clipboard && live && !!client && !client.destroyed,
     current: () => live && !!client && !client.destroyed,
+    // Only the original authenticated socket knows the bound session. No
+    // session selector, renderer input or approval decision travels here.
+    async handoffCurrent(signal: AbortSignal) {
+      const channel = client
+      if (!live || !channel || channel.destroyed || signal.aborted) return false
+      const handoffCheck = randomBytes(16).toString('hex')
+      try {
+        channel.write(`${JSON.stringify({ handoffCheck })}\n`)
+        const reply = JSON.parse(await line(channel, AbortSignal.any([signal, AbortSignal.timeout(10000)])))
+        if (
+          live &&
+          !signal.aborted &&
+          !channel.destroyed &&
+          reply?.handoffCheck === handoffCheck &&
+          Object.keys(reply).length === 1
+        )
+          return true
+      } catch {
+        // Old peers, timeouts and a lost view all terminate this handoff.
+      }
+      channel.destroy()
+      return false
+    },
     async launch(operation: string, signal: AbortSignal) {
       const channel = client
       const pipe = launchPipe
