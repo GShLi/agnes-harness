@@ -11,6 +11,7 @@ type Grant = {
   readPixels: boolean
   historyScreenshots: boolean
   retentionMs?: number
+  expiresAt?: number
   sensitive?: boolean
 }
 export interface EvidenceAuthority {
@@ -122,7 +123,7 @@ export function createDesktopEvidence(authority: EvidenceAuthority) {
     if (now() >= row.expires) return 'expired'
     const g = grant(s, binding.step)
     if (!g || g.revision !== row.consent || g.sensitive) return 'revoked'
-    if (now() >= binding.at + g.duration) return 'expired'
+    if (now() >= Math.min(binding.at + g.duration, g.expiresAt ?? Infinity)) return 'expired'
     if (row.state === 'pending' && now() - binding.at > 30000) return 'failed'
     return row.state
   }
@@ -142,6 +143,7 @@ export function createDesktopEvidence(authority: EvidenceAuthority) {
     take: (checkConsent: () => void) => Promise<Uint8Array>,
     signal: AbortSignal,
     requested?: Shot,
+    validate?: () => void,
   ) {
     signal.throwIfAborted()
     const s = scope(input)
@@ -159,6 +161,7 @@ export function createDesktopEvidence(authority: EvidenceAuthority) {
     const at = now()
     const expires = Math.min(
       at + (g?.duration ?? day),
+      g?.expiresAt ?? Infinity,
       requested ? Date.parse(requested.expiresAt) : Infinity,
     )
     check(expires > at && Number.isSafeInteger(expires))
@@ -191,6 +194,10 @@ export function createDesktopEvidence(authority: EvidenceAuthority) {
       if (status !== 'pending') return clear(id, status)
       check(smallPng(pixels))
       const blob = seal(s.secret, id, pixels)
+      // Revalidate after asynchronous capture and sealing, immediately before
+      // changing pending to available. A rejected frame never becomes readable.
+      validate?.()
+      signal.throwIfAborted()
       const updated = db
         .prepare(`UPDATE desktop_history SET state='available',pixels=?
         WHERE id=? AND state='pending' AND expires>? AND
@@ -307,5 +314,14 @@ export function createDesktopEvidence(authority: EvidenceAuthority) {
         WHERE session=? AND consent<=? AND state IN ('available','pending')`).run(session, revision)
     },
   }
-  return { ...store, record: store.record!, issue, redeem, purge }
+  function recordChecked(
+    owner: Principal,
+    step: EvidenceStep,
+    take: Parameters<typeof save>[2],
+    signal: AbortSignal,
+    validate: () => void,
+  ) {
+    return save(owner, step, take, signal, undefined, validate)
+  }
+  return { ...store, record: store.record!, recordChecked, issue, redeem, purge }
 }

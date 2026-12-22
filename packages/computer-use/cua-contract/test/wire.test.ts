@@ -278,6 +278,27 @@ describe('native IPC v1', () => {
     for (const field of [{ elements: [] }, { limits: [] }, { hasUnreadableElements: false }]) {
       expect(() => assertReadPayload(vision, { ...image, ...field })).toThrow('INVALID_REQUEST')
     }
+    const marked = {
+      ...base,
+      ...pixels,
+      ...complete,
+      mode: 'som',
+      elements: [{ element: 'e', role: 'AXCheckBox', enabled: true, label: 'Wrap', actions: [] }],
+    }
+    const som = { ...capture, mode: 'som' } as const
+    const mark = { number: 1, element: 'e' }
+    assertReadPayload(som, { ...marked, marks: [mark] })
+    for (const marks of [
+      [],
+      [mark, { ...mark, number: 2 }],
+      [{ ...mark, number: 2 }],
+      [{ ...mark, element: 'unknown' }],
+    ]) {
+      expect(() => assertReadPayload(som, { ...marked, marks })).toThrow('INVALID_REQUEST')
+    }
+    expect(() => assertReadPayload(som, { ...marked, marks: [mark], focusRef: 'f' })).toThrow(
+      'INVALID_REQUEST',
+    )
     for (const mode of ['ax', 'som'] as const) {
       const request = { ...capture, mode }
       const tree = { ...base, mode, elements: [], ...(mode === 'som' ? pixels : {}) }

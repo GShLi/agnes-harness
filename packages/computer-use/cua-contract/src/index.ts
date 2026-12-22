@@ -533,7 +533,11 @@ export type CaptureResult = {
   validForMs: number
   truncated: boolean
   integrity: 'complete' | 'partial'
-} & (({ mode: 'ax' } & Tree) | ({ mode: 'vision' } & Pixels) | ({ mode: 'som' } & Tree & Pixels))
+} & (
+  | ({ mode: 'ax' } & Tree)
+  | ({ mode: 'vision' } & Pixels)
+  | ({ mode: 'som'; marks?: readonly { number: number; element: Ref }[] } & Tree & Pixels)
+)
 export type MutationData = {
   focusChanged?: boolean
   onCurrentSpace?: boolean

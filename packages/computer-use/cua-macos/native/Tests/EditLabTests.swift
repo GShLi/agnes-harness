@@ -7,6 +7,15 @@ import XCTest
 final class EditLabTests: XCTestCase {
   func testTwoWindowsWithMatchingFields() throws {
     try XCTSkipUnless(ProcessInfo.processInfo.environment["AGH_CUA_EDIT_LAB"] == "1")
+    try runLab(vision: false)
+  }
+
+  func testAuthorizedWindowVision() throws {
+    try XCTSkipUnless(ProcessInfo.processInfo.environment["AGH_CUA_VISION_LAB"] == "1")
+    try runLab(vision: true)
+  }
+
+  private func runLab(vision: Bool) throws {
     try XCTSkipUnless(Permissions.probe().ready, "Requires existing AX and screen permissions")
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     let bundle = dir.appendingPathComponent("AGHEditLab.app")
@@ -34,6 +43,7 @@ final class EditLabTests: XCTestCase {
     let commands = Pipe()
     let events = Pipe()
     child.executableURL = executable
+    if vision { child.arguments = ["--vision"] }
     child.standardInput = commands
     child.standardOutput = events
     try child.run()
@@ -135,6 +145,54 @@ final class EditLabTests: XCTestCase {
       return try desktop.execute(payload, "lab", "connection", action)
     }
 
+    if vision {
+      let original = try capture("Target")
+      let plan = try prepare(original, field(original), "set_value")
+      let target = original.target
+      let shot: Object = ["action": "capture", "mode": "vision", "target": target, "maxEdge": 320]
+      let history = ["vision", "readPixels", "historyScreenshots"]
+      XCTAssertThrowsError(
+        try desktop.observe(shot, 1, ["vision", "historyScreenshots"], 1, "lab"))
+      let evidence = try desktop.observe(shot, 1, history, 1, "lab")
+      let payload = try XCTUnwrap(evidence.payload as? Object)
+      XCTAssertEqual(Set(payload.keys), ["data", "rev"])
+      XCTAssertNil(try payload.object("data")["focusRef"])
+      XCTAssertNotNil(evidence.image)
+      XCTAssertEqual(desktop.observations[target]?.id, original.id)
+      XCTAssertEqual(desktop.observations[target]?.expires, original.expires)
+      XCTAssertNotNil(desktop.plans[try plan.string("planId")])
+      let picture = try desktop.observe(
+        shot, 1, ["vision", "readPixels", "publishModel"], 1, "lab")
+      let data = try XCTUnwrap(picture.payload as? Object).object("data")
+      let binding = try XCTUnwrap(desktop.observations[target]?.visual)
+      XCTAssertEqual(try data.string("frame"), binding.id)
+      XCTAssertEqual(try data.string("focusRef"), binding.focus?.id)
+      XCTAssertNil(data["elements"])
+      XCTAssertNotEqual(desktop.observations[target]?.id, original.id)
+      let som: Object = ["action": "capture", "mode": "som", "target": target]
+      let scopes = ["ax", "som", "readPixels", "publishModel", "prepareThumbnail"]
+      let response = try desktop.observe(som, 1, scopes, 1, "lab")
+      let tree = try XCTUnwrap(response.payload as? Object).object("data")
+      let marks = try XCTUnwrap(tree["marks"] as? [Object])
+      let elements = try XCTUnwrap(tree["elements"] as? [Object])
+      XCTAssertGreaterThanOrEqual(marks.count, 3)
+      for (i, mark) in marks.enumerated() {
+        XCTAssertEqual(try mark.number("number"), i + 1)
+        let element = try mark.string("element")
+        XCTAssertEqual(elements.filter { $0["element"] as? String == element }.count, 1)
+      }
+      XCTAssertNotEqual(try tree.string("frame"), binding.id)
+      let reuse = history + ["reuse", try tree.string("observation"), try tree.string("frame")]
+      let copy = try desktop.observe(shot, 1, reuse, 1, "lab")
+      XCTAssertNotNil(copy.image)
+      let lifetime = try XCTUnwrap(copy.payload as? Object).object("data").number("validForMs")
+      XCTAssertTrue((1...5000).contains(lifetime))
+      XCTAssertThrowsError(try desktop.observe(shot, 1, reuse, 1, "lab"))
+      XCTAssertEqual(desktop.captures.count, 3)
+      try interfere(5)
+      XCTAssertThrowsError(try desktop.observe(som, 1, scopes, 1, "lab"))
+      return
+    }
     let other = try capture("Other")
     let controls = try capture("Target")
     let level = try XCTUnwrap(controls.elements.first { $0.control.role == kAXSliderRole })

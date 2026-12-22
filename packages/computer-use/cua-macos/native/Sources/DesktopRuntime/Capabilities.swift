@@ -17,7 +17,7 @@ struct CapabilityEpoch {
 enum MacCapability {
   static func row(
     _ action: String, _ mechanism: String, variant: String? = nil, reason: String? = nil,
-    elements: [String]? = nil, observation: String? = nil, sample: Bool = false
+    elements: [String]? = nil, observation: String? = nil, history: Bool = false
   ) -> Object {
     var limits = [String: Int]()
     switch action {
@@ -28,7 +28,7 @@ enum MacCapability {
         limits["maxEdge"] = 1456
         limits["perHour"] = 120
       }
-      if sample && variant == "vision" { limits["historyMaskVersion"] = 1 }
+      if history && variant == "vision" { limits["historyMaskVersion"] = 1 }
     case "wait": limits["timeoutMs"] = 5000
     case "key":
       switch mechanism {
@@ -91,11 +91,23 @@ extension Desktop {
     items.append(MacCapability.row("capture", "AXTree", variant: "ax", reason: unavailable))
     if ownedSample || authorizedDesktop {
       let full = captures.filter { $0 + .seconds(3600) > .now }.count >= 120
+      var reason = unavailable ?? (full ? "RATE_LIMIT" : nil)
+      if !ownedSample, reason == nil, let target, let identity = windows[target] {
+        if let id = identity.screenID,
+          (try? WindowLayer.requireVisible(id: id, pid: process.pid, bounds: identity.rect)) != nil,
+          !PixelControl.sensitive(identity.title)
+        {
+          reason = nil
+        } else {
+          reason = "UNAVAILABLE"
+        }
+      }
       for mode in ["vision", "som"] {
         items.append(
           MacCapability.row(
             "capture", mode == "vision" ? "SCWindow" : "SCWindowAX",
-            variant: mode, reason: unavailable ?? (full ? "RATE_LIMIT" : nil), sample: ownedSample))
+            variant: mode, reason: reason,
+            history: ownedSample || authorizedDesktop))
       }
     }
     let obs = target.flatMap { observations[$0] }.flatMap { $0.expires > .now ? $0 : nil }

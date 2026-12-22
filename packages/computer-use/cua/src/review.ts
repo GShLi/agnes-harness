@@ -135,6 +135,7 @@ export function createReviewer(ports: HostPorts, conn: Connection, now: () => nu
     if (request.action === 'capture' && request.mode !== 'ax')
       check(
         f.view === 'vision' &&
+          (request.mode !== 'som' || f.readModes.includes('ax')) &&
           [request.mode, 'readPixels', 'publishModel'].every((mode) => f.readModes.includes(mode)) &&
           f.destinations.includes('model'),
         'BLOCKED',

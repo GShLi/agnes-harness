@@ -238,11 +238,43 @@ if (process.isMainFrame && location.origin === trustedOrigin && process.argv.inc
         ),
     )
     const note = add(panel, 'small', '')
+    let pixels, retention
+    if (card.history && !card.reason) {
+      const label = add(panel, 'label', '')
+      pixels = add(label, 'input', '')
+      pixels.type = 'checkbox'
+      add(label, 'span', t('本会话允许读取单窗像素用于图证', 'Read window pixels for this chat’s history'))
+      retention = add(panel, 'select', '')
+      retention.setAttribute('aria-label', t('脱敏图证保留时间', 'Masked screenshot retention'))
+      for (const hours of [0, 24, 1]) {
+        add(
+          retention,
+          'option',
+          hours
+            ? t('保存脱敏截图 ' + hours + ' 小时', 'Save masked images for ' + hours + ' h')
+            : t('不保存截图', 'Do not save screenshots'),
+        ).value = String(hours)
+      }
+      retention.disabled = true
+      pixels.onchange = () => {
+        retention.disabled = !pixels.checked
+        retention.value = pixels.checked ? '24' : '0'
+      }
+      add(
+        panel,
+        'small',
+        t(
+          '仅限本会话，可在插件设置中撤销。向模型发送截图会另行询问。',
+          'This chat only. Revoke in Plugins. Sharing with the model requires separate approval.',
+        ),
+      )
+    }
     const footer = add(panel, 'footer', '')
     function answer(term, event) {
       if (!event.isTrusted || current?.id !== card.id) return
       const index = card.choices[picker.selectedIndex - 1]?.index
-      ipcRenderer.send('agh:control:answer', { id: card.id, term, index })
+      const history = pixels?.checked ? { readPixels: true, historyHours: Number(retention.value) } : {}
+      ipcRenderer.send('agh:control:answer', { id: card.id, term, index, ...history })
     }
     function button(term, label) {
       const el = add(footer, 'button', label)
@@ -274,7 +306,13 @@ if (process.isMainFrame && location.origin === trustedOrigin && process.argv.inc
       allow.disabled = !app
     }
     picker.selectedIndex = picker.hidden ? 1 : 0
-    picker.onchange = update
+    picker.onchange = () => {
+      if (pixels) {
+        pixels.checked = false
+        pixels.onchange()
+      }
+      update()
+    }
     update()
     if (card.reason) {
       always.remove()
@@ -287,6 +325,14 @@ if (process.isMainFrame && location.origin === trustedOrigin && process.argv.inc
         )
         note.textContent = ''
         allow.textContent = t('仅打开一次', 'Open once')
+      } else if (card.reason === 'readPixels') {
+        title.textContent = t('允许读取一次窗口像素吗？', 'Read window pixels once?')
+        panel.querySelector('p').textContent = t(
+          '只读取选定窗口并遮罩敏感区域。发送给模型前会再次询问。',
+          'Read only the selected window and mask private areas. Sharing requires another approval.',
+        )
+        note.textContent = ''
+        allow.textContent = t('允许读取一次', 'Allow one read')
       } else {
         const pixels = card.reason === 'pixels'
         title.textContent = pixels

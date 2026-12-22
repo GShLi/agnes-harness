@@ -1,6 +1,6 @@
 # 在 macOS 上使用新版 Computer Use
 
-这份说明适用于仓库的本机开发构建。你可以在终端配对一个正在运行的应用，检查窗口和支持的控件，并在 Mac 上逐次确认写入。也可以在 AGH 的交互式对话中使用新版工具。模型只能看到本机选定应用的结构化信息。
+这份说明适用于仓库的本机开发构建。你可以在终端配对一个正在运行的应用，检查窗口和支持的控件，并在 Mac 上逐次确认写入。也可以在 AGH 的交互式对话中使用新版工具。终端配对只提供本机选定应用的结构化信息。Desktop 可在另行授权后向视觉模型分享单窗图像。
 
 ## 构建与安装
 
@@ -209,7 +209,7 @@ export AGH_HOME="$HOME/.agh-mac-cua"
 1. 首次启动按引导配置支持工具调用的模型。演示模型只能按确定的命令运行。不要使用无人值守的 `-p`、跳过插件的临时环境或旧版 daemon。已有显式 Computer Use 配置的环境会阻止新版入口，工作区的禁用设置同样有效。
 2. 手动打开不含敏感信息的测试应用，准备空白文档。发送“请使用 computer_use 列出应用，等我选择”。模型应先调用 `list_apps`。只在自己刚发起请求时，核对 Mac 上的客户端进程并选择正在运行的测试应用。
 3. 所选进程的窗口标题、控件标签和状态会送到当前模型，可能由外部服务处理。请先关闭所有含敏感信息的窗口。模型无法指定进程号或自行选择应用。
-4. 写入要先在 AGH 允许一次，再在 Mac 弹窗核对应用、窗口、控件和文字。取消或超时后不要盲目重试。请明确窗口和字段，建议以“输入「正文」”结束消息。可选中已有文本或切换复选框。当前对话入口不支持截图、任意点击、粘贴、发消息或支付。
+4. 写入要先在 AGH 允许一次，再在 Mac 弹窗核对应用、窗口、控件和文字。取消或超时后不要盲目重试。请明确窗口和字段，建议以“输入「正文」”结束消息。可选中已有文本或切换复选框。终端配对入口不支持截图、任意点击、粘贴、发消息或支付。
 5. 点菜单栏“停止控制”断开。空闲两分钟后也会断开。要切换应用，先停止连接，再发起新请求。使用后可运行 `./packages/cli/bin/agh daemon stop` 关闭这个独立环境的服务。
 
 若没有出现配对窗口，先执行 `./packages/cli/bin/agh doctor computer-use` 检查安装和权限，再运行 `./packages/cli/bin/agh tools --json` 确认包含 `computer_use`。请先关闭终端配对和权限引导。若异常退出后无法重新配对，先核对上一操作的实际结果，再停止该独立环境的 daemon 并重开 AGH。换过构建后，检查 daemon、插件和应用是否都来自同一份构建。
@@ -282,3 +282,23 @@ swift test --package-path packages/computer-use/cua-macos/native --scratch-path 
 ```
 
 Host 用例使用模拟设备。Swift 用例在进程内操作真实 AppKit 按钮。已获辅助功能和屏幕录制权限的隔离 Mac 可另行运行 `desktop.e2e.test.ts` 的双窗验收（需已暂存的 debug 构建和 `AGH_CUA_MACOS_LIVE=1`）。
+
+
+## Desktop 单窗观察与会话图证
+
+在具备辅助功能和录屏权限的 Mac 上，先选择目标应用和窗口。普通的视觉模型工具调用可请求 `capture` 的 `vision` 或 `som` 模式。Desktop 分别询问本次读取像素、向模型发送并保存为对话附件的许可。拒绝任一项就停止。要求不留存图像时应拒绝分享，可另行请求已获准的 `ax` 观察。撤销图证无法收回已分享的附件。
+
+- Helper 只从 ScreenCaptureKit 的单个窗口采集，按 AX 检查结果仅显示可核实的标准控件内部。密码、登录、未知控件、区域冲突、遮挡、最小化、跨屏或身份不唯一时拒绝采集。无全屏回退。
+- `som` 还需 AX 授权，按 `marks` 将图上编号对应到本次观察的元素。窗口、几何、帧和焦点在本机核验。仅当可确认当前编辑焦点时提供 `focusRef`。编号和焦点引用本身不授予输入权限。
+- PNG 最长边 1456 像素，最多 4 MiB。每个会话每小时最多 120 次采集尝试，重连不重置。取消、超时、黑帧或窗口变化时不补拍。
+- 会话图证默认关闭。配对时可独立授权本机像素读取和 1 或 24 小时留存。原有应用许可不会自动开启。普通编辑可在前后按需留证，视觉观察复用同一帧的无编号副本。缩略图与详情共用最长边 320 像素的脱敏图，每会话上限 64 MiB。在插件设置中撤回图证或应用授权后，旧图和未使用的读取凭据失效。图证许可绑定当前配置、操作人、会话和已选择的应用。升级前缺少这些绑定的旧回执失效，需要重新配对授权。若曾选择“始终允许”，请先撤销该应用许可再配对。
+- 契约变更后须成套重建 Host、插件和 Helper。以下命令从仓库根目录运行，使用隔离的 `AGH_HOME`。拒绝测试适用于缺少权限的调试构建。授权测试只在已有权限的隔离桌面运行，使用临时双窗样例，缺少权限时跳过。
+
+```sh
+export AGH_HOME="$(mktemp -d)"
+node tools/toolchain/run.mjs --filter @agnes/cua-macos build:native --configuration debug
+node tools/toolchain/run.mjs --filter @agnes/cua-macos stage --configuration debug
+node tools/toolchain/run.mjs --filter @agnes/cua-macos verify --configuration debug
+AGH_CUA_DENIED_LAB=1 node tools/toolchain/run.mjs exec vitest run packages/computer-use/cua-macos/test/desktop.e2e.test.ts
+AGH_CUA_VISION_LAB=1 swift test --package-path packages/computer-use/cua-macos/native --scratch-path "$AGH_HOME/swift" --filter EditLabTests.testAuthorizedWindowVision
+```

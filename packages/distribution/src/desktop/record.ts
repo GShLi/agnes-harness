@@ -9,7 +9,7 @@ export type DesktopRecord = Readonly<{
   toolUseId: string
   callSeq: number
   operationId: string
-  actionId: string
+  actionId?: string
   title: string
   way: Way
   outcome: 'sent' | 'local_echo' | 'confirmed' | 'unknown' | 'not_sent'
@@ -34,7 +34,7 @@ export async function projectDesktopRecord(
     record &&
       record.toolUseId === toolUseId &&
       record.operationId &&
-      record.actionId &&
+      (record.actionId === undefined || !!record.actionId) &&
       Number.isSafeInteger(record.callSeq) &&
       record.callSeq > 0,
   )
@@ -49,6 +49,7 @@ export async function projectDesktopRecord(
     check(
       shot.session === session &&
         shot.toolUseId === toolUseId &&
+        (shot.phase === 'observation') === (record.actionId === undefined) &&
         shot.actionId === record.actionId &&
         shot.operationId === record.operationId &&
         !phases.has(shot.phase),

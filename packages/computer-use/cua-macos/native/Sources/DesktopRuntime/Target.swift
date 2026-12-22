@@ -30,6 +30,7 @@ struct WindowIdentity {
   let window: WindowRef
   let rect: CGRect
   let title: String
+  var screenID: CGWindowID?
   let knownStandard: Bool
   init(_ window: WindowRef, previous: [String: WindowIdentity] = [:]) throws {
     guard let rect = window.ax.bounds, let title = window.ax.read(kAXTitleAttribute) as? String
@@ -159,6 +160,7 @@ struct Observation {
   let context: AXContext
   let complete: Bool
   var submission: Submission?
+  var visual: FrameBinding?
   var rev: Object {
     var result: Object = revision
     result["bindingId"] = target

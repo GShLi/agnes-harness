@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash, randomUUID, verify } from 'node:crypto'
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -319,6 +319,7 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
         // A masked history frame must preserve the reviewed AX observation.
         const history = await read({ action: 'capture', mode: 'vision', target, maxEdge: 320 }, [
           'vision',
+          'readPixels',
           'historyScreenshots',
         ])
         verifyImage(history)
@@ -447,11 +448,13 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
         })
         await expect(conn.execute(lease, op, signal)).rejects.toThrow('INVALID_REQUEST')
         const image = await read({ action: 'capture', mode: 'som', target, maxEdge: 640 }, [
+          'ax',
           'som',
           'readPixels',
           'publishModel',
         ])
         verifyImage(image)
+        expect(image.data).toHaveProperty('marks.0.number', 1)
         expect(image.data).toMatchObject({
           elements: expect.arrayContaining([expect.objectContaining({ role: 'AXCheckBox' })]),
         })
@@ -545,4 +548,33 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
     }
   },
   30000,
+)
+
+it.skipIf(process.env.AGH_CUA_DENIED_LAB !== '1')(
+  'declines a Desktop pairing without AX or screen permission before emitting an offer or pixels',
+  ({ skip }) => {
+    const manifest = stage('manifest.json')
+    expect(verify(null, manifest, readFileSync(join(dir, 'raw/debug.pub')), stage('manifest.sig'))).toBe(true)
+    expect(JSON.parse(manifest.toString())).toMatchObject({
+      channel: 'debug',
+      sha256: sha(stage('helper.zip')),
+    })
+    const root = mkdtempSync(join(realpathSync(tmpdir()), 'agh-denied-'))
+    try {
+      execFileSync('/usr/bin/unzip', ['-q', join(dir, 'staged/helper.zip'), '-d', root])
+      const bin = join(root, 'AGH Computer Use.app/Contents/MacOS/AGH Computer Use')
+      const permissions = JSON.parse(execFileSync(bin, ['--probe'], { env: {}, timeout: 5000 }).toString())
+      if (permissions.accessibility && permissions.screen) return skip('Already authorized')
+      expect([permissions.accessibility, permissions.screen]).toContain(false)
+      const result = spawnSync(bin, ['--desktop-session'], {
+        env: {},
+        timeout: 5000,
+        stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe'],
+      })
+      expect(result.status).toBe(77)
+      for (const channel of [1, 3, 4]) expect(result.output[channel]).toHaveLength(0)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  },
 )
