@@ -52,7 +52,8 @@ private struct TreeSample: Equatable {
   static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.focus == rhs.focus && lhs.receiver == rhs.receiver
       && lhs.elements.elementsEqual(rhs.elements) { a, b in
-        a.control.node == b.control.node && a.control.depth == b.control.depth
+        a.control.node == b.control.node && a.control.identity == b.control.identity
+          && a.control.depth == b.control.depth
           && a.control.role == b.control.role && a.scrollBars == b.scrollBars
           && a.catalog == b.catalog && a.enabled == b.enabled && a.frame == b.frame
           && a.label == b.label && a.pressed == b.pressed
