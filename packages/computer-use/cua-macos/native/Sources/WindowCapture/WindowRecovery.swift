@@ -10,15 +10,16 @@ struct WindowPlacement: Equatable {
 
   init(
     hidden: Bool, minimized: Bool, pid: pid_t, bounds: CGRect, index: Int,
-    peers: [CGRect?], layers: [WindowLayer]?
+    peers: [CGRect?], layers: [WindowLayer]?, singleDisplay: Bool = true
   ) {
     if hidden { state = "hidden"; return }
     if minimized { state = "minimized"; return }
-    guard peers.indices.contains(index), peers[index] == bounds,
-      peers.allSatisfy({ $0 != nil }), peers.filter({ $0 == bounds }).count == 1,
+    guard singleDisplay, peers.indices.contains(index), peers[index] == bounds,
+      peers.allSatisfy({ $0?.isFiniteRect == true && $0?.isEmpty == false }),
+      peers.filter({ $0 == bounds }).count == 1,
       let layers, let match = layers.first(where: {
         $0.pid == pid && $0.layer == 0 && $0.bounds == bounds
-      }), match.id != kCGNullWindowID
+      }), match.id != kCGNullWindowID, layers.filter({ $0.id == match.id }).count == 1
     else { state = "unknown"; return }
     let visibility = WindowLayer.visibility(layers, pid: pid, bounds: bounds, id: match.id)
     state = visibility.rawValue
@@ -33,11 +34,12 @@ enum WindowRecovery: String {
   case reopen = "kAEReopenApplication"
 
   static func select(
-    hidden: Bool, active: Bool, windowCount: Int, exact: Bool, minimized: Bool
+    hidden: Bool, active: Bool, windowCount: Int, exact: Bool, minimized: Bool,
+    hasWindowLayer: Bool
   ) throws -> Self {
     guard !active, !minimized else { throw Refusal.forbidden }
     if hidden && exact && windowCount == 1 { return .unhide }
-    if !hidden && !exact && windowCount == 0 { return .reopen }
+    if !hidden && !exact && windowCount == 0 && !hasWindowLayer { return .reopen }
     throw Refusal.ambiguous
   }
 
@@ -66,21 +68,28 @@ enum WindowRecovery: String {
       let front = NSWorkspace.shared.frontmostApplication, front != app
     else { throw Refusal.unavailable }
     if let selected {
-      guard selected.window.owner.pid == owner.pid, selected.window.owner.launched == owner.launched,
+      guard selected.placement?.state == "hidden", let display = selected.pointerDisplay,
+        display == PointerDisplay(selected.rect), selected.window.owner.pid == owner.pid,
+        selected.window.owner.launched == owner.launched,
         !PixelControl.sensitive(selected.title)
       else { throw Refusal.forbidden }
       try selected.check()
       try selected.checkPeers(root, activating: true)
+      try WindowLayer.checkSingle(WindowLayer.current(includingOffscreenFor: owner.pid),
+        pid: owner.pid, bounds: selected.rect, id: selected.priorID)
     }
+    // AX can omit a parked document. A conflicting WindowServer row vetoes reopen.
+    let conflict = try selected == nil && WindowLayer.hasDocument(
+      WindowLayer.current(includingOffscreenFor: owner.pid), pid: owner.pid)
     let route = try select(
       hidden: app.isHidden, active: app.isActive, windowCount: peers.count,
-      exact: selected != nil, minimized: false)
+      exact: selected != nil, minimized: false, hasWindowLayer: conflict)
     return (route, route == .reopen ? try event(owner.pid) : nil)
   }
 
   // Wait only for readback. A successful send, ambiguous delivery and a
   // lost receiver all retire the old targets. A later list must issue new ones.
-  static func once<Result>(
+  static func once<Result: Equatable>(
     attempt: WindowAttempt, check: () throws -> Void, invalidate: () -> Void,
     send: () throws -> Void, read: () throws -> Result?,
     pause: () -> Void = { Thread.sleep(forTimeInterval: 0.05) }
@@ -91,21 +100,62 @@ enum WindowRecovery: String {
     defer { invalidate() }
     try send()
     attempt.dispatch = .sent
+    return try landing(check: check, read: read, pause: pause)
+  }
+
+  // Pin the first complete result, even across gaps. Require two consecutive
+  // observations, never settling on a replacement after a transient window.
+  static func landing<Result: Equatable>(
+    check: () throws -> Void, read: () throws -> Result?,
+    pause: () -> Void = { Thread.sleep(forTimeInterval: 0.05) },
+    now: () -> ContinuousClock.Instant = { .now }
+  ) throws -> Result {
+    let end = now() + .seconds(1)
+    var first: Result?
+    var consecutive = false
     for i in 0..<20 {
       try check()
-      if let result = try read() {
-        try check()
-        return result
+      guard now() < end else { break }
+      let result = try read()
+      try check()
+      guard now() < end else { break }
+      if let result {
+        if let first, result != first { throw Refusal.stale }
+        if consecutive { return result }
+        first = result
       }
+      consecutive = result != nil
       if i < 19 { pause() }
     }
     throw Refusal.unconfirmed
   }
 
-  struct Readback {
+  struct Readback: Equatable {
+    static func == (lhs: Self, rhs: Self) -> Bool {
+      let a = lhs.window, b = rhs.window
+      return a.window.owner.pid == b.window.owner.pid && a.window.owner.launched == b.window.owner.launched
+        && a.window.ax == b.window.ax && a.title == b.title && a.rect == b.rect
+        && a.pointerDisplay == b.pointerDisplay && a.placement == b.placement
+        && lhs.receiver == rhs.receiver
+    }
+
     let window: WindowIdentity
     // A background app can have a local AX receiver without becoming frontmost.
     let receiver: Bool?
+
+    static func sample(
+      _ ref: WindowRef, root: AXUIElement, previous: WindowIdentity?, single: Bool
+    ) throws -> Self? {
+      var rebound = try WindowIdentity(ref)
+      try rebound.check()
+      try rebound.checkPeers(root, activating: single, matchingScreen: true)
+      guard !PixelControl.sensitive(rebound.title) else { throw Refusal.stale }
+      guard try rebound.locate(after: previous, single: single) else { return nil }
+      let receiver = root.element(kAXFocusedWindowAttribute)
+      return Self(window: rebound, receiver: receiver.flatMap {
+        $0.belongs(to: ref.owner.pid) ? $0 == ref.ax : nil
+      })
+    }
   }
 
   // Called inside the signed plan's dispatch slot, on the AX worker.
@@ -136,7 +186,8 @@ enum WindowRecovery: String {
     let (route, event) = try Self.prepare(owner, selected: selected)
     guard route == self else { throw Refusal.stale }
     guard ActivityTracker.idle else { throw InputYield() }
-    return try Self.once(attempt: attempt, check: validate, invalidate: desktop.invalidateWindows) {
+    var firstWindow = selected?.window.ax
+    let result: Readback = try Self.once(attempt: attempt, check: validate, invalidate: desktop.invalidateWindows) {
       if let event {
         _ = try event.sendEvent(options: [.neverInteract, .noReply], timeout: 0)
       } else {
@@ -148,24 +199,36 @@ enum WindowRecovery: String {
       else { throw Refusal.unavailable }
       if peers.isEmpty { return nil }
       guard peers.count == 1, let ax = peers.first, ax.belongs(to: owner.pid),
-        selected == nil || selected?.window.ax == ax else { throw Refusal.ambiguous }
-      var rebound = try WindowIdentity(WindowRef(owner: owner, ax: ax))
-      try rebound.check()
-      try rebound.checkPeers(root, activating: true)
-      guard !PixelControl.sensitive(rebound.title),
-        selected == nil || selected?.title == rebound.title
-      else { throw Refusal.stale }
-      let placement = WindowPlacement(
-        hidden: app.isHidden, minimized: false, pid: owner.pid, bounds: rebound.rect, index: 0,
-        peers: [rebound.rect], layers: try WindowLayer.current())
-      guard let id = placement.id else { return nil }
-      rebound.screenID = id
-      attempt.onCurrentSpace = true
-      attempt.focusChanged = false
-      let receiver = root.element(kAXFocusedWindowAttribute)
-      return Readback(window: rebound, receiver: receiver.flatMap {
-        $0.belongs(to: owner.pid) ? $0 == ax : nil
-      })
+        firstWindow == nil || firstWindow == ax else { throw Refusal.ambiguous }
+      firstWindow = ax
+      return try Readback.sample(WindowRef(owner: owner, ax: ax), root: root,
+        previous: selected, single: true)
     }
+    attempt.onCurrentSpace = true
+    attempt.focusChanged = false
+    return result
+  }
+}
+
+extension WindowIdentity {
+  // Caller has verified the AX element and ruled out same-bounds peers.
+  mutating func locate(after previous: WindowIdentity?, single: Bool = false) throws -> Bool {
+    guard let pointerDisplay, pointerDisplay == PointerDisplay(rect) else { throw Refusal.stale }
+    if let previous {
+      guard previous.window.ax == window.ax, previous.title == title,
+        previous.pointerDisplay == pointerDisplay else { throw Refusal.stale }
+    }
+    let pid = window.owner.pid
+    guard let layers = try? WindowLayer.current(includingOffscreenFor: pid) else { return false }
+    let match = try WindowPlacement(
+      hidden: window.owner.validate().isHidden, minimized: false, pid: pid, bounds: rect,
+      index: 0, peers: [rect], layers: layers)
+    guard let id = match.id else { return false }
+    if let expected = previous?.screenID ?? previous?.priorID, id != expected {
+      throw Refusal.stale
+    }
+    if single { try WindowLayer.checkSingle(layers, pid: pid, bounds: rect, id: id) }
+    placement = match
+    return true
   }
 }

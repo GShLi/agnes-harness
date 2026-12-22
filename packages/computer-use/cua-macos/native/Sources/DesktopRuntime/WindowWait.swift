@@ -118,6 +118,14 @@ struct WindowSnapshot {
   struct State: Equatable {
     let bounds: CGRect
     let visibility: String
+
+    // Unknown is not a transition. Keep polling the same AX identity until
+    // positive evidence returns, even if the initial Space was unavailable.
+    func sample(_ placement: WindowPlacement, bounds: CGRect, expected: CGWindowID?) throws -> Self {
+      if let expected, let id = placement.id, id != expected { throw Refusal.stale }
+      guard placement.state != "unknown" else { return self }
+      return Self(bounds: bounds, visibility: placement.state)
+    }
   }
   struct Focus: Equatable {
     let active: Bool
@@ -146,6 +154,14 @@ struct WindowSnapshot {
       windows.indices.allSatisfy({ !windows.prefix($0).contains(windows[$0]) })
     else { throw Refusal.ambiguous }
     return Membership(items: windows)
+  }
+
+  // A temporary AX omission can coincide with parking a window. A surviving
+  // CG number or matching frame vetoes disappearance, never selects a peer.
+  static func checkRemoval(_ layers: [WindowLayer], pid: pid_t, id: CGWindowID?, bounds: CGRect) throws {
+    guard !layers.contains(where: {
+      $0.pid == pid && $0.layer == 0 && ($0.id == id || $0.bounds == bounds)
+    }) else { throw Refusal.ambiguous }
   }
 
   struct Membership<Element: Equatable>: Equatable {
@@ -182,15 +198,27 @@ struct WindowSnapshot {
       }
       return list
     }
-    try check()
     // A sampled change can make a prior screen binding invalid even if the
     // window moves back before the next command.
     defer { desktop.invalidateWindows() }
+    try check()
     if request.condition == .windows {
       guard request.binding == instance else { throw Refusal.stale }
       return try request.run(
         baseline: Self.membership(rows.values.map { $0.identity.window.ax }), check: check
-      ) { validate in try Self.membership(peers(validate)) }
+      ) { validate in
+        let list = try peers(validate)
+        let remaining = try Self.membership(list)
+        let removed = rows.values.filter { !list.contains($0.identity.window.ax) }
+        if !removed.isEmpty {
+          let layers = try WindowLayer.current(includingOffscreenFor: owner.pid)
+          for row in removed {
+            try Self.checkRemoval(layers, pid: owner.pid,
+              id: row.identity.screenID ?? row.identity.priorID, bounds: row.identity.rect)
+          }
+        }
+        return remaining
+      }
     }
     guard let row = rows[request.binding] else { throw Refusal.stale }
     let window = row.identity.window
@@ -202,11 +230,11 @@ struct WindowSnapshot {
         throw Refusal.unavailable
       }
       try window.validate(minimized: minimized, knownStandard: true)
+      try row.identity.checkPeers(root, activating: false)
       return index
     }
     switch request.condition {
     case .state:
-      guard row.state.visibility != "unknown" else { throw Refusal.unavailable }
       return try request.run(baseline: row.state, check: check) { validate in
         let list = try peers(validate)
         let index = try locate(list)
@@ -217,23 +245,34 @@ struct WindowSnapshot {
         guard let bounds = rects[index],
           let minimized = try window.ax.checkedRead(kAXMinimizedAttribute) as? Bool
         else { throw Refusal.unavailable }
-        let placement = try WindowPlacement(
-          hidden: owner.validate().isHidden, minimized: minimized, pid: owner.pid,
-          bounds: bounds, index: index, peers: rects, layers: WindowLayer.current())
-        guard placement.state != "unknown" else { throw Refusal.unavailable }
-        if let old = row.identity.screenID, let new = placement.id, old != new {
-          throw Refusal.stale
-        }
-        return State(bounds: bounds, visibility: placement.state)
+        let hidden = try owner.validate().isHidden
+        let layers = hidden || minimized ? nil : try? WindowLayer.current(includingOffscreenFor: owner.pid)
+        let display = PointerDisplay(bounds)
+        let placement = WindowPlacement(
+          hidden: hidden, minimized: minimized, pid: owner.pid,
+          bounds: bounds, index: index, peers: rects, layers: layers,
+          singleDisplay: display != nil
+            && (row.identity.pointerDisplay == nil || row.identity.pointerDisplay == display))
+        try validate()
+        guard window.ax.bounds == bounds, try owner.validate().isHidden == hidden,
+          try window.ax.checkedRead(kAXMinimizedAttribute) as? Bool == minimized,
+          try Self.membership(peers(validate)) == Self.membership(list)
+        else { throw Refusal.stale }
+        return try row.state.sample(placement, bounds: bounds,
+          expected: row.identity.screenID ?? row.identity.priorID)
       }
     case .focus:
       guard let before = row.focus else { throw Refusal.unavailable }
       return try request.run(baseline: before, check: check) { validate in
         let list = try peers(validate)
         _ = try locate(list)
-        guard let receiver = root.element(kAXFocusedWindowAttribute), list.contains(receiver)
+        let app = try owner.validate()
+        guard let front = NSWorkspace.shared.frontmostApplication, app.isActive == (front == app),
+          let receiver = root.element(kAXFocusedWindowAttribute), list.contains(receiver),
+          try Self.membership(peers(validate)) == Self.membership(list),
+          root.same(kAXFocusedWindowAttribute, receiver), front == NSWorkspace.shared.frontmostApplication
         else { throw Refusal.unavailable }
-        return try Focus(active: owner.validate().isActive, receiver: receiver == window.ax)
+        return Focus(active: app.isActive, receiver: receiver == window.ax)
       }
     default: throw Refusal.forbidden
     }
@@ -249,8 +288,13 @@ extension Desktop {
     var visibility = "unknown"
     if app.isHidden {
       visibility = "hidden"
-    } else if let id = identity.screenID, let layers = try? WindowLayer.current() {
-      visibility = WindowLayer.visibility(layers, pid: process.pid, bounds: rect, id: id).rawValue
+    } else if identity.screenID != nil {
+      var current = identity
+      let root = AXUIElementCreateApplication(process.pid)
+      if (try? identity.checkPeers(root, activating: false, matchingScreen: true)) != nil,
+        (try? current.locate(after: identity)) == true, let placement = current.placement {
+        visibility = placement.state
+      }
     }
     var focus: WindowSnapshot.Focus?
     if let receiver = observation.context.window, receiver.belongs(to: process.pid) {
@@ -275,7 +319,7 @@ extension Desktop {
     return ["focus", "state"].flatMap { variant -> [Object] in
       let rows = snapshots.compactMap { snapshot -> Object? in
         guard let row = snapshot.rows[target],
-          variant == "focus" ? row.focus != nil : row.state.visibility != "unknown"
+          variant != "focus" || row.focus != nil
         else { return nil }
         return MacCapability.row("wait", "AXWindows", variant: variant, observation: snapshot.id)
       }

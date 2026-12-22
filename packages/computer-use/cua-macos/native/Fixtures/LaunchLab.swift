@@ -11,9 +11,12 @@ let window = NSWindow(
   backing: .buffered, defer: false)
 window.title = "AGH LaunchLab"
 window.orderBack(nil)
+// A separate opt-in test can observe a naturally parked window. Neither
+// variant changes the window's Space behavior or the user's desktop.
+let offSpace = FileManager.default.fileExists(atPath: sentinel.appendingPathExtension("offspace").path)
 let report = sentinel.deletingLastPathComponent().appendingPathComponent(String(getpid()))
 Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { timer in
-  guard window.isVisible, window.isOnActiveSpace else { return }
+  guard window.isVisible, window.isOnActiveSpace != offSpace else { return }
   let result: [String: Any] = [
     "active": app.isActive, "onSpace": window.isOnActiveSpace, "key": window.isKeyWindow,
     "visible": window.isVisible, "window": window.windowNumber, "x": window.frame.minX,
