@@ -175,7 +175,13 @@ export function workspace() {
         const image = { ...pixels, width: r.maxEdge ?? 1456, height: 8 }
         return r.mode === 'vision'
           ? { ...base, mode: r.mode, ...image }
-          : { ...base, mode: r.mode, ...tree, ...image }
+          : {
+              ...base,
+              mode: r.mode,
+              ...tree,
+              ...image,
+              marks: [{ number: 1, element: tree.elements[0]!.element }],
+            }
       }
       case 'list_actions':
         return { actions: [action] }
@@ -225,7 +231,9 @@ export async function scenario(
   } as Capability
   const effects = [action]
   const scopes =
-    action === 'capture' && request.mode !== 'ax' ? [request.mode, 'readPixels', 'publishModel'] : ['ax']
+    action === 'capture' && request.mode !== 'ax'
+      ? [...(request.mode === 'som' ? ['ax'] : []), request.mode, 'readPixels', 'publishModel']
+      : ['ax']
   const binding = {
     argumentDigest: digest(request),
     targetDigest: digest(basis ?? action),

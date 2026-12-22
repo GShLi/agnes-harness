@@ -3,6 +3,7 @@ import { createConnection } from 'node:net'
 import { join } from 'node:path'
 import type { ActionReviewCall } from '@agnes/core'
 import { desktopApproval } from './desktop-approval.js'
+import { ownerRef } from './mac-registry.js'
 
 // The private Desktop route is local to one AGH home. If Desktop is offline
 // or revokes access, never reconnect a pending operation to a different UI.
@@ -12,6 +13,7 @@ export function macApproval(
   query: string,
   integrity: string,
   stop: () => void,
+  profile?: string,
 ) {
   const path = join(home, 'desktop-access.json')
   const file = lstatSync(path, { throwIfNoEntry: false })
@@ -37,6 +39,7 @@ export function macApproval(
   )
     throw Error('INVALID_DESKTOP')
   return desktopApproval(id, query, integrity, stop, {
+    ...(profile ? { historyOwner: ownerRef({ home, profile }) } : {}),
     endpoint,
     mode,
     token,

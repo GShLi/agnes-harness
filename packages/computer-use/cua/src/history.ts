@@ -64,7 +64,7 @@ export async function retain(
             grantRevision,
             cancelEpoch: call.cancelEpoch,
             operationId: commit.operationId,
-            scopes: ['vision', 'historyScreenshots'],
+            scopes: ['vision', 'readPixels', 'historyScreenshots'],
             targetDigest: facts.targetDigest,
             argumentDigest: facts.argumentDigest,
           },

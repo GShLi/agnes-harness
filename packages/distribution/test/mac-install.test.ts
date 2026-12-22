@@ -19,6 +19,7 @@ import { expect, it, onTestFinished, vi } from 'vitest'
 import { withLease } from '../src/desktop/mac-device.js'
 import { executable, name } from '../src/desktop/mac-files.js'
 import { type MacPayload, macInstaller } from '../src/desktop/mac-install.js'
+import { ownerRef } from '../src/desktop/mac-registry.js'
 
 const system = vi.hoisted(() => ({ leaf: '', busy: false, healthy: true, trusted: true, interrupt: false }))
 vi.mock('node:child_process', async (original) => ({
@@ -174,6 +175,27 @@ function fixture(
 
 const mac = it.skipIf(process.platform !== 'darwin')
 const owner = { home: '/fixture/a', profile: 'local-dev' }
+
+mac('retires only the verified history owner before releasing a shared app', () => {
+  const home = temporaryHome()
+  const payload = fixture(1, 1, 'debug')
+  const a = { home, profile: 'one' }
+  const b = { home, profile: 'two' }
+  const first = macInstaller(payload, home, a)
+  const second = macInstaller(payload, home, b)
+  const epoch = (scope: typeof a) => join(home, 'desktop-history-' + ownerRef(scope) + '.epoch')
+  for (const scope of [a, b]) writeFileSync(epoch(scope), Buffer.alloc(32), { mode: 0o600 })
+  first.install()
+  const stale = first.removal()
+  second.install()
+  expect(() => first.uninstall(stale)).toThrow('STALE_REVISION')
+  expect(existsSync(epoch(a))).toBe(true)
+  expect(first.uninstall()).toBe('retained')
+  expect(existsSync(epoch(a))).toBe(false)
+  expect(existsSync(epoch(b))).toBe(true)
+  expect(second.uninstall()).toBe('removed')
+  expect(existsSync(epoch(b))).toBe(false)
+})
 
 mac('binds removal to one owner and revision and defers changes under a session lease', async () => {
   const home = temporaryHome()

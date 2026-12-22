@@ -6,6 +6,7 @@ extension Desktop {
   static func permitsPixels(mode: String, scopes: [String], authorizedDesktop: Bool) -> Bool {
     authorizedDesktop && ["vision", "som"].contains(mode)
       && Set([mode, "readPixels", "publishModel"]).isSubset(of: scopes)
+      && (mode != "som" || scopes.contains("ax"))
       && !scopes.contains("historyScreenshots")
   }
 }
@@ -22,64 +23,74 @@ struct PixelControl: Equatable {
     return [
       "password", "passcode", "login", "signin", "verification", "onetime", "authentication",
       "securitycode", "qrcode", "keychain", "systemsettings", "permission", "authorize",
+      "passkey", "secret", "token", "otp", "2fa", "captcha", "creditcard", "securitykey",
       "密码", "口令", "登录", "登入", "验证码", "验证", "认证", "二维码", "扫码", "授权", "系统设置",
     ].contains { normalized.contains($0) }
   }
 
-  // Accept only simple, completely inspected native control surfaces. Never
-  // expose the title, document content, custom views, or a checkbox's label.
-  static func mask(_ nodes: [PixelControl], in bounds: CGRect) throws -> CGRect {
+  struct Region: Equatable {
+    let index: Int
+    let rect: CGRect
+  }
+
+  // Begin fully covered. Only standard control interiors can open a region.
+  // Keep document values, captions, title bar and decorations under the mask.
+  static func regions(_ nodes: [PixelControl], in bounds: CGRect) throws -> [Region] {
     guard let root = nodes.first, root.role == kAXWindowRole,
       root.subrole == kAXStandardWindowSubrole, root.frame == bounds,
       !sensitive(root.label), bounds.isFiniteRect, !bounds.isEmpty
     else { throw Refusal.forbidden }
-    var reveal: CGRect?
-    var occupied = [CGRect]()
-    for node in nodes.dropFirst() {
-      guard node.frame.isFiniteRect, !node.frame.isEmpty, bounds.contains(node.frame),
+    var regions = [Region]()
+    var occupied = [(Int, CGRect)]()
+    for (index, node) in nodes.enumerated().dropFirst() {
+      let rect = node.frame
+      guard rect.isFiniteRect, !rect.isEmpty, bounds.contains(rect),
         !sensitive(node.label), !sensitive(node.value ?? ""),
         node.subrole != kAXSecureTextFieldSubrole
       else { throw Refusal.forbidden }
+      var visible: CGRect?
       switch node.role {
       case kAXGroupRole, kAXScrollAreaRole:
         try demand(node.subrole == nil && node.value == nil)
         continue
       case kAXButtonRole:
-        try demand(
-          [
-            kAXCloseButtonSubrole, kAXMinimizeButtonSubrole, kAXZoomButtonSubrole,
-            kAXFullScreenButtonSubrole,
-          ].contains(node.subrole ?? ""))
-      case kAXStaticTextRole:
-        // Native title-bar text only. No arbitrary messages or instructions.
-        try demand(node.value == root.label && node.frame.maxY <= bounds.minY + 48)
-      case kAXScrollBarRole:
+        if let subrole = node.subrole {
+          try demand(
+            [
+              kAXCloseButtonSubrole, kAXMinimizeButtonSubrole, kAXZoomButtonSubrole,
+              kAXFullScreenButtonSubrole,
+            ].contains(subrole))
+        } else {
+          try demand(!node.label.isEmpty && node.value == nil)
+          visible = rect
+        }
+      case kAXStaticTextRole, kAXScrollBarRole:
         try demand(node.subrole == nil)
-      case kAXCheckBoxRole:
+      case kAXCheckBoxRole, kAXRadioButtonRole:
         try demand(
           node.subrole == nil && ["0", "1"].contains(node.value ?? "")
-            && (10...32).contains(node.frame.height) && node.frame.width >= node.frame.height)
-        if reveal == nil {
-          let side = min(16, node.frame.height)
-          reveal = CGRect(
-            x: node.frame.minX, y: node.frame.midY - side / 2, width: side, height: side)
-          continue
-        }
-      case kAXTextAreaRole:
-        try demand(node.subrole == nil && node.value == "")
-        if reveal == nil {
-          reveal = node.frame
-          continue
-        }
+            && (10...40).contains(rect.height) && rect.width >= rect.height)
+        let side = min(16, rect.height)
+        visible = CGRect(x: rect.minX, y: rect.midY - side / 2, width: side, height: side)
+      case kAXSliderRole:
+        try demand(node.subrole == nil && Double(node.value ?? "")?.isFinite == true)
+        visible = rect
+      case kAXTextAreaRole, kAXTextFieldRole:
+        try demand(node.subrole == nil && node.value != nil)
+        if node.value == "" { visible = rect }
       default: throw Refusal.forbidden
       }
-      occupied.append(node.frame)
+      occupied.append((index, rect))
+      if let visible { regions.append(Region(index: index, rect: visible)) }
     }
-    guard let reveal, !occupied.contains(where: { $0.intersects(reveal) }) else {
-      throw Refusal.forbidden
+    try demand(!regions.isEmpty)
+    for region in regions {
+      try demand(
+        !occupied.contains { $0.0 != region.index && $0.1.intersects(nodes[region.index].frame) })
     }
-    return reveal
+    return regions
   }
+
 }
 
 extension AXUIElement {
@@ -104,7 +115,7 @@ extension AXUIElement {
 struct PixelInspection {
   let controls: [Control]
   let facts: [PixelControl]
-  let reveal: CGRect
+  let regions: [PixelControl.Region]
 
   func verify(_ other: Self) throws {
     guard facts == other.facts, controls.count == other.controls.count,
@@ -132,23 +143,37 @@ struct PixelInspection {
         depth == 0 || node.same(kAXWindowAttribute, window.ax),
         let frame = node.bounds
       else { throw Refusal.unavailable }
+      try demand(!controls.contains { CFEqual($0.node, node) })
       let subrole = try node.pixelString(kAXSubroleAttribute)
       guard subrole != kAXSecureTextFieldSubrole,
         [
           kAXWindowRole, kAXGroupRole, kAXScrollAreaRole, kAXCheckBoxRole, kAXButtonRole,
-          kAXTextAreaRole, kAXStaticTextRole, kAXScrollBarRole,
+          kAXTextAreaRole, kAXStaticTextRole, kAXScrollBarRole, kAXTextFieldRole,
+          kAXRadioButtonRole, kAXSliderRole,
         ].contains(role)
       else { throw Refusal.forbidden }
       let title = try node.pixelString(kAXTitleAttribute)
       let description = try node.pixelString(kAXDescriptionAttribute)
       try demand(!PixelControl.sensitive(description ?? ""))
+      for name in [kAXHelpAttribute, kAXIdentifierAttribute, kAXPlaceholderValueAttribute] {
+        let attribute = try node.pixelString(name)
+        try demand(!PixelControl.sensitive(attribute ?? ""))
+      }
+      let control = Control(window: window, node: node, role: role, depth: depth)
+      var value = try node.pixelString(kAXValueAttribute)
+      if role == kAXTextAreaRole && value == nil && control.textAreaValue == "" { value = "" }
       let fact = PixelControl(
         role: role, subrole: subrole, frame: frame,
-        label: title ?? description ?? "", value: try node.pixelString(kAXValueAttribute))
+        label: title ?? description ?? "", value: value)
       facts.append(fact)
-      controls.append(Control(window: window, node: node, role: role, depth: depth))
+      controls.append(control)
       if let raw = try node.optionalPixelAttribute(kAXChildrenAttribute) {
-        guard let children = raw as? [AXUIElement], queue.count + children.count <= 500 else {
+        var count = 0
+        guard let children = raw as? [AXUIElement], queue.count + children.count <= 500,
+          AXUIElementGetAttributeValueCount(node, kAXChildrenAttribute as CFString, &count)
+            == .success,
+          count == children.count
+        else {
           throw Refusal.unavailable
         }
         queue += children.map { ($0, depth + 1) }
@@ -161,7 +186,7 @@ struct PixelInspection {
     guard ContinuousClock.now < deadline, facts.first?.label == identity.title else {
       throw Refusal.stale
     }
-    reveal = try PixelControl.mask(facts, in: identity.rect)
+    regions = try PixelControl.regions(facts, in: identity.rect)
     self.controls = controls
     self.facts = facts
   }

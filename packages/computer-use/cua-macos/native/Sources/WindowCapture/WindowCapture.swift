@@ -7,16 +7,18 @@ struct Frame {
   let captured: ContinuousClock.Instant
   let png: Data
   let width, height: Int
+  let regions: [CGRect]
+  let thumbnail: ObservationThumbnail?
 }
 
 enum CaptureSource {
-  case sample(reveal: CGRect?)
+  case sample(reveal: CGRect)
   case authorized(WindowIdentity, PixelInspection)
 
-  var reveal: CGRect? {
+  var reveals: [CGRect] {
     switch self {
-    case .sample(let reveal): return reveal
-    case .authorized(_, let inspection): return inspection.reveal
+    case .sample(let reveal): return [reveal]
+    case .authorized(_, let inspection): return inspection.regions.map(\.rect)
     }
   }
 }
@@ -48,7 +50,8 @@ extension WindowRef {
     if case .authorized(let identity, _) = source {
       guard match.owningApplication?.bundleIdentifier == owner.bundle,
         CFEqual(identity.window.ax, ax), identity.rect == match.frame,
-        identity.title == match.title, match.windowID != kCGNullWindowID
+        identity.title == match.title, identity.screenID == match.windowID,
+        match.windowID != kCGNullWindowID
       else { throw Refusal.stale }
       try WindowLayer.requireVisible(id: match.windowID, pid: owner.pid, bounds: bounds)
     }
@@ -56,7 +59,9 @@ extension WindowRef {
     return match
   }
 
-  private func capture(maxEdge: Int, policy: CaptureSource, check: () throws -> Void) async throws
+  private func capture(
+    maxEdge: Int, policy: CaptureSource, numbered: Bool, thumbnail: Bool, check: () throws -> Void
+  ) async throws
     -> Frame
   {
     guard (8...1456).contains(maxEdge) else { throw Refusal.forbidden }
@@ -64,7 +69,7 @@ extension WindowRef {
     let filter = SCContentFilter(desktopIndependentWindow: source)
     let bounds = source.frame
     guard bounds.isFiniteRect, !bounds.isEmpty, filter.pointPixelScale.isFinite,
-      filter.pointPixelScale > 0
+      filter.pointPixelScale > 0, filter.contentRect.size == bounds.size
     else { throw Refusal.unavailable }
     let scale = min(
       CGFloat(filter.pointPixelScale), CGFloat(maxEdge) / max(bounds.width, bounds.height))
@@ -87,7 +92,10 @@ extension WindowRef {
     try check()
     let after = try await resolve(policy, check: check)
     try Task.checkCancellation()
-    guard after.windowID == source.windowID, after.frame == bounds, after.title == source.title,
+    let latest = SCContentFilter(desktopIndependentWindow: after)
+    guard latest.pointPixelScale == filter.pointPixelScale,
+      latest.contentRect == filter.contentRect,
+      after.windowID == source.windowID, after.frame == bounds, after.title == source.title,
       ContinuousClock.now < start + .seconds(3), image.width == config.width,
       image.height == config.height,
       hasContent(image)
@@ -97,11 +105,12 @@ extension WindowRef {
       try WindowLayer.requireVisible(id: source.windowID, pid: owner.pid, bounds: bounds)
     }
     try check()
-    let safe: CGImage
-    if let reveal = policy.reveal {
-      safe = try maskedWindow(image, bounds: bounds, reveal: reveal)
-    } else {
-      safe = image
+    let geometry = FrameGeometry(bounds: bounds, width: image.width, height: image.height)
+    let regions = try policy.reveals.map { try geometry.pixels($0, inset: 2) }
+    var safe = try maskedWindow(image, geometry: geometry, regions: regions)
+    let preview = thumbnail ? ObservationThumbnail(safe) : nil
+    if numbered {
+      safe = try numberedWindow(safe, geometry: geometry, boxes: regions)
     }
     guard let png = NSBitmapImageRep(cgImage: safe).representation(using: .png, properties: [:]),
       png.count <= 4 * 1024 * 1024
@@ -110,7 +119,7 @@ extension WindowRef {
     guard ContinuousClock.now < start + .seconds(3) else { throw Refusal.stale }
     return Frame(
       window: source.windowID, bounds: bounds, captured: start, png: png, width: image.width,
-      height: image.height)
+      height: image.height, regions: regions, thumbnail: preview)
   }
 }
 
@@ -127,60 +136,81 @@ func hasContent(_ image: CGImage) -> Bool {
   }
 }
 
-// Run ScreenCaptureKit asynchronously while the serial AX worker awaits its
-// bounded result. The independent control reader can still revoke the lease.
-extension WindowRef {
+// A timeout releases the work lane, never the slot of a still-running
+// system capture. Its eventual completion cannot be consumed by another call.
+final class CaptureGate {
+  static let shared = CaptureGate()
+  private let slot = DispatchSemaphore(value: 1)
   private final class ResultBox {
     var result: Result<Frame, Error>?
     let done = DispatchSemaphore(value: 0)
   }
-  func captureBlocking(
-    maxEdge: Int, policy: CaptureSource, check: @escaping () throws -> Void
+
+  func run(
+    timeout: Double = 3.5, check: @escaping () throws -> Void,
+    work: @escaping () async throws -> Frame
   ) throws -> Frame {
+    try check()
+    guard slot.wait(timeout: .now()) == .success else { throw Refusal.unavailable }
     let box = ResultBox()
-    let task = Task.detached {
-      defer { box.done.signal() }
+    let task = Task.detached { [slot] in
+      defer {
+        slot.signal()
+        box.done.signal()
+      }
       do {
-        let frame = try await self.capture(maxEdge: maxEdge, policy: policy) {
-          try Task.checkCancellation()
-          try check()
-        }
-        box.result = .success(frame)
+        try Task.checkCancellation()
+        box.result = .success(try await work())
       } catch {
         box.result = .failure(error)
       }
     }
     defer { task.cancel() }
-    guard box.done.wait(timeout: .now() + 3.5) == .success, let result = box.result else {
-      throw Refusal.unavailable
+    let end = DispatchTime.now() + timeout
+    while box.done.wait(timeout: min(end, .now() + .milliseconds(40))) != .success {
+      try check()
+      guard DispatchTime.now() < end else { throw Refusal.unavailable }
     }
     try check()
+    guard let result = box.result else { throw Refusal.unavailable }
     return try result.get()
   }
 }
 
-// AX and SCWindow use upper-left screen coordinates. Core Graphics uses a
-// lower-left drawing origin. Round inward so edge pixels remain concealed.
+extension WindowRef {
+  func captureBlocking(
+    maxEdge: Int, policy: CaptureSource, numbered: Bool, thumbnail: Bool,
+    check: @escaping () throws -> Void
+  ) throws -> Frame {
+    try CaptureGate.shared.run(check: check) {
+      try await self.capture(
+        maxEdge: maxEdge, policy: policy, numbered: numbered, thumbnail: thumbnail
+      ) {
+        try Task.checkCancellation()
+        try check()
+      }
+    }
+  }
+}
+
 func maskedWindow(_ image: CGImage, bounds: CGRect, reveal: CGRect) throws -> CGImage {
-  guard !bounds.isEmpty, bounds.contains(reveal), !reveal.isEmpty,
+  let geometry = FrameGeometry(bounds: bounds, width: image.width, height: image.height)
+  return try maskedWindow(image, geometry: geometry, regions: [geometry.pixels(reveal, inset: 2)])
+}
+
+private func maskedWindow(_ image: CGImage, geometry: FrameGeometry, regions: [CGRect]) throws
+  -> CGImage
+{
+  guard !regions.isEmpty,
     let canvas = CGContext(
       data: nil, width: image.width, height: image.height,
       bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
   else { throw Refusal.forbidden }
   let extent = CGRect(x: 0, y: 0, width: image.width, height: image.height)
-  let xScale = extent.width / bounds.width
-  let yScale = extent.height / bounds.height
-  let visible = CGRect(
-    x: (reveal.minX - bounds.minX) * xScale, y: (bounds.maxY - reveal.maxY) * yScale,
-    width: reveal.width * xScale, height: reveal.height * yScale
-  ).insetBy(dx: 2, dy: 2)
-  guard visible.isFiniteRect, !visible.isEmpty, extent.contains(visible) else {
-    throw Refusal.forbidden
-  }
   canvas.setFillColor(gray: 0.2, alpha: 1)
   canvas.fill(extent)
-  canvas.clip(to: visible)
+  canvas.clip(to: regions.map(geometry.drawing))
   canvas.draw(image, in: extent)
   guard let masked = canvas.makeImage() else { throw Refusal.unavailable }
   return masked
