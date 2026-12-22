@@ -61,7 +61,9 @@ struct ElementState {
   let value: String?
   let pressed: Bool
   let frame: CGRect?
-  let insertionPoint: Int?
+  let text: TextContext?
+  let location = ref()
+  var insertionPoint: Int? { text?.caret }
   init(_ control: Control) {
     self.control = control
     let node = control.node
@@ -69,31 +71,47 @@ struct ElementState {
     let title = node.read(kAXTitleAttribute) as? String
     rawLabel = title?.isEmpty == false ? title : node.read(kAXDescriptionAttribute) as? String
     label = short(rawLabel)
-    if control.role == kAXTextAreaRole {
-      value = control.textAreaValue
+    if [kAXTextAreaRole, kAXTextFieldRole].contains(control.role) {
+      // Never infer emptiness from a failed AX read, or publish a location
+      // reference for an unknown subrole or protected field.
+      let plain = (try? control.plainTextField(label: rawLabel ?? "")) == true
+      value = plain ? (control.role == kAXTextAreaRole
+        ? control.textAreaValue : node.read(kAXValueAttribute) as? String) : nil
+      if enabled, let value, value.utf8.count <= 65536 {
+        text = try? TextContext(control, value: value)
+      } else {
+        text = nil
+      }
     } else {
+      text = nil
       let raw = node.read(kAXValueAttribute)
       value = (raw as? String) ?? (raw as? NSNumber)?.stringValue
     }
     pressed = enabled && node.actions().contains(kAXPressAction)
     frame = node.bounds
-    insertionPoint = control.insertionPoint
   }
   var row: Object {
     var result: Object = [
       "element": id, "role": control.role, "enabled": enabled, "label": label,
       "actions": pressed ? [action] : [],
     ]
-    if [kAXTextAreaRole, kAXTextFieldRole].contains(control.role), let value, !value.isEmpty {
-      result["textRef"] = id
+    if let text {
+      if control.role == kAXTextAreaRole, let value, !value.isEmpty { result["textRef"] = location }
+      if let purpose = text.purpose { result["edit"] = purpose }
     }
     return result
   }
-  func validate() throws {
+  func validate(editing: Bool = false) throws {
     guard control.node.belongs(to: control.window.owner.pid),
       try control.node.subrole() != kAXSecureTextFieldSubrole
     else { throw Refusal.stale }
     let latest = ElementState(control)
+    if editing {
+      guard let text, control.node.same(kAXWindowAttribute, control.window.ax),
+        rawLabel?.utf16.map({ $0 }) == latest.rawLabel?.utf16.map({ $0 })
+      else { throw Refusal.stale }
+      try text.check(latest.text)
+    }
     guard control.node.read(kAXRoleAttribute) as? String == control.role,
       latest.rawLabel == rawLabel, latest.enabled == enabled, latest.frame == frame,
       latest.pressed == pressed,
@@ -131,7 +149,8 @@ struct Observation {
       else { throw Refusal.stale }
       element = found
     }
-    try element.validate()
+    let editing = ["set_value", "type", "select_text"].contains(request["action"] as? String ?? "")
+    try element.validate(editing: editing)
     return element
   }
 }

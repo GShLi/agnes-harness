@@ -140,6 +140,20 @@ describe('native IPC v1', () => {
       limits: [],
       elements: [editor, { ...editor, element: 'other' }],
     }
+    const blank = { ...editor, edit: 'set_value' }
+    const caret = { ...editor, edit: 'type', textRef: 'location' }
+    for (const field of [blank, caret, { ...blank, role: 'AXTextField' }])
+      assertReadPayload(request, { ...data, elements: [field] })
+    for (const field of [
+      { ...blank, enabled: false },
+      { ...blank, role: 'AXButton' },
+      { ...blank, edit: 'paste' },
+      { ...blank, textRef: 'occupied' },
+      { ...caret, role: 'AXTextField' },
+      { ...caret, textRef: editor.element },
+      { ...editor, edit: 'type' },
+    ])
+      expect(() => assertReadPayload(request, { ...data, elements: [field] })).toThrow('INVALID_REQUEST')
     const privateEditor = editor.element
     const result = { data, rev, privateEditor }
     const frame = { kind: 'response', seq: 1, requestId: 'r', ok: true, payload: result }

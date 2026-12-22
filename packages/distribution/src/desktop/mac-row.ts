@@ -210,6 +210,8 @@ function createRow(
         touch()
         if (r.action === 'handoff' && !active.desktop) return { kind: 'deny', code: 'DEVICE_UNAVAILABLE' }
         if (r.action === 'capture' && r.mode !== 'ax') {
+          // Even a cancelled recapture retires the previous AX choices.
+          active.drafts.clear()
           if (!id.imageInput || !active.desktop) return { kind: 'deny', code: 'DEVICE_UNAVAILABLE' }
           if (!(await active.allowImage(id.toolUseId, signal)))
             return { kind: 'deny', code: 'ACCESS_CANCELLED' }
@@ -268,9 +270,11 @@ function createRow(
                 const image = session.takeImage(toolUseId)
                 return JSON.parse(JSON.stringify({ ...result, image }))
               }
-              const draft = drafts.offer(toolUseId, result.data)
-              if (draft)
-                return JSON.parse(JSON.stringify({ ...result, data: { ...result.data, input: draft } }))
+              const offers = drafts.offer(toolUseId, result.data)
+              if (offers) {
+                const options = offers.length === 1 ? { input: offers[0] } : { inputs: offers }
+                return JSON.parse(JSON.stringify({ ...result, data: { ...result.data, ...options } }))
+              }
             }
             if (result.ok && result.action === 'handoff') {
               touch()

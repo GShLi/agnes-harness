@@ -3,7 +3,14 @@ import { expect, it, vi } from 'vitest'
 import { macInput, macWriteGuard } from '../src/desktop/mac-input.js'
 
 const capture = { action: 'capture', target: 'w', mode: 'ax' } as const
-const field = { element: 'e', enabled: true, role: 'AXTextArea', actions: [], label: '输入「页面内容」' }
+const field = {
+  edit: 'set_value' as const,
+  element: 'e',
+  enabled: true,
+  role: 'AXTextArea',
+  actions: [],
+  label: '输入「页面内容」',
+}
 const tree = {
   target: 'w',
   mode: 'ax',
@@ -18,7 +25,7 @@ it('issues a single-use input for one current turn, window, observation and blan
   const drafts = macInput()
   function captureInput() {
     drafts.prepare('read', capture, prompt)
-    const offer = drafts.offer('read', tree)
+    const offer = drafts.offer('read', tree)?.[0]
     if (!offer) throw new Error('missing draft')
     expect(JSON.stringify(offer)).not.toContain('你好')
     return {
@@ -79,7 +86,7 @@ it('never offers AX text, secrets, ambiguous or occupied fields as input', () =>
     expect(drafts.offer('read', { ...tree, elements })).toBeUndefined()
   }
   drafts.prepare('read', capture, { seq: 1, text: '打开文本编辑，创建一个文档并输入你好' })
-  expect(drafts.offer('read', tree)).toMatchObject({ purpose: 'set_value', element: 'e' })
+  expect(drafts.offer('read', tree)?.[0]).toMatchObject({ purpose: 'set_value', element: 'e' })
   drafts.clear()
 })
 it('only offers a partial tree draft for the editor verified by this private AX response', () => {
@@ -112,7 +119,7 @@ it('only offers a partial tree draft for the editor verified by this private AX 
   expect(drafts.offer('read', partial)).toBeUndefined()
   drafts.prepare('read', capture, prompt)
   drafts.bindEditor('read', partial, 'e')
-  expect(drafts.offer('read', partial)).toMatchObject({ element: 'e', purpose: 'set_value' })
+  expect(drafts.offer('read', partial)?.[0]).toMatchObject({ element: 'e', purpose: 'set_value' })
   expect(drafts.offer('read', partial)).toBeUndefined()
   drafts.clear()
 })
@@ -124,7 +131,7 @@ it('preserves visible multiline drafts across the next call without accepting a 
     { seq: 4, text: '写一首诗', draft: { seq: 9, text } },
   ]) {
     drafts.prepare('read', capture, source)
-    const offer = drafts.offer('read', tree)
+    const offer = drafts.offer('read', tree)?.[0]
     if (!offer) throw Error('missing draft')
     const write = {
       action: 'set_value',
@@ -133,7 +140,7 @@ it('preserves visible multiline drafts across the next call without accepting a 
       element: 'e',
       textRef: offer.textRef,
     } as const
-    drafts.prepare('use', write, { ...source, draft: { seq: 10, text: 'replacement' } })
+    drafts.prepare('use', write, { seq: source.seq, text: source.text })
     expect(drafts.content('use', write.textRef)).toBe(text)
     drafts.clear()
   }
@@ -158,4 +165,145 @@ it('prevents another write for the same user request after losing a receipt', ()
   expect(guard.prepare('session', 6, 'retry')).toBe(false)
   second()
   expect(guard.prepare('session', 6, 'write')).toBe(true)
+})
+
+it('binds one explicit field and purpose per option, retiring all alternatives on the next call', () => {
+  const drafts = macInput()
+  const multi = {
+    ...tree,
+    elements: [
+      { ...field, label: 'Title', role: 'AXTextField' },
+      { ...field, element: 'body', label: 'Body' },
+      { ...field, element: 'old', label: 'Notes', edit: 'type' as const, textRef: 'location' },
+    ],
+  }
+  function captureChoices() {
+    drafts.prepare('read', capture, prompt)
+    const offers = drafts.offer('read', multi)
+    expect(offers?.map((x) => [x.element, x.purpose])).toEqual([
+      ['e', 'set_value'],
+      ['body', 'set_value'],
+      ['old', 'type'],
+    ])
+    expect(new Set(offers?.map((x) => x.textRef)).size).toBe(3)
+    expect(JSON.stringify(offers)).not.toContain('你好')
+    const textRef = offers?.find((x) => x.element === 'old')?.textRef
+    if (!textRef) throw Error('missing insertion')
+    return {
+      action: 'type',
+      interaction: 'background',
+      target: 'w',
+      observation: 'o',
+      element: 'old',
+      textRef,
+    } as const
+  }
+  for (const patch of [{ element: 'body' }, { target: 'w2' }, { textRef: 'location' }]) {
+    const request = captureChoices()
+    expect(() => drafts.prepare('write', { ...request, ...patch }, prompt)).toThrow('NO_DRAFT')
+  }
+  const same = captureChoices()
+  expect(() =>
+    drafts.prepare(
+      'write',
+      {
+        action: 'set_value',
+        element: same.element,
+        target: same.target,
+        observation: same.observation,
+        textRef: same.textRef,
+      },
+      prompt,
+    ),
+  ).toThrow('NO_DRAFT')
+  const valid = captureChoices()
+  drafts.prepare('write', valid, prompt)
+  expect(drafts.content('write', valid.textRef)).toBe('你好，世界')
+  drafts.prepare('read', capture, prompt)
+  expect(drafts.offer('read', { ...multi, target: 'w2' })).toBeUndefined()
+  expect(() => drafts.prepare('write', valid, prompt)).toThrow('NO_DRAFT')
+  for (const elements of [
+    [{ ...field, edit: undefined }],
+    [field, { ...field, label: 'Other' }],
+    [{ ...field, label: '密码' }],
+    [
+      { ...field, label: 'Title' },
+      { ...field, element: 'b', label: ' title ' },
+    ],
+    [{ ...field, edit: 'type' as const, textRef: 'loc' }],
+  ]) {
+    drafts.prepare('read', capture, { seq: 1, text: '输入「one\ntwo」' })
+    expect(drafts.offer('read', { ...tree, elements })).toBeUndefined()
+  }
+})
+
+it('publishes the actual visible source version and rejects replacement or recapture', () => {
+  const drafts = macInput()
+  const source = { seq: 1, text: '写一段话', draft: { seq: 3, text: 'hello' } }
+  for (const change of [{ seq: 4, text: 'hello' }, { seq: 3, text: 'other' }, undefined]) {
+    drafts.prepare('read', capture, source)
+    const offer = drafts.offer('read', tree)?.[0]
+    if (!offer) throw Error('missing offer')
+    expect(offer.sourceSeq).toBe(3)
+    const request = {
+      action: 'set_value',
+      target: 'w',
+      observation: 'o',
+      element: 'e',
+      textRef: offer.textRef,
+    } as const
+    if (!change) drafts.prepare('read2', capture, source)
+    expect(() => drafts.prepare('use', request, { ...source, draft: change ?? source.draft })).toThrow(
+      'NO_DRAFT',
+    )
+  }
+})
+
+it('fills the selected second field once and inserts only with fresh caret evidence', () => {
+  const drafts = macInput()
+  const title = { ...field, role: 'AXTextField', label: 'Heading' }
+  const body = { ...field, element: 'body', label: 'Body' }
+  drafts.prepare('capture', capture, prompt)
+  const choices = drafts.offer('capture', { ...tree, elements: [title, body] })
+  const heading = choices?.find((option) => option.element === 'e')
+  const selected = choices?.find((option) => option.element === 'body')
+  if (!heading || !selected) throw Error('missing choices')
+  const write = {
+    action: 'set_value',
+    target: tree.target,
+    observation: tree.observation,
+    element: selected.element,
+    textRef: selected.textRef,
+  } as const
+  drafts.prepare('fill', write, prompt)
+  expect(drafts.content('fill', write.textRef)).toBe('你好，世界')
+  expect(() => drafts.content('fill', heading.textRef)).toThrow('NO_DRAFT')
+  expect(() => drafts.prepare('reuse', { ...write, element: 'e', textRef: heading.textRef }, prompt)).toThrow(
+    'NO_DRAFT',
+  )
+
+  const next = { seq: 7, text: '输入「🥑」' }
+  drafts.prepare('read2', capture, next)
+  const after = {
+    ...tree,
+    observation: 'fresh',
+    elements: [title, { ...body, element: 'new', textRef: 'loc', edit: 'type' as const }],
+  }
+  const insert = drafts.offer('read2', after)?.find((option) => option.element === 'new')
+  if (!insert) throw Error('missing caret')
+  drafts.prepare(
+    'insert',
+    {
+      action: 'type',
+      interaction: 'background',
+      target: 'w',
+      observation: 'fresh',
+      element: insert.element,
+      textRef: insert.textRef,
+    },
+    next,
+  )
+  expect(drafts.content('insert', insert.textRef)).toBe('🥑')
+  drafts.clear()
+  expect(() => drafts.content('insert', insert.textRef)).toThrow('NO_DRAFT')
 })

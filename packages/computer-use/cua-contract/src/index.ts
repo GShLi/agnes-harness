@@ -451,6 +451,7 @@ export type Tree = TreeCoverage & {
     enabled: boolean
     actions: readonly Ref[]
     textRef?: Ref
+    edit?: 'set_value' | 'type'
   }[]
 }
 export type Pixels = {
