@@ -31,9 +31,22 @@ func document(_ name: String, x: CGFloat) -> (NSWindow, NSTextView, NSTextView) 
   return (window, title, body)
 }
 
-let other = document("Other", x: 460)
+final class Receipts: NSObject {
+  var count: UInt8 = 0
+  @objc func record(_ sender: NSButton) { count += 1 }
+}
+let twins = CommandLine.arguments.contains("--twins")
+let other = document(twins ? "Target" : "Other", x: 460)
 other.2.string = "Protected draft"
 let target = document("Target", x: 70)
+let receipts = [Receipts(), Receipts()]
+if twins {
+  for (window, counter) in zip([target.0, other.0], receipts) {
+    let box = window.contentView?.subviews.compactMap { $0 as? NSButton }.first
+    box?.target = counter
+    box?.action = #selector(Receipts.record)
+  }
+}
 if CommandLine.arguments.contains("--vision") {
   target.0.makeKeyAndOrderFront(nil)
   app.activate()
@@ -66,6 +79,9 @@ DispatchQueue.main.async {
           target.0.makeKeyAndOrderFront(nil)
           target.0.makeFirstResponder(target.2)
           app.activate()
+        case 7:
+          FileHandle.standardOutput.write(Data(receipts.map(\.count)))
+          return
         case 5:
           other.0.setFrameOrigin(target.0.frame.origin)
           other.0.orderFront(nil)

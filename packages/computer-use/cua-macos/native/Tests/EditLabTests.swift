@@ -49,6 +49,7 @@ final class EditLabTests: XCTestCase {
     let events = Pipe()
     child.executableURL = executable
     if vision { child.arguments = ["--vision"] }
+    if pointer { child.arguments = ["--vision", "--twins"] }
     child.standardInput = commands
     child.standardOutput = events
     try child.run()
@@ -77,7 +78,14 @@ final class EditLabTests: XCTestCase {
     let windows = try XCTUnwrap(list["windows"] as? [Object])
     XCTAssertEqual(windows.count, 2)
     func capture(_ label: String) throws -> Observation {
-      let target = try XCTUnwrap(windows.first { $0["label"] as? String == label }).string("target")
+      let matches = windows.filter {
+        if pointer {
+          return $0["label"] as? String == "Target" && $0["focused"] as? Bool == (label == "Target")
+        }
+        return $0["label"] as? String == label
+      }
+      XCTAssertEqual(matches.count, 1)
+      let target = try XCTUnwrap(matches.first).string("target")
       _ = try desktop.observe(
         ["action": "capture", "mode": "ax", "target": target], 1, ["ax"], 1, "lab")
       let obs = try XCTUnwrap(desktop.observations[target])
@@ -142,7 +150,7 @@ final class EditLabTests: XCTestCase {
             let result = try desktop.executeGuarded(payload, "lab", "connection", action, arbiter: arbiter)
             XCTAssertEqual(result["code"] as? String, "OK")
             XCTAssertEqual(result["cleanup"] as? String, "clear")
-            if pointer {
+            if pointer && result["mechanism"] as? String == "CGEventToPid" {
               let evidence = try result.object("pointer")
               XCTAssertEqual(evidence["systemPointerMoved"] as? Bool, false)
               XCTAssertEqual(evidence["focusChanged"] as? Bool, false)
@@ -157,14 +165,60 @@ final class EditLabTests: XCTestCase {
 
     if pointer {
       try XCTSkipUnless(CGPreflightPostEventAccess() && CGPreflightListenEventAccess())
+      let arbiter = try InputArbiter(access)
+      func checkbox(_ obs: Observation) throws -> ElementState {
+        try XCTUnwrap(obs.elements.first { $0.control.role == kAXCheckBoxRole })
+      }
+      func receipts(_ first: UInt8, _ second: UInt8) throws {
+        try commands.fileHandleForWriting.write(contentsOf: Data([7]))
+        try expectEvent(first)
+        try expectEvent(second)
+      }
+      let peer = try capture("Other")
+      let sibling = try checkbox(peer)
       let original = try capture("Target")
+      let option = try checkbox(original)
+      let rows = desktop.pointerRows(original, reason: nil).filter { $0["canExecute"] as? Bool == true }
+      XCTAssertEqual(rows.count, 1)
+      XCTAssertEqual(rows.first?["mechanism"] as? String, kAXPressAction)
+      XCTAssertEqual(rows.first?["way"] as? String, "focus")
+      XCTAssertEqual(rows.first?["elements"] as? [String], [option.id])
       let click: Object = ["action":"click", "interaction":"focus", "button":"left",
                            "count":1, "target":original.target, "observation":original.id,
                            "element":try field(original).id]
       XCTAssertThrowsError(try PointerPlan(click, original), "PID has two receivers")
+      let fields: Object = ["interaction": "focus", "count": 1, "button": "left"]
+      XCTAssertThrowsError(try prepare(original, sibling, "click", fields: fields, arbiter: arbiter))
+      XCTAssertThrowsError(try prepare(peer, sibling, "click", fields: fields, arbiter: arbiter))
+      let expired = try prepare(original, option, "click", fields: fields, arbiter: arbiter)
+      _ = try desktop.observe(["action": "wait", "target": original.target, "after": original.id,
+        "timeoutMs": 10], 1, ["ax"], 1, "lab")
+      XCTAssertNil(desktop.plans[try expired.string("planId")])
+      XCTAssertThrowsError(try prepare(original, option, "click", fields: fields, arbiter: arbiter))
+      let current = try capture("Target")
+      let plan = try prepare(current, checkbox(current), "click", fields: fields, arbiter: arbiter)
+      XCTAssertEqual(plan["way"] as? String, "focus")
+      XCTAssertEqual(plan["mechanism"] as? String, kAXPressAction)
+      try receipts(0, 0)
+      let cursor = try XCTUnwrap(CGEvent(source: nil)?.location)
+      _ = try execute(plan, arbiter: arbiter)
+      XCTAssertTrue(CGEvent(source: nil)?.location == cursor)
+      try receipts(1, 0)
+      let changed = try capture("Target")
+      XCTAssertEqual(changed.context.focus, original.context.focus)
+      XCTAssertEqual(try checkbox(changed).value, option.value == "0" ? "1" : "0")
+      XCTAssertEqual(try checkbox(capture("Other")).value, sibling.value)
+      let bound = try PointerPlan(click.merging(["element": try checkbox(changed).id,
+        "observation": changed.id]) { _, new in new }, changed)
+      try interfere(1)
+      XCTAssertThrowsError(try bound.check(unchanged: true))
+      try interfere(2)
+      try interfere(5)
+      XCTAssertThrowsError(try bound.check(unchanged: true))
+      XCTAssertFalse(desktop.pointerRows(changed, reason: nil).contains { $0["canExecute"] as? Bool == true })
+      try receipts(1, 0)
       try interfere(6)
       RunLoop.current.run(until: Date(timeIntervalSinceNow: 1.2))
-      let arbiter = try InputArbiter(access)
       let target = original.target
       let scopes = ["ax", "som", "readPixels", "publishModel"]
       let som: Object = ["action":"capture", "mode":"som", "target":target]

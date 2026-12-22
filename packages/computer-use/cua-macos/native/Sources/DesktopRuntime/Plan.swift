@@ -18,7 +18,7 @@ struct DevicePlan {
   let scroll: ScrollTarget?
   let keyboard: KeyboardPlan?
   var pointer: PointerPlan? = nil
-  var way: String { action == "paste" || mechanism == "CGEventToPid" ? "focus" : "background" }
+  var way: String { action == "paste" || pointer != nil || mechanism == "CGEventToPid" ? "focus" : "background" }
 
   var submission: Submission? {
     guard pointer == nil, let draft = observation.submission, draft.element.id == request["element"] as? String,
@@ -111,6 +111,7 @@ extension Desktop {
       }
     }
     let pointer = try directed ? PointerPlan(r, obs) : nil
+    if pointer?.receiver.usesAX == true { mechanism = kAXPressAction }
     let el = try pointer?.start.element ?? obs.element(r)
     var keyboard: KeyboardPlan?
     var creation: NewDocument?
@@ -394,7 +395,7 @@ extension Desktop {
     }
     let verified = try access.dispatch(
       lease, epoch: plan.epoch, action: actionID, activity: activity, body: send)
-    if plan.action == "paste" || plan.mechanism == "CGEventToPid" {
+    if plan.action == "paste" || plan.pointer != nil || plan.mechanism == "CGEventToPid" {
       if keyResult == .refused {
         return plan.action == "paste" ? stopped("UNAVAILABLE", "stop") : stopped("STALE_TARGET", "reobserve")
       }
@@ -422,7 +423,7 @@ extension Desktop {
       "effect": confirmed ? "confirmed" : "unknown",
       "business": "not_applicable", "cleanup": "clear", "next": confirmed ? "continue" : "verify",
     ]
-    if plan.pointer != nil { result["pointer"] = evidence.row }
+    if plan.pointer != nil && plan.mechanism == "CGEventToPid" { result["pointer"] = evidence.row }
     return result
   }
 }
