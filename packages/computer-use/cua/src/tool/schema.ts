@@ -189,6 +189,8 @@ export function macActions(view: View = 'text') {
     'set_value',
     'select_text',
     'handoff',
+    'wait',
+    'show_window',
   ] as const
   return Type.Union([
     closed({ action: Type.Literal('list_apps') }),
@@ -210,14 +212,8 @@ export function macActions(view: View = 'text') {
     ...supported.flatMap((action) =>
       shared[action].map((fields) => closed({ action: Type.Literal(action), ...fields })),
     ),
-    closed({ action: Type.Literal('show_window'), ...target }),
+    closed({ action: Type.Literal('launch_app'), app: ref, newInstance: Type.Literal(true), ...background }),
     closed({ action: Type.Literal('focus_app'), ...target }),
-    closed({
-      action: Type.Literal('wait'),
-      ...target,
-      ...wait,
-      condition: Type.Optional(Type.Literal('tree')),
-    }),
     closed({
       action: Type.Literal('click'),
       ...element,

@@ -174,6 +174,7 @@ export type Receipt = {
     target: Ref
     focusChanged: boolean | 'unknown'
     onCurrentSpace: boolean | 'unknown'
+    receiverFocused?: boolean | 'unknown'
     actualEffects?: readonly ('focus_app' | 'show_window')[]
   }
   dispatch: 'not_sent' | 'may_have_sent' | 'sent'
@@ -478,6 +479,7 @@ export type WindowRow = {
   visibility: string
   onCurrentSpace: boolean | 'unknown'
   focused: boolean | 'unknown'
+  receiverFocused?: boolean | 'unknown'
   geometryRevision: number
 }
 export type ActionRow = { actionRef: Ref; name: string; schemaRevision: Ref; risk: Risk }

@@ -612,7 +612,18 @@ if (process.isMainFrame && location.origin === trustedOrigin && process.argv.inc
       always.remove()
       const app = choices[0]
       bundle.textContent = app.name + ' · ' + app.bundle
-      if (card.reason === 'launch') {
+      if (card.reason === 'launch' && card.newInstance === true) {
+        title.textContent = t(
+          '启动“' + app.name + '”的新实例吗？',
+          'Start a new instance of ' + app.name + '?',
+        )
+        scope.textContent = t(
+          '仅允许本次在后台启动一个独立的新实例。应用可能显示新窗口。',
+          'Allow one separate instance to start in the background. The app may show a new window.',
+        )
+        note.textContent = ''
+        allow.textContent = t('仅启动一个新实例', 'Start one new instance')
+      } else if (card.reason === 'launch') {
         title.textContent = t('打开“' + app.name + '”吗？', 'Open ' + app.name + '?')
         scope.textContent = t(
           '仅本次允许启动，应用可能显示窗口。',

@@ -152,7 +152,9 @@ export async function write(
   const request = p.request as WriteOp
   const { action } = request
   const { plan, subject } = review
-  const windowPlan = plan.basis.kind === 'window' && (action === 'focus_app' || action === 'show_window')
+  const windowPlan =
+    (plan.basis.kind === 'window' || plan.basis.kind === 'instance') &&
+    (action === 'focus_app' || action === 'show_window')
   const { actionId, effectId, operationId, subjectRevision, cancelEpoch } = commit
   const content =
     'textRef' in request && action !== 'select_text'

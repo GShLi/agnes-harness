@@ -16,6 +16,7 @@ import { chooseHandoff, type HandoffViewer, parkMacSession, waitForMacExit } fro
 import { macHistoryPorts, samePrincipal } from './mac-history.js'
 import { macInput, macWriteGuard } from './mac-input.js'
 import { type MacPayload, macArchitecture } from './mac-install.js'
+import { macLaunch } from './mac-launch.js'
 import { macOutbox } from './mac-outbox.js'
 import { macPublication } from './mac-publication.js'
 import { macVision } from './mac-vision.js'
@@ -208,6 +209,11 @@ function createRow(
         touch()
         if (r.action === 'handoff' && !active.desktop) return { kind: 'deny', code: 'DEVICE_UNAVAILABLE' }
         if (r.action === 'capture') active.retireFrame(r.target)
+        if (r.action === 'wait' && (r.condition === 'pixels' || r.source === 'pixels')) {
+          if (!id.imageInput || !active.desktop) return { kind: 'deny', code: 'DEVICE_UNAVAILABLE' }
+          if (!(await active.allowPixelWait(id.toolUseId, signal)))
+            return { kind: 'deny', code: 'ACCESS_CANCELLED' }
+        }
         if (r.action === 'capture' && r.mode !== 'ax') {
           // Even a cancelled recapture retires the previous AX choices.
           active.drafts.clear()
@@ -230,7 +236,9 @@ function createRow(
           return { kind: 'deny', code: 'VERIFY_REQUIRED' }
         if (r.action === 'capabilities' || r.action === 'handoff' || ('frame' in r && 'target' in r))
           active.describe(id, r.target, source.seq, 'frame' in r)
-        const launch = r.action === 'get_app' && r.ensureRunning && active.installation(r.app)
+        const launch =
+          (r.action === 'get_app' && r.ensureRunning && active.installation(r.app)) ||
+          (r.action === 'launch_app' && active.canLaunch(r.app))
         if (launch && !writes.prepare(id.session, source.seq, id.toolUseId))
           return { kind: 'deny', code: 'VERIFY_REQUIRED' }
         const decision = await active.review.prepare(id, input, signal)
@@ -274,7 +282,8 @@ function createRow(
             if (request.action === 'capture' && request.mode !== 'ax')
               session.bindImage(toolUseId, imageInput)
             const launch =
-              request.action === 'get_app' && request.ensureRunning && session.installation(request.app)
+              (request.action === 'get_app' && request.ensureRunning && session.installation(request.app)) ||
+              request.action === 'launch_app'
             // A retired observation cannot reach dispatch or create an uncertain write.
             if ('observation' in request || 'frame' in request) session.checkObservation(toolUseId)
             const finish =
@@ -285,7 +294,7 @@ function createRow(
             const result = value as Result
             if (request.action === 'capabilities' && !result.ok) drafts.clear()
             if (
-              (request.action === 'show_window' || request.action === 'focus_app') &&
+              (launch || request.action === 'show_window' || request.action === 'focus_app') &&
               result.phase === 'write' &&
               result.receipt.dispatch !== 'not_sent'
             ) {
@@ -328,6 +337,11 @@ function createRow(
             busy = false
             session.clearImage()
             if (session.summary) await drain()
+            if (request.action === 'wait' && request.condition && request.condition !== 'tree') {
+              if (['state', 'focus', 'windows'].includes(request.condition)) session.invalidateWindows()
+              else if (request.target) session.retireFrame(request.target)
+              drafts.clear()
+            }
             if (request.action === 'set_value' || request.action === 'type' || request.action === 'paste')
               drafts.clear()
           }
@@ -384,6 +398,8 @@ async function connect(scope: Scope, signal: AbortSignal) {
   const current = () => live && scope.current() && (!route || route.current())
   const allowed = (value: string) => current() && app === value
   let stopped = false
+  let strong = false
+  const canLaunch = (value: string) => !!desktop && strong && allowed(value)
   const installation = (value: string) => !!desktop && stopped && allowed(value)
   const clipboard = () => !!desktop && current() && desktop.clipboard?.() === true
   const drafts = macInput(clipboard)
@@ -455,9 +471,11 @@ async function connect(scope: Scope, signal: AbortSignal) {
     content: (call, ref) => drafts.content(call.toolUseId, ref),
     ordinary: (_, r, value) =>
       allowed(value) &&
-      (r.action === 'get_app'
-        ? r.ensureRunning && installation(value)
-        : controls.some((action) => action === r.action)),
+      (r.action === 'launch_app'
+        ? canLaunch(value)
+        : r.action === 'get_app'
+          ? r.ensureRunning && installation(value)
+          : controls.some((action) => action === r.action)),
     ports: {
       async readGrant(call, identity) {
         if (call.session !== owner.session || !allowed(identity)) return { access: 'denied', revision: 0 }
@@ -549,6 +567,15 @@ async function connect(scope: Scope, signal: AbortSignal) {
       current,
       readable,
     )
+    const launch = macLaunch(conn, () => lane, desktop, bindings, {
+      allowed,
+      installation,
+      canLaunch,
+      current,
+      launched() {
+        stopped = false
+      },
+    })
     const runtime = createRuntime(
       {
         ...outbox.wrap(bindings.ports),
@@ -595,28 +622,12 @@ async function connect(scope: Scope, signal: AbortSignal) {
           if ('apps' in data && data.apps.length) {
             check(data.apps.length === 1 && data.apps[0]?.app && (!app || data.apps[0].app === app))
             app = data.apps[0].app
+            strong = data.apps[0].identityStrength === 'strong'
             stopped = !data.apps[0].running && data.apps[0].identityStrength === 'strong'
           }
           return data
         },
-        async readback(call, request, receipt, signal) {
-          if (request.action !== 'get_app') return bindings.ports.readback(call, request, receipt, signal)
-          const facts = bindings.facts(call, request)
-          check(
-            lane &&
-              installation(request.app) &&
-              facts.operationId === receipt.operationId &&
-              receipt.code === 'OK' &&
-              receipt.effect === 'confirmed' &&
-              receipt.dispatch === 'sent' &&
-              receipt.mechanism === 'NSWorkspace',
-          )
-          const raw = await select(call, request.app, lane, signal)
-          const data = await bindings.ports.publish(call, raw, 1, signal)
-          check('instance' in data && data.instance && data.started === false)
-          stopped = false
-          return { ...data, started: true }
-        },
+        readback: launch.readback,
       },
       {
         ...conn,
@@ -631,23 +642,6 @@ async function connect(scope: Scope, signal: AbortSignal) {
         },
       },
     )
-    function select(call: Call, app: string, lease: Lease, signal: AbortSignal) {
-      const request = { action: 'get_app', app, ensureRunning: false, interaction: 'background' } as const
-      const { operationId, argumentDigest, targetDigest, readModes } = bindings.facts(call, request)
-      return conn.read(
-        {
-          request,
-          lease,
-          grantRevision: 1,
-          cancelEpoch: call.cancelEpoch,
-          operationId,
-          argumentDigest,
-          targetDigest,
-          scopes: readModes,
-        },
-        signal,
-      )
-    }
     const { view, snapshot } = macPublication(origin, origin.mountIdentity, instanceId, owner)
     const review = createDesktopAdmission({
       pairedMac: true,
@@ -664,29 +658,13 @@ async function connect(scope: Scope, signal: AbortSignal) {
           }
         },
         async prepare(call, request, signal) {
-          if (request.action !== 'get_app' || !request.ensureRunning) {
+          if (request.action !== 'launch_app' && (request.action !== 'get_app' || !request.ensureRunning)) {
             const ready = await runtime.prepare(call, request, signal)
             if (!sampleReview && ready.kind === 'write' && ready.approval === 'outward_once')
               return { kind: 'deny', code: 'PAIRING_REQUIRED' }
             return ready
           }
-          if (!allowed(request.app) || !lane) return { kind: 'deny', code: 'STALE_TARGET' }
-          // A live process is always selected by a read. Never convert a
-          // failure of that read into permission to open a different process.
-          if (!installation(request.app))
-            return runtime.prepare(call, { ...request, ensureRunning: false }, signal)
-          check(desktop)
-          try {
-            await select(call, request.app, lane, signal)
-            return { kind: 'deny', code: 'STALE_TARGET' }
-          } catch (error) {
-            if (!(error instanceof Error && error.message === 'NOT_RUNNING'))
-              return { kind: 'deny', code: 'STALE_TARGET' }
-          }
-          const { operationId } = bindings.facts(call, request)
-          if (!(await desktop.launch(operationId, signal)) || !current())
-            return { kind: 'deny', code: 'DENIED' }
-          return runtime.prepare(call, request, signal)
+          return launch.prepare(runtime, call, request, signal)
         },
       },
       bind(next) {
@@ -719,19 +697,21 @@ async function connect(scope: Scope, signal: AbortSignal) {
                 ? '对已聚焦窗口执行一次指针操作，可能改变选区或控件状态'
                 : r.plan.mechanism === 'already_satisfied'
                   ? '仅复核当前窗口状态，不执行恢复或激活'
-                  : r.subject.effects.includes('get_app')
-                    ? '打开已选择的应用'
-                    : r.subject.effects.includes('show_window')
-                      ? '在后台恢复选中窗口'
-                      : r.subject.effects.includes('focus_app')
-                        ? '将选中窗口切换到前台'
-                        : r.subject.effects.includes('key')
-                          ? r.plan.mechanism === 'AXSelectedTextRange'
-                            ? '全选已聚焦编辑区的文字'
-                            : r.plan.mechanism === 'CGEventToPid'
-                              ? '在前台编辑区移动光标或扩展选区'
-                              : '在选中窗口新建文档'
-                          : '操作选中窗口的控件，可能新建文档或切换选项') +
+                  : r.subject.effects.includes('launch_app')
+                    ? '在后台请求独立新实例'
+                    : r.subject.effects.includes('get_app')
+                      ? '打开已选择的应用'
+                      : r.subject.effects.includes('show_window')
+                        ? '在后台恢复选中窗口'
+                        : r.subject.effects.includes('focus_app')
+                          ? '将选中窗口切换到前台'
+                          : r.subject.effects.includes('key')
+                            ? r.plan.mechanism === 'AXSelectedTextRange'
+                              ? '全选已聚焦编辑区的文字'
+                              : r.plan.mechanism === 'CGEventToPid'
+                                ? '在前台编辑区移动光标或扩展选区'
+                                : '在选中窗口新建文档'
+                            : '操作选中窗口的控件，可能新建文档或切换选项') +
               '，仅此次操作。'
             : `Mac · ${r.subject.effects.join(' ')} · 仅允许本次操作。请在本机确认目标与内容。`,
     })
@@ -748,6 +728,8 @@ async function connect(scope: Scope, signal: AbortSignal) {
       retireFrame: bindings.retireFrame,
       checkObservation: bindings.checkObservation,
       installation,
+      canLaunch,
+      allowPixelWait: vision.allowPixelWait,
       drafts,
       clearImage: vision.clearImage,
       allowImage: vision.allowImage,

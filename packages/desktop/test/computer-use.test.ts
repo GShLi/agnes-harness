@@ -441,6 +441,53 @@ it('binds saved approvals to verified identities, mode and actor, and rejects la
   expect(await open().authorize(request('next'), signal)).toEqual({ error: 'ACCESS_CANCELLED' })
 })
 
+it.each(['wrong selection', 'cancel', 'abort', 'session change'])(
+  'refuses reuse of a new instance request after %s',
+  async (reason) => {
+    const dir = mkdtempSync(join(tmpdir(), 'agh-instance-'))
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
+    const controller = new AbortController()
+    let visible = true
+    const ask = vi.fn(async (card: { reason?: string }) => {
+      if (!card.reason) return { index: 0, term: 'session' }
+      if (reason === 'abort') controller.abort()
+      if (reason === 'session change') visible = false
+      return { index: reason === 'wrong selection' ? 1 : 0, term: reason === 'cancel' ? 'cancel' : 'once' }
+    })
+    const access = computerAccess(
+      dir,
+      {},
+      () => {},
+      ask,
+      () => visible,
+    )
+    const selection = await access.authorize(
+      {
+        actor: 'fixture',
+        session: 'session',
+        query: 'Editor',
+        offer: JSON.stringify({
+          protocol: 3,
+          challenge: 'a'.repeat(64),
+          newInstance: true,
+          apps: [
+            { name: 'Editor', bundle: 'org.editor', identity: 'b'.repeat(64), strong: true, running: true },
+          ],
+        }),
+      },
+      controller.signal,
+    )
+    selection.commit()
+    const request = () => selection.openOnce('c'.repeat(64), true)
+    if (reason === 'abort' || reason === 'session change') await expect(request()).rejects.toThrow()
+    else expect(await request()).toEqual({ error: 'ACCESS_CANCELLED' })
+    expect(ask.mock.calls[1]?.[0]).toMatchObject({ reason: 'launch', newInstance: true })
+    visible = true
+    await expect(request()).rejects.toThrow()
+    expect(ask).toHaveBeenCalledTimes(2)
+  },
+)
+
 it('leaves unregistered transports disabled', () => {
   for (const platform of ['linux', 'win32', 'unknown']) expect(computerTransport(platform)).toBeUndefined()
 })

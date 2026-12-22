@@ -64,13 +64,31 @@ enum MacCapability {
 extension Desktop {
   func probe(_ target: String?) throws -> [Object] {
     _ = try process.validate()
+    if let target, let retiredWait, retiredWait.target == target, windows[target] == nil {
+      // The Host re-probes after the read. Only acknowledge retirement,
+      // without republishing an obsolete window or granting a second wait.
+      return [MacCapability.row("wait", "AXWindows", variant: retiredWait.condition,
+        reason: "OBSERVATION_REQUIRED")]
+    }
     var items = ["list_apps", "find_apps", "get_app"].map { MacCapability.row($0, "NSWorkspace") }
     items[2]["ensureRunning"] = false
     items.append(MacCapability.row("list_windows", "AXWindows"))
     let minimized = target.map(minimizedTargets.contains) ?? false
     if let target {
       guard let w = windows[target] else { throw Refusal.stale }
-      try w.checkState(minimized: minimized)
+      do {
+        try w.checkState(minimized: minimized)
+      } catch Refusal.stale {
+        // A resize or minimization may already have happened before the probe.
+        // Only allow comparison. The sample rechecks the original AX object.
+        guard authorizedDesktop, !ownedSample, !windowBaselines(target).isEmpty,
+          w.window.ax.read(kAXTitleAttribute) as? String == w.title
+        else { throw Refusal.stale }
+        if let previous = observations.removeValue(forKey: target) { comparisons[target] = previous }
+        plans.removeAll()
+        windowPlans.removeAll()
+        return windowWaitRows(target)
+      }
     }
     // Do not mistake the single authenticated approval click for a takeover.
     // While a plan is pending, executeGuarded owns the activity comparison.
@@ -81,7 +99,8 @@ extension Desktop {
     let unavailable = target == nil ? "TARGET_REQUIRED" : minimized ? "WINDOW_MINIMIZED" : nil
     if authorizedDesktop && !ownedSample {
       for action in ["show_window", "focus_app"] {
-        let op = target.flatMap { try? windowOperation(action, target: $0) }
+        let op = (target ?? (action == "show_window" ? instance : nil))
+          .flatMap { try? windowOperation(action, target: $0) }
         items.append(
           MacCapability.row(
             action, op?.rawValue ?? "unavailable",
@@ -122,6 +141,27 @@ extension Desktop {
         "wait", "AXTree", variant: "tree",
         reason: baseline?.elements.isEmpty == false ? unavailable : missing,
         observation: baseline?.id))
+    if authorizedDesktop && !ownedSample {
+      let snapshot = windowSnapshot.flatMap { $0.expires > .now ? $0 : nil }
+      func waitRow(_ variant: String, _ mechanism: String, _ after: String?, _ reason: String? = nil) {
+        items.append(MacCapability.row("wait", mechanism, variant: variant,
+          reason: reason ?? (after == nil ? "OBSERVATION_REQUIRED" : nil), observation: after))
+      }
+      if let target {
+        items += windowWaitRows(target)
+        waitRow("stable_tree", "AXTree", baseline?.complete == true && baseline?.elements.isEmpty == false
+          && baseline?.context.focus != nil && baseline?.context.window != nil ? baseline?.id : nil, unavailable)
+        let pixel = pixelBaselines[target]
+        let bound = pixel != nil && pixel?.observation == baseline?.id && baseline?.visual != nil
+        let full = captures.filter { $0 + .seconds(3600) > .now }.count > 118
+        for variant in ["pixels", "stable_pixels"] {
+          waitRow(variant, "SCWindow", bound ? baseline?.id : nil,
+            unavailable ?? (full ? "RATE_LIMIT" : nil))
+        }
+      } else {
+        waitRow("windows", "AXWindows", snapshot?.id)
+      }
+    }
     let controls = obs?.capableElements(activity: access.activity) ?? [:]
     let routes = Self.writes.merging([
       "list_actions": "AXActions", "get_action_schema": "AXActions",

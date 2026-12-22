@@ -49,6 +49,9 @@ final class Desktop {
   let access: SessionFence
   let key: SymmetricKey
   var windows = [String: WindowIdentity]()
+  var windowSnapshot: WindowSnapshot?
+  var retiredWait: (target: String, condition: String)?
+  var pixelBaselines = [String: PixelBaseline]()
   var minimizedTargets = Set<String>()
   var comparisons = [String: Observation]()
   var observations = [String: Observation]()
@@ -109,7 +112,9 @@ final class Desktop {
       return ["instance": instance, "started": false, "needsWindow": try process.windows().isEmpty]
     case "list_windows":
       if tracksObservations { try access.observeActivity(access.activity) }
-      return try listWindows(r, deadline: deadline, check: check)
+      retiredWait = nil
+      return try listWindows(
+        r, deadline: deadline, remember: { windowSnapshot = $0 }, check: check)
     default: throw Refusal.forbidden
     }
   }
@@ -118,8 +123,28 @@ final class Desktop {
     -> Reply
   {
     let action = try r.string("action")
-    let target = try r.string("target")
     try access.check(lease, epoch)
+    if action == "wait" {
+      let request = try WindowWait(r)
+      switch request.condition {
+      case .windows, .state, .focus:
+        let snapshot = request.condition == .windows ? windowSnapshot
+          : windowBaselines(request.binding).first { $0.id == request.after }
+        guard scopes == ["ax"], let snapshot else { throw Refusal.stale }
+        let data = try snapshot.wait(request, desktop: self, lease: lease, epoch: epoch)
+        if request.condition != .windows {
+          retiredWait = (request.binding, request.condition.rawValue)
+        }
+        return Reply(payload: ["data": data])
+      case .stable, .pixels:
+        let data = try waitForObservation(
+          request, grant: grant, scopes: scopes, epoch: epoch, lease: lease,
+          pixels: pixelBaselines[request.binding])
+        return Reply(payload: ["data": data])
+      case .tree: break
+      }
+    }
+    let target = try r.string("target")
     // A private history frame records the reviewed observation. It must not replace
     // or retire it between prepare and execute. Ordinary recaptures retire it even on failure.
     let history = scopes.contains("historyScreenshots")
@@ -129,6 +154,7 @@ final class Desktop {
       if tracksObservations { try access.observeActivity(access.activity) }
       observations[target] = nil
       comparisons[target] = nil
+      pixelBaselines[target] = nil
     }
     guard let identity = windows[target], !minimizedTargets.contains(target) else {
       throw Refusal.stale
@@ -406,7 +432,14 @@ final class Desktop {
       let visual = FrameBinding(
         window: frame.window, geometry: geometry, regions: frame.regions, focus: focus,
         thumbnail: frame.thumbnail, inspection: inspection)
-      if !history { obs.visual = visual }
+      if !history {
+        obs.visual = visual
+        if authorizedDesktop && !ownedSample {
+          pixelBaselines[target] = try PixelBaseline(
+            observation: obs.id, frame: frame,
+            maxEdge: r["maxEdge"] == nil ? 1456 : try r.number("maxEdge"), numbered: mode == "som")
+        }
+      }
       if mode == "som" {
         if let sampleMark {
           result["marks"] = [["number": 1, "element": sampleMark]]
@@ -452,7 +485,10 @@ final class Desktop {
       try demand(
         context.focus == focus.element && focus.element.read(kAXFocusedAttribute) as? Bool == true)
     }
-    if !history { observations[target] = obs }
+    if !history {
+      obs.windowBaseline = capturedWindow(obs)
+      observations[target] = obs
+    }
     return Reply(payload: payload, image: frame?.png, grant: grant)
   }
 }

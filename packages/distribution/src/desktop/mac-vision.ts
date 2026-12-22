@@ -64,6 +64,13 @@ export function macVision(
 
   async function read(conn: Connection, op: Operation, signal: AbortSignal) {
     const r = op.request
+    if (r.action === 'wait' && (r.condition === 'pixels' || r.source === 'pixels')) {
+      check(imageOwner && desktop && readable() && current())
+      // Reserve both permitted attempts up front, even if the first one fails.
+      history.reserve(owner)
+      history.reserve(owner)
+      return conn.read(op, signal)
+    }
     if (r.action !== 'capture' || r.mode === 'ax') return conn.read(op, signal)
     signal.throwIfAborted()
     check(desktop && readable())
@@ -193,6 +200,17 @@ export function macVision(
     publishImage,
     read,
     clearImage,
+    async allowPixelWait(toolUseId: string, signal: AbortSignal) {
+      clearImage()
+      // The Desktop's existing consent permits exactly one masked read.
+      // Collect one per sample. No publishModel scope or image sink is used.
+      for (let i = 0; i < 2; i++) {
+        if (!desktop || !readable() || !(await desktop.confirm('readPixels', signal)) || !current())
+          return false
+      }
+      imageOwner = toolUseId
+      return true
+    },
     async allowImage(toolUseId: string, signal: AbortSignal) {
       clearImage()
       if (

@@ -68,14 +68,7 @@ const world = workspace()
 const inputs = vectors(world)
 // §7 phase B is gated per capability. A newly enabled action still runs
 // the same checks without changing a platform-specific action count.
-const gated = new Set<Action>([
-  'launch_app',
-  'get_action_schema',
-  'perform_action',
-  'select_text',
-  'mouse_move',
-  'drag',
-])
+const gated = new Set<Action>(['get_action_schema', 'perform_action', 'select_text', 'mouse_move', 'drag'])
 const variants = { capture: 'ax', drag: 'element_element', wait: 'tree' } as const
 
 describe.each(['text', 'vision'] as const)('Mac %s view', (view) => {
@@ -230,10 +223,15 @@ it('returns reasons and limits without promoting blocked or pixel-only capabilit
 it('shares native request vectors with the Mac model and both direct envelopes', () => {
   const data = JSON.parse(
     readFileSync(new URL('../../cua-macos/test/mac-contract.json', import.meta.url), 'utf8'),
-  ) as [string, { action: Action; mode?: string }][]
+  ) as [string, { action: Action; mode?: string; source?: string; condition?: string }][]
   for (const [route, request] of data) {
     for (const view of ['text', 'vision'] as const) {
-      const visible = route !== 'deny' && (view === 'vision' || !request.mode || request.mode === 'ax')
+      const visible =
+        route !== 'deny' &&
+        (view === 'vision' ||
+          ((!request.mode || request.mode === 'ax') &&
+            request.source !== 'pixels' &&
+            request.condition !== 'pixels'))
       expect(Check(macModelSchema(view), { request })).toBe(visible)
       for (const raw of [request, { request }]) {
         expect(Check(macToolSchema(view), raw)).toBe(visible)

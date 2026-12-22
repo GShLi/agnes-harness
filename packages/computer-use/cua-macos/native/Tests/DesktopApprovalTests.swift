@@ -130,8 +130,9 @@
       }
     }
 
-    private func launch(_ intent: DesktopOffer.LaunchIntent, operation: String) throws -> Data {
-      let subject = Data("agh-desktop-launch-v3|\(intent.selection)|\(operation)".utf8)
+    private func launch(_ intent: DesktopOffer.LaunchIntent, operation: String, newInstance: Bool = false) throws -> Data {
+      let purpose = newInstance ? "agh-desktop-instance-v1" : "agh-desktop-launch-v3"
+      let subject = Data("\(purpose)|\(intent.selection)|\(operation)".utf8)
       return try JSONSerialization.data(withJSONObject: [
         "launch": true, "operation": operation,
         "signature": try key.signature(for: subject).base64EncodedString(),
@@ -146,6 +147,10 @@
       let fresh = try DesktopOffer.LaunchIntent(
         verified: reply(DesktopOffer(apps: [installed]), query: "Example"))
       func reject(_ peer: DesktopPeer) { XCTFail("Invalid launch reached Desktop") }
+      let independent = try launch(intent, operation: operation, newInstance: true)
+      XCTAssertThrowsError(try intent.verify(independent, operation: operation, confirm: reject))
+      XCTAssertThrowsError(try intent.verify(bytes, operation: operation, newInstance: true, confirm: reject))
+      XCTAssertNoThrow(try intent.verify(independent, operation: operation, newInstance: true) { _ in })
       XCTAssertThrowsError(try fresh.verify(bytes, operation: operation, confirm: reject))
       XCTAssertThrowsError(try intent.verify(bytes, operation: ref(), confirm: reject))
       XCTAssertThrowsError(try intent.verify(selection, operation: operation, confirm: reject))
@@ -160,8 +165,16 @@
       XCTAssertThrowsError(try DesktopApproval.decision(pipe.fileHandleForReading, timeout: 1))
     }
 
-    // Read only public metadata for a signed system bundle. No launch or AX calls.
     func testDiscoveryAndSelectionNeverConsumeLaunchAndPlanCannotBeReplayed() throws {
+      try checkSingleUse(newInstance: false)
+    }
+
+    func testNewInstanceApprovalExpiresWithoutDispatchOrReplay() throws {
+      try checkSingleUse(newInstance: true)
+    }
+
+    // Read only public metadata for a signed system bundle. No launch or AX calls.
+    private func checkSingleUse(newInstance: Bool) throws {
       let record = try XCTUnwrap(
         DesktopInstallation.discover(limit: 255, active: [], domains: [.system]).first {
           NSRunningApplication.runningApplications(withBundleIdentifier: $0.app.bundle).isEmpty
@@ -173,7 +186,7 @@
       let intent = try DesktopOffer.LaunchIntent(verified: selection)
       let pipe = Pipe()
       let pending = DesktopLaunch(record, intent: intent, pipe: pipe.fileHandleForReading)
-      XCTAssertEqual(pending.probe().last?["canRequest"] as? Bool, false)
+      XCTAssertEqual(pending.probe().first(where: { $0["ensureRunning"] as? Bool == true })?["canRequest"] as? Bool, false)
       let row = try pending.discover(["action": "find_apps", "query": query])
       let apps = try XCTUnwrap(row["apps"] as? [Object])
       XCTAssertEqual(apps.count, 1)
@@ -186,8 +199,12 @@
       XCTAssertThrowsError(try pending.discover(request))
       let operation = ref()
       let basis: Object = ["kind": "installation", "identity": pending.app, "catalogRevision": 1]
+      let action = newInstance ? "launch_app" : "get_app"
+      let explicit: Object = [
+        "action": action, "app": pending.app, "interaction": "background", "newInstance": true,
+      ]
       let prepare: Object = [
-        "request": request, "basis": basis, "operationId": operation, "argumentDigest": ref(),
+        "request": newInstance ? explicit : request, "basis": basis, "operationId": operation, "argumentDigest": ref(),
         "targetDigest": ref(),
       ]
       func plan() throws -> Object {
@@ -201,12 +218,13 @@
         XCTAssertTrue($0 is DesktopLaunch.NotRunning)
       }
       try pipe.fileHandleForWriting.write(
-        contentsOf: launch(intent, operation: operation) + Data([10]))
-      XCTAssertEqual(pending.probe().last?["canRequest"] as? Bool, true)
-      XCTAssertEqual(pending.probe().last?["canExecute"] as? Bool, false)
+        contentsOf: launch(intent, operation: operation, newInstance: newInstance) + Data([10]))
+      XCTAssertEqual(pending.probe().first(where: { $0["ensureRunning"] as? Bool == true })?["canRequest"] as? Bool, true)
+      XCTAssertEqual(pending.probe().first(where: { $0["ensureRunning"] as? Bool == true })?["canExecute"] as? Bool, false)
       let ready = try plan()
-      XCTAssertEqual(pending.probe().last?["canExecute"] as? Bool, true)
-      XCTAssertEqual(ready["effects"] as? [String], ["get_app"])
+      let executable = pending.probe().filter { $0["canExecute"] as? Bool == true }
+      XCTAssertTrue(executable.contains { $0["action"] as? String == action })
+      XCTAssertEqual(ready["effects"] as? [String], [action])
       XCTAssertThrowsError(try plan())
       // A genuine token with an expired transport deadline cannot dispatch.
       let secret = SymmetricKey(size: .bits256)
@@ -269,6 +287,173 @@
     }
 
     #if DEBUG
+      // WindowServer can list an opening window before its opacity and bounds settle.
+      // Sample only the original process and window. A timeout never establishes a binding.
+      private func waitForPlacement(
+        pid: pid_t, number: CGWindowID, rect: CGRect,
+        now: () -> ContinuousClock.Instant = { .now },
+        pause: () async throws -> Void = { try await Task.sleep(for: .milliseconds(50)) },
+        sample: () throws -> (hidden: Bool, layers: [WindowLayer])
+      ) async throws -> WindowPlacement? {
+        let deadline = now() + .seconds(1)
+        while now() < deadline {
+          try Task.checkCancellation()
+          let (hidden, layers) = try sample()
+          let placement = WindowPlacement(hidden: hidden, minimized: false, pid: pid,
+            bounds: rect, index: 0, peers: [rect], layers: layers)
+          guard now() < deadline else { break }
+          if placement.id == number { return placement }
+          try await pause()
+        }
+        return nil
+      }
+
+      func testOpeningWindowRequiresCompleteEvidenceBeforeDeadline() async throws {
+        let rect = CGRect(x: 80, y: 80, width: 220, height: 90)
+        func layer(_ id: CGWindowID, alpha: CGFloat = 1) -> WindowLayer {
+          WindowLayer(id: id, pid: 42, bounds: rect, layer: 0, alpha: alpha)
+        }
+        let start = ContinuousClock.now
+        var instant = start
+        let result = try await waitForPlacement(
+          pid: 42, number: 7, rect: rect, now: { instant },
+          pause: { instant += .milliseconds(50) }
+        ) {
+          (false, [layer(7, alpha: instant < start + .milliseconds(400) ? 0.75 : 1)])
+        }
+        XCTAssertEqual(result?.id, 7)
+        XCTAssertEqual(instant, start + .milliseconds(400))
+
+        for layers in [[layer(7), layer(8)], [layer(8)], [layer(7, alpha: 0.75)], []] {
+          instant = start
+          let missing = try await waitForPlacement(
+            pid: 42, number: 7, rect: rect, now: { instant },
+            pause: { instant += .milliseconds(50) }
+          ) { (false, layers) }
+          XCTAssertNil(missing)
+          XCTAssertEqual(instant, start + .seconds(1))
+        }
+        instant = start
+        let late = try await waitForPlacement(pid: 42, number: 7, rect: rect, now: { instant }) {
+          instant += .seconds(1)
+          return (false, [layer(7)])
+        }
+        XCTAssertNil(late)
+      }
+
+      // Exercise the real LaunchServices flags without weakening the signed
+      // catalog. A disposable fixture is deliberately outside that catalog.
+      func testBackgroundLaunchCreatesSeparateLabProcesses() async throws {
+        try await exerciseLaunchLab(singleton: false)
+      }
+
+      func testLaunchLabProhibitsAdditionalInstances() async throws {
+        try await exerciseLaunchLab(singleton: true)
+      }
+
+      private func exerciseLaunchLab(singleton: Bool) async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["AGH_CUA_LAUNCH_LAB"] == "1")
+        let files = FileManager.default
+        let nonce = UUID().uuidString
+        let dir = files.temporaryDirectory.appendingPathComponent(nonce, isDirectory: true)
+        let bundle = dir.appendingPathComponent("LaunchLab.app", isDirectory: true)
+        let contents = bundle.appendingPathComponent("Contents")
+        let executable = contents.appendingPathComponent("MacOS/LaunchLab")
+        let sentinel = dir.appendingPathComponent("live")
+        let id = "ai.agnes.test.launchlab." + nonce
+        try files.createDirectory(
+          at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: dir) }
+        var info: [String: Any] = [
+          "CFBundleIdentifier": id, "CFBundleExecutable": "LaunchLab",
+          "CFBundlePackageType": "APPL", "CFBundleVersion": "1",
+        ]
+        if singleton { info["LSMultipleInstancesProhibited"] = true }
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+          .write(to: contents.appendingPathComponent("Info.plist"))
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+          .deletingLastPathComponent().appendingPathComponent("Fixtures/LaunchLab.swift")
+        let compiler = Process()
+        compiler.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+        compiler.arguments = ["swiftc", source.path, "-o", executable.path]
+        try compiler.run()
+        compiler.waitUntilExit()
+        try demand(compiler.terminationStatus == 0)
+        try Data().write(to: sentinel)
+        let workspace = NSWorkspace.shared
+        let front = try XCTUnwrap(workspace.frontmostApplication)
+        var launched = [NSRunningApplication]()
+        func launch(_ request: DesktopInstallation.Request) async throws -> ProcessRef {
+          let app = try await workspace.openApplication(at: bundle, configuration: request.configuration)
+          launched.append(app)
+          let process = try XCTUnwrap(ProcessRef(app))
+          try demand(process.bundle == id && process.location == bundle.resolvingSymlinksInPath())
+          let report = dir.appendingPathComponent(String(process.pid))
+          let limit = ContinuousClock.now + .seconds(2)
+          while !files.fileExists(atPath: report.path) && .now < limit {
+            try await Task.sleep(for: .milliseconds(30))
+          }
+          let state = try XCTUnwrap(try PropertyListSerialization.propertyList(
+            from: Data(contentsOf: report), format: nil) as? Object)
+          for flag in ["active", "onSpace", "key", "visible"] {
+            XCTAssertEqual(state[flag] as? Bool, flag == "onSpace" || flag == "visible")
+          }
+          let number = try XCTUnwrap(state["window"] as? CGWindowID)
+          let rect = CGRect(x: try XCTUnwrap(state["x"] as? CGFloat),
+            y: try XCTUnwrap(state["y"] as? CGFloat), width: try XCTUnwrap(state["width"] as? CGFloat),
+            height: try XCTUnwrap(state["height"] as? CGFloat))
+          let placement = try await waitForPlacement(pid: process.pid, number: number, rect: rect) {
+            try demand(process.isCurrent && front == workspace.frontmostApplication && !app.isActive)
+            return try (app.isHidden, WindowLayer.current())
+          }
+          let landing = try XCTUnwrap(placement, "WindowServer did not confirm the launched window in time")
+          XCTAssertEqual(landing.id, number)
+          XCTAssertTrue(["visible", "occluded"].contains(landing.state))
+          print("LaunchLab WindowServer placement:", landing.state)
+          try demand(front == workspace.frontmostApplication && !app.isActive)
+          return process
+        }
+        var failure: Error?
+        do {
+          let first = try await launch(.ensureRunning)
+          let dispatched = UInt64(Date().timeIntervalSince1970 * 1_000_000)
+          let original = LaunchReceipt(pid: first.pid, started: first.launched, identity: id)
+          if singleton {
+            let returned = try await launch(.newInstance(selected: first))
+            XCTAssertEqual(returned.pid, first.pid)
+            XCTAssertEqual(returned.launched, first.launched)
+            // The real processes and start times come from LaunchServices.
+            // This unsigned test bundle has only its isolated fixture identity.
+            let received = LaunchReceipt(pid: returned.pid, started: returned.launched, identity: id)
+            XCTAssertThrowsError(try received.verify(
+              expected: id, previous: [first.pid], dispatched: dispatched,
+              current: [received], existing: [original])) {
+              XCTAssertTrue($0 is LaunchReceipt.ExistingInstance)
+            }
+            XCTAssertEqual(NSRunningApplication.runningApplications(withBundleIdentifier: id).count, 1)
+            XCTAssertTrue(first.isCurrent)
+            XCTAssertEqual(front, workspace.frontmostApplication)
+          } else {
+            let second = try await launch(.newInstance(selected: first))
+            let received = LaunchReceipt(pid: second.pid, started: second.launched, identity: id)
+            try received.verify(expected: id, previous: [first.pid], dispatched: dispatched,
+              current: [original, received], existing: [original])
+            XCTAssertNotEqual(first.pid, second.pid)
+            XCTAssertTrue(first.isCurrent && second.isCurrent)
+          }
+          XCTAssertThrowsError(try DesktopInstallation.selectedInstallation(first))
+        } catch {
+          failure = error
+        }
+        try files.removeItem(at: sentinel)
+        let end = ContinuousClock.now + .seconds(10)
+        while launched.contains(where: { !$0.isTerminated }) && .now < end {
+          try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertTrue(launched.allSatisfy(\.isTerminated))
+        if let failure { throw failure }
+      }
+
       // Compare public code metadata only. Never open Notes or inspect its windows.
       func testRunningNotesMatchesTheInstallationOfferedBeforeLaunch() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["AGH_CUA_NOTES_IDENTITY"] == "1")
@@ -341,6 +526,36 @@
         try verify([LaunchReceipt(pid: 12, started: 1235, identity: installed.identity)]))
       XCTAssertThrowsError(
         try verify([LaunchReceipt(pid: 13, started: 1234, identity: installed.identity)]))
+    }
+
+    func testExplicitLaunchRequiresOneAdditionalVerifiedKernelInstance() throws {
+      let config = DesktopInstallation.Request.newInstance(selected: nil).configuration
+      XCTAssertTrue(config.createsNewApplicationInstance)
+      XCTAssertFalse(config.activates || config.promptsUserIfNeeded || config.addsToRecentItems)
+      XCTAssertFalse(config.allowsRunningApplicationSubstitution)
+      XCTAssertFalse(DesktopInstallation.Request.ensureRunning.configuration.createsNewApplicationInstance)
+      let old = LaunchReceipt(pid: 11, started: 90, identity: installed.identity)
+      let new = LaunchReceipt(pid: 12, started: 110, identity: installed.identity)
+      let concurrent = LaunchReceipt(pid: 13, started: 110, identity: installed.identity)
+      func verify(_ opened: LaunchReceipt, _ live: [LaunchReceipt]) throws {
+        try opened.verify(
+          expected: installed.identity, previous: [11, 14], dispatched: 100,
+          current: live, existing: [old])
+      }
+      try verify(new, [new, old])
+      XCTAssertThrowsError(try verify(old, [old])) {
+        XCTAssertTrue($0 is LaunchReceipt.ExistingInstance)
+      }
+      for live in [[new], [old], [new, new], [old, new, concurrent], [old, concurrent]] {
+        XCTAssertThrowsError(try verify(new, live))
+      }
+      for invalid in [
+        LaunchReceipt(pid: 14, started: 110, identity: installed.identity),
+        LaunchReceipt(pid: 12, started: 99, identity: installed.identity),
+        LaunchReceipt(pid: 12, started: 110, identity: running.identity),
+      ] {
+        XCTAssertThrowsError(try verify(invalid, [old, invalid]))
+      }
     }
 
     func testLaunchRequiresUniqueQueryFreshOfferAndTrustedDesktop() throws {
