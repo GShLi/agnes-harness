@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import type { Duplex } from 'node:stream'
 import type { ActionReviewCall } from '@agnes/core'
+import type { HandoffViewer } from './mac-handoff-control.js'
 
 function line(stream: Duplex, signal: AbortSignal): Promise<string> {
   signal.throwIfAborted()
@@ -73,7 +74,46 @@ export function desktopApproval(
     signal.addEventListener('abort', close, { once: true })
     return channel
   }
+  // The viewer lives only on the original, already paired Host socket.
+  // No handoff ID, continuation, grant or session selector crosses the wire.
+  const handoffViewer: HandoffViewer = (scope, source) => {
+    const channel = client
+    if (
+      !live ||
+      !channel ||
+      channel.destroyed ||
+      scope.org !== id.org ||
+      scope.actor !== id.actor ||
+      scope.session !== id.session
+    )
+      throw Error('STALE_HANDOFF')
+    const lifetime = new AbortController()
+    const signal = AbortSignal.any([lifetime.signal, source.revoked])
+    const current = () => !signal.aborted && live && !channel.destroyed
+    const nonce = randomBytes(16).toString('hex')
+    const { revision, state, reason, expiresAt } = source
+    const handoff = { nonce, toolUseId: scope.toolUseId, revision, state, reason, expiresAt }
+    const receive = async () => {
+      signal.throwIfAborted()
+      channel.write(`${JSON.stringify({ handoff })}\n`)
+      const answer = JSON.parse(await line(channel, signal))
+      if (
+        !current() ||
+        answer?.nonce !== nonce ||
+        answer.revision !== revision ||
+        Object.keys(answer).length !== 3
+      )
+        throw Error('STALE_HANDOFF')
+      await source.request(revision, answer.choice)
+    }
+    void receive().catch(() => {
+      lifetime.abort()
+      channel.destroy()
+    })
+    return { lifetime: lifetime.signal, current, dispose: () => lifetime.abort() }
+  }
   return {
+    handoffViewer,
     mode,
     // No application selection or grant. The native peer consumes this
     // challenge before any sample lease opens, on a separate connection.

@@ -303,6 +303,107 @@ if (process.isMainFrame && location.origin === trustedOrigin && process.argv.inc
       true,
     )
   }
+  // A live React tool node supplies a position, never a command. Only the
+  // closed shadow tree receives the platform click and its private IPC id.
+  const handoffs = new Map()
+  ipcRenderer.on('agh:handoff:card', (_, card) => {
+    if (card.closed) return handoffs.get(card.id)?.()
+    if (handoffs.has(card.id)) return
+    const key = JSON.stringify([card.session, card.toolUseId])
+    const deadline = Date.parse(card.expiresAt)
+    const mountBy = Date.now() + 15000
+    let slot,
+      target,
+      root,
+      sent = false
+    const matching = () =>
+      Array.from(document.querySelectorAll('[data-agh-handoff]')).filter(
+        (node) => node.dataset.aghHandoff === key,
+      )
+    const valid = () => {
+      const url = new URL(location.href)
+      return (
+        url.searchParams.get('session') === card.session &&
+        !['remote', 'page', 'settings'].some((k) => url.searchParams.has(k)) &&
+        Date.now() < deadline
+      )
+    }
+    const cleanup = () => {
+      handoffs.delete(card.id)
+      clearInterval(timer)
+      observer.disconnect()
+      root?.replaceChildren()
+      if (slot) delete slot.dataset.aghStatus
+    }
+    function answer(choice) {
+      if (sent || !handoffs.has(card.id)) return
+      sent = true
+      cleanup()
+      ipcRenderer.send('agh:handoff:answer', { id: card.id, revision: card.revision, choice })
+    }
+    function update() {
+      const nodes = matching()
+      if (!valid() || nodes.length > 1 || (slot && slot !== nodes[0])) return answer('cancel')
+      if (!target && Date.now() >= mountBy) return answer('cancel')
+      if (!slot && nodes[0]) {
+        slot = nodes[0]
+        const { state, reason, revision, expiresAt } = card
+        const appName = card.appName
+          .replace(/[\p{C}\p{Zl}\p{Zp}]/gu, '�')
+          .slice(0, 128)
+          .trim()
+        if (!appName) return answer('cancel')
+        slot.dataset.aghStatus = JSON.stringify({ state, reason, revision, expiresAt, appName })
+      }
+      const node = slot?.querySelector('[data-agh-revision="' + card.revision + '"]')
+      if (target && node !== target) return answer('cancel')
+      if (target || !node) return
+      target = node
+      try {
+        root = node.attachShadow({ mode: 'closed' })
+      } catch {
+        return answer('cancel')
+      }
+      const sheet = new CSSStyleSheet()
+      sheet.replaceSync(card.css)
+      root.adoptedStyleSheets = [sheet]
+      const panel = document.createElement('div')
+      panel.className = 'agh-access-card'
+      const footer = document.createElement('footer')
+      const zh = /^zh/i.test(document.documentElement.lang)
+      const paused = card.state === 'paused'
+      const t = (cn, en) => (zh ? cn : en)
+      panel.textContent =
+        t('电脑控制 · ', 'Computer Use · ') + '\u2068' + card.appName.replace(/\p{C}/gu, '�') + '\u2069'
+      const add = (choice, label) => {
+        const button = document.createElement('button')
+        button.type = 'button'
+        button.textContent = label
+        button.addEventListener('click', (event) => {
+          if (!event.isTrusted || !valid() || !target.isConnected || !document.hasFocus()) return
+          update()
+          answer(choice)
+        })
+        footer.append(button)
+      }
+      add('cancel', t('取消任务', 'Cancel task'))
+      if (!paused) add('pause', t('暂停', 'Pause'))
+      add('extend', t('延长 30 分钟', 'Extend 30 min'))
+      if (paused) add('continue', t('继续检查', 'Continue checking'))
+      else add('recheck', t('重新检查', 'Recheck'))
+      panel.append(footer)
+      root.append(panel)
+    }
+    const timer = setInterval(update, 500)
+    const observer = new MutationObserver(update)
+    handoffs.set(card.id, cleanup)
+    observer.observe(document, {
+      subtree: true,
+      childList: true,
+      attributeFilter: ['data-agh-handoff', 'data-agh-revision'],
+    })
+    update()
+  })
   const { contextBridge } = require('electron')
   contextBridge.exposeInMainWorld('aghComputerUse', {
     settings: (action, value) => ipcRenderer.invoke('agh:control:settings', action, value),

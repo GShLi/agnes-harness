@@ -360,6 +360,7 @@ export async function createPackagedHost(
           __AGH_MAC_PAYLOAD__,
           profile.name,
           home,
+          'session',
         )
       : undefined
   return createHost(profile, {

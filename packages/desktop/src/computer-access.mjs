@@ -19,7 +19,7 @@ function save(file, data) {
 
 // Decisions stay in the local owner profile. App names are display only.
 // The daemon and the web page never get the key that signs a helper challenge.
-export function computerAccess(home, storage, settings, ask, visible, changed = () => {}) {
+export function computerAccess(home, storage, settings, ask, visible, changed = () => {}, showHandoff) {
   const file = join(home, 'desktop-access.bin')
   // A running Desktop can endorse a selection only while its socket is live.
   const { privateKey, publicKey: verificationKey } = generateKeyPairSync('ed25519')
@@ -284,6 +284,37 @@ export function computerAccess(home, storage, settings, ask, visible, changed = 
           },
         }
       },
+      async handoff(request) {
+        current()
+        check(
+          committed &&
+            showHandoff &&
+            request.revision > 0 &&
+            Number.isSafeInteger(request.revision) &&
+            typeof request.toolUseId === 'string' &&
+            request.toolUseId.length > 0 &&
+            request.toolUseId.length <= 512 &&
+            typeof request.nonce === 'string' &&
+            /^[a-f0-9]{32}$/.test(request.nonce) &&
+            ['waiting_for_user', 'paused'].includes(request.state) &&
+            ['login', 'verification', 'user_action'].includes(request.reason) &&
+            typeof request.expiresAt === 'string' &&
+            Date.parse(request.expiresAt) > Date.now(),
+        )
+        const { toolUseId, revision, state, reason, expiresAt } = request
+        const choice = await showHandoff(
+          { session, toolUseId, revision, state, reason, expiresAt, appName: name },
+          signal,
+        )
+        current()
+        check(
+          Date.parse(expiresAt) > Date.now() &&
+            (choice === 'cancel' ||
+              choice === 'extend' ||
+              (state === 'paused' ? choice === 'continue' : choice === 'pause' || choice === 'recheck')),
+        )
+        return { choice, revision, nonce: request.nonce }
+      },
       async confirm(reason) {
         check(
           ['login', 'verification', 'user_action', 'readPixels', 'pixels'].includes(reason) &&
@@ -383,6 +414,7 @@ export function computerAccess(home, storage, settings, ask, visible, changed = 
         phase = 'initial',
         confirm,
         historyReceipt,
+        handoff,
         openOnce
       function register(result, accepted) {
         const key = result.challenge
@@ -450,6 +482,25 @@ export function computerAccess(home, storage, settings, ask, visible, changed = 
                 check(current() && (await enabled()) && current())
                 phase = 'live'
                 client.write(`${JSON.stringify({ handoffCheck: nonce })}\n`)
+                return
+              }
+              if (Object.hasOwn(req, 'handoff')) {
+                const view = handoffViews.get(client)
+                const current = () =>
+                  view?.watching &&
+                  !client.destroyed &&
+                  handoffViews.get(client) === view &&
+                  view.generation === generation &&
+                  visible(view.session, true)
+                check(
+                  Object.keys(req).length === 1 && current() && req.handoff.revision > (view.revision ?? 0),
+                )
+                phase = 'handoff'
+                view.revision = req.handoff.revision
+                const answer = await handoff(req.handoff)
+                check(current() && (await enabled()) && current())
+                phase = 'live'
+                client.write(`${JSON.stringify(answer)}\n`)
                 return
               }
               if (req.reason === 'launch') {
@@ -567,6 +618,7 @@ export function computerAccess(home, storage, settings, ask, visible, changed = 
             client.setTimeout(15000)
           })
           openOnce = result.openOnce
+          handoff = result.handoff
           confirm = result.confirm
           historyReceipt = result.historyReceipt
           client.write(JSON.stringify({ ...result, endpoint }) + '\n')

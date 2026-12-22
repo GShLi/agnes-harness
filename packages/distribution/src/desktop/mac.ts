@@ -214,6 +214,11 @@ export async function runMacCommand(command: Command, payload: MacPayload, io: I
   }
 }
 
-export function macNativeAction(payload: MacPayload, profile: string, home: string, viewer?: HandoffViewer) {
+export function macNativeAction(
+  payload: MacPayload,
+  profile: string,
+  home: string,
+  viewer?: HandoffViewer | 'session',
+) {
   return createNativeAction(scopedPayload(payload, { profile, home }), profile, home, viewer)
 }

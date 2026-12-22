@@ -31,7 +31,12 @@ async function unavailable(): Promise<never> {
 
 // One managed resource per verified executable mount. The Host supplies both
 // the package digest and a live grant check, never the optional plugin.
-export function macNativeAction(payload: MacPayload, profile: string, home: string, viewer?: HandoffViewer) {
+export function macNativeAction(
+  payload: MacPayload,
+  profile: string,
+  home: string,
+  viewer?: HandoffViewer | 'session',
+) {
   const rows = new Map<string, ReturnType<typeof createRow>>()
   return (origin: RowOrigin, authority: Authority) => {
     if (
@@ -64,7 +69,7 @@ function createRow(
   authority: Authority,
   generation: string,
   retire: () => void,
-  viewer: HandoffViewer | undefined,
+  viewer: HandoffViewer | 'session' | undefined,
 ) {
   const instanceId = randomUUID()
   const identity = { generation, instanceId, integrity: authority.integrity }
@@ -342,7 +347,7 @@ type Scope = {
   home: string
   query: string
   summary: boolean
-  viewer: HandoffViewer | undefined
+  viewer: HandoffViewer | 'session' | undefined
   writes: ReturnType<typeof macWriteGuard>
   sample: boolean
   current(): boolean
@@ -760,7 +765,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
         vision.clearImage()
         parking = parkMacSession(db, owner, key, AbortSignal.any([signal, parked.signal]), {
           exited,
-          viewer: scope.viewer,
+          viewer: scope.viewer === 'session' ? desktop.handoffViewer : scope.viewer,
           toolUseId,
           release: runtime.close,
           home: scope.home,

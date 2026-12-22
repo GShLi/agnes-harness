@@ -343,7 +343,7 @@ it('enforces byte expiry and disposes failed images without exposing reader erro
   expect(revoke).toHaveBeenCalledTimes(2)
 })
 
-it('drops expired and paused handoff actions and never treats an empty history as denial', async () => {
+it('drops expired and stale handoff actions and never treats an empty history as denial', async () => {
   vi.useFakeTimers()
   const { activity, host, root, click, readiness } = fixture()
   const Activity = activity.component
@@ -373,12 +373,19 @@ it('drops expired and paused handoff actions and never treats an empty history a
   }
   const context = { t, desktopViewer: viewer }
   act(() => root.render(<Activity context={context} card={card} />))
+  expect(host.textContent).not.toContain('Check 3')
+  const running = {
+    ...card,
+    data: { ...card.data, node: { ...card.data.node, status: 'running', resultSeq: undefined } },
+  }
+  act(() => root.render(<Activity context={context} card={running} />))
   expect(host.textContent).toContain('Check 3')
   click('Screenshots')
   expect(host.textContent).toContain('No screenshots')
   expect(host.textContent).not.toContain('not authorized')
   act(() => source.set({ ...snapshot, handoff: { ...handoff, state: 'paused', revision: 4 } }))
   expect(host.textContent).toContain('Paused')
+  expect(host.textContent).toContain('Check 4')
   expect(host.textContent).not.toContain('Check 3')
   act(() => source.set(snapshot))
   expect(host.textContent).not.toContain('Check 3')

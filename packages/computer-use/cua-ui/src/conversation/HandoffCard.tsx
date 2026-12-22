@@ -18,7 +18,7 @@ export function HandoffCard({
     <section aria-live="polite">
       {waiting ? t(handoff.reason, { app: handoff.appName }) : t(handoff.state)}{' '}
       {waiting && t('handoffSafety')}{' '}
-      {waiting &&
+      {(waiting || handoff.state === 'paused') &&
         (interactive && Controls ? (
           <Controls key={handoff.revision} revision={handoff.revision} />
         ) : (

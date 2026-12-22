@@ -23,6 +23,7 @@ export interface DesktopViewer {
   subscribe(listener: () => void): () => void
   getSnapshot(): unknown
   Image: ComponentType<{ phase: Phase; variant: 'thumb' | 'detail'; markers: boolean }>
+  live?: boolean
   supportsMarkers?: boolean
   HandoffControls?: ComponentType<{ revision: number }>
 }
