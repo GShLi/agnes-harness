@@ -318,10 +318,13 @@ export AGH_HOME="$HOME/.agh-mac-cua"
 | --- | --- | --- |
 | `key n` + `["meta"]`，background | 已核实的新建菜单，AXPress | 布局可唯一解析，焦点、菜单和新文档身份均匹配 |
 | `key a` + `["meta"]`，background | 已聚焦且光标折叠的非空多行框，AXSelectedTextRange | 全选同一字段，原文和文档未变 |
+| `key ArrowUp` 或 `ArrowDown`，focus | Desktop 已授权、已在前台的本地文稿，AXSelectedTextRange | 从单一光标移到文首或文末，加 Shift 从光标扩选到对应边界。原窗、文稿、正文和 UTF-16 选区须精确读回 |
 | `key ArrowLeft` 或 `ArrowRight`，focus | Desktop 已获准、已在最前且无遮挡的多行编辑区，CGEventToPid | 方向可用，按放回执匹配，单个字素的移动或选区变化符合预期 |
 | `type`，background | 通过本轮正文引用向同一光标插入，AXSelectedText | 原窗口、字段和文档不变，逐 UTF-16 单元核对正文与插入点 |
 
-方向键的 `modifiers` 仅接受 `[]` 或 `["shift"]`，Shift 仅作为本对事件的标志。可选 `holdMs` 为 1–1000 毫秒，无自动重复。仅在已有定向投递与回执观察权限时尝试，不申请输入监控。先按来源进程和动作随机标记过滤，随后只核对本次按放的方向、原始键码、完整修饰标志和重复位，不读取其他事件的按键内容。输入源必须是稳定的键盘布局，输入法模式、布局变化、受保护字段、提交键、剪贴板快捷键和系统输入均拒绝。不会隐式激活窗口或切换输入源。
+文稿首尾快捷键仅接受 `["meta"]` 或 `["meta","shift"]`（顺序不限），不接受 `holdMs`。只使用当前观察的 focus 选区能力，核对字段和方向，按指定范围写入一次。不会投递原始 Command 事件，也不会回退到系统输入。只接受 AX 文稿属性为无主机名的本地文件 URL、完整控件树、单一可编辑多行区、无提交或歧义控件、已聚焦且无遮挡的窗口。不打开该文件。已有选区、已在目标边界、字素内部光标、布局变化或输入法模式均拒绝。只核实选区范围，不保证扩选的活动端。写后无法核实会暂停后续输入，不重试。
+
+左右方向键的 `modifiers` 仅接受 `[]` 或 `["shift"]`，Shift 仅作为本对事件的标志。可选 `holdMs` 为 1–1000 毫秒，无自动重复。仅在已有定向投递与回执观察权限时尝试，不申请输入监控。先按来源进程和动作随机标记过滤，随后只核对本次按放的方向、原始键码、完整修饰标志和重复位，不读取其他事件的按键内容。输入源必须是稳定的键盘布局，输入法模式、布局变化、受保护字段、提交键、剪贴板快捷键和系统输入均拒绝。不会隐式激活窗口或切换输入源。
 
 探测时先试启同一签名代码的独立监护进程，无法安装目标 PID 的只读监听时不声明可用。执行时重新建立单次匿名通道并在登录会话锁上记录未释放状态。Helper 只负责按下，监护进程只负责一次释放。正常到期、急停、活动变化、撤权、断连、心跳中断或 Helper 被强杀时，监护进程仅在已观察到本次按下、目标进程实例仍在且用户未按住该键时投递抬键。
 
@@ -330,6 +333,7 @@ export AGH_HOME="$HOME/.agh-mac-cua"
 无设备投递的试验可运行 `mise exec -- node tools/toolchain/run.mjs exec swift test --package-path packages/computer-use/cua-macos/native --filter 'KeyboardTests|KeyWatchTests'`。已有授权的隔离测试桌面可运行以下双窗试验。仅在此试验内激活临时 AppKit 窗口，保持鼠标位于窗外并让键盘空闲。
 
 ```sh
+AGH_CUA_NAV_LAB=1 mise exec -- node tools/toolchain/run.mjs exec swift test --package-path packages/computer-use/cua-macos/native --filter EditLabTests.testLocalDocumentNavigation
 AGH_CUA_EDIT_LAB=1 AGH_CUA_KEY_LAB=1 mise exec -- node tools/toolchain/run.mjs exec swift test --package-path packages/computer-use/cua-macos/native --filter EditLabTests
 ```
 

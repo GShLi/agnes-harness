@@ -71,9 +71,26 @@ function supportsKey(c: Capability, r: Extract<Request, { action: 'key' }>) {
   if (c.backend !== 'macos') return true
   if (r.key === 'a' || r.key === 'n') {
     if (r.holdMs !== undefined || r.modifiers.length !== 1 || r.modifiers[0] !== 'meta') return false
+    if (r.key === 'a' && c.way !== 'background') return false
     return r.key === 'n'
       ? c.mechanism === 'AXPress' && c.limits.metaNOnly === 1
       : c.mechanism === 'AXSelectedTextRange' && c.limits.metaAOnly === 1
+  }
+  if (r.key === 'ArrowUp' || r.key === 'ArrowDown') {
+    return (
+      'element' in r &&
+      r.interaction === 'focus' &&
+      r.holdMs === undefined &&
+      c.mechanism === 'AXSelectedTextRange' &&
+      c.way === 'focus' &&
+      c.observation === r.observation &&
+      c.elements?.includes(r.element) === true &&
+      c.limits[r.key] === 1 &&
+      c.limits.meta === 1 &&
+      r.modifiers.includes('meta') &&
+      (r.modifiers.length === 1 ||
+        (r.modifiers.length === 2 && r.modifiers.includes('shift') && c.limits.shift === 1))
+    )
   }
   return (
     (r.key === 'ArrowLeft' || r.key === 'ArrowRight') &&

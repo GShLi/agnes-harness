@@ -1,7 +1,25 @@
 import { randomUUID } from 'node:crypto'
 import { digest } from '@agnes/cua'
-import type { Action, ActionData, Capability, Connection, SystemPermission } from '@agnes/cua-contract'
+import type { Action, ActionData, Capability, Connection, Plan, SystemPermission } from '@agnes/cua-contract'
 import type { macInput } from './mac-input.js'
+
+// Describe only local operations. Outward decisions use the bound outbox preview.
+export function macLocalEffect(
+  effects: readonly string[],
+  { mechanism, way }: Pick<Plan, 'mechanism' | 'way'>,
+) {
+  const key = effects.includes('key')
+  if (mechanism === 'CGEventToPid' && !key) return '对已聚焦窗口执行一次指针操作，可能改变选区或控件状态'
+  if (mechanism === 'already_satisfied') return '仅复核当前窗口状态，不执行恢复或激活'
+  if (effects.includes('launch_app')) return '在后台请求独立新实例'
+  if (effects.includes('get_app')) return '打开已选择的应用'
+  if (effects.includes('show_window')) return '在后台恢复选中窗口'
+  if (effects.includes('focus_app')) return '将选中窗口切换到前台'
+  if (!key) return '操作选中窗口的控件，可能新建文档或切换选项'
+  if (mechanism === 'AXSelectedTextRange')
+    return way === 'focus' ? '在当前本地文稿中移到文首或文末，或扩选到该位置' : '全选已聚焦编辑区的文字'
+  return mechanism === 'CGEventToPid' ? '在前台编辑区移动光标或扩展选区' : '在选中窗口新建文档'
+}
 
 export const controls = [
   'invoke',
@@ -154,6 +172,16 @@ function catalog(vision: boolean): Capability[] {
             {
               ...common,
               action,
+              mechanism: 'AXSelectedTextRange',
+              way: 'focus',
+              limits: { ArrowUp: 1, ArrowDown: 1, meta: 1, shift: 1 },
+            },
+            'TARGET_REQUIRED',
+          ),
+          blocked(
+            {
+              ...common,
+              action,
               mechanism: 'CGEventToPid',
               way: 'focus',
               limits: { ArrowLeft: 1, ArrowRight: 1, shift: 1, holdMs: 1000 },
@@ -208,6 +236,7 @@ export function macCapabilities(
   const items = rows.map((c): Capability => {
     if (c.action === 'capabilities') return c
     if (c.action === 'paste' && (!desktop || !context.clipboard)) return blocked(c, 'BLOCKED', false)
+    if (target && !desktop && c.action === 'key' && c.way === 'focus') return blocked(c, 'BLOCKED', false)
     if (c.mechanism === 'CGEventToPid' && c.action !== 'key') {
       if (target && !desktop) return blocked(c, 'BLOCKED', false)
       if (!vision) {

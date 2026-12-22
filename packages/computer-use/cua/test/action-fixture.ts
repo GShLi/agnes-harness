@@ -215,6 +215,7 @@ export async function scenario(
     request.interaction === 'focus' &&
     ['mouse_move', 'click', 'drag', 'scroll'].includes(action)
   const arrows = request.action === 'key' && request.interaction === 'focus'
+  const navigation = arrows && (request.key === 'ArrowUp' || request.key === 'ArrowDown')
   const all = request.action === 'key' && request.key === 'a'
   const way = satisfied
     ? 'background'
@@ -230,9 +231,9 @@ export async function scenario(
     ? 'fixture'
     : action === 'paste'
       ? 'NSPasteboard'
-      : arrows || pointer
+      : (arrows && !navigation) || pointer
         ? 'CGEventToPid'
-        : all
+        : all || navigation
           ? 'AXSelectedTextRange'
           : satisfied
             ? 'already_satisfied'
@@ -246,7 +247,7 @@ export async function scenario(
     status: 'supported',
     canRequest: true,
     canExecute: true,
-    ...(request.action === 'paste' && 'element' in request
+    ...((request.action === 'paste' || navigation) && 'element' in request
       ? { elements: [request.element], observation: request.observation }
       : {}),
     ...(pointer ? { observation: world.observation } : {}),
@@ -268,7 +269,9 @@ export async function scenario(
       : action === 'paste'
         ? { textBytes: 4096 }
         : arrows
-          ? { ArrowLeft: 1, ArrowRight: 1, shift: 1, holdMs: 1000 }
+          ? navigation
+            ? { ArrowUp: 1, ArrowDown: 1, meta: 1, shift: 1 }
+            : { ArrowLeft: 1, ArrowRight: 1, shift: 1, holdMs: 1000 }
           : all
             ? { metaAOnly: 1 }
             : action === 'key'

@@ -174,6 +174,21 @@ it.each([false, true])('registers the packaged computer tool (paired Mac: %s)', 
     expect(() => registered?.classify?.(read)).toThrow('INVALID_REQUEST')
     return
   }
+  const navigation = {
+    action: 'key',
+    interaction: 'focus',
+    target: 't',
+    observation: 'o',
+    element: 'e',
+    key: 'ArrowUp',
+    modifiers: ['meta', 'shift'],
+  }
+  for (const tool of [text, vision, registered]) {
+    expect(tool?.description).toContain('Never send or submit.')
+    expect(tool?.classify?.({ request: navigation })).toMatchObject({ isReadOnly: false, replay: 'never' })
+    for (const patch of [{ key: 'Enter' }, { key: 'v' }, { holdMs: 1 }, { interaction: 'system_input' }])
+      expect(() => tool?.classify?.({ request: { ...navigation, ...patch } })).toThrow('INVALID_REQUEST')
+  }
   const capture = { request: { action: 'capture', mode: 'vision', target: 't', maxEdge: 1456 } }
   expect(() => text.classify?.(capture)).toThrow('INVALID_REQUEST')
   expect(vision.classify?.(capture)).toMatchObject({ isReadOnly: true })
