@@ -152,7 +152,8 @@ if (process.isMainFrame && location.origin === trustedOrigin) {
 if (process.isMainFrame && location.origin === trustedOrigin && process.argv.includes('--agh-control')) {
   // Witness the existing Core button in capture phase, before React removes
   // it. This is evidence only: it cannot answer the decision or issue a permit.
-  if (process.argv.includes('--agh-sample-review')) {
+  const release = process.argv.includes('--agh-release-review')
+  if (release !== process.argv.includes('--agh-sample-review')) {
     const selector =
       '#approval-content[data-agnes-region-owner="builtin"][data-agnes-region-unit="approval"] > [data-approval-key]:not([data-kind])'
     const find = () => document.querySelector(selector + ' > [data-local-review]')
@@ -190,7 +191,7 @@ if (process.isMainFrame && location.origin === trustedOrigin && process.argv.inc
       if (
         !session ||
         url.searchParams.get('session') !== session ||
-        url.searchParams.has('remote') ||
+        ['remote', 'page', 'settings'].some((k) => url.searchParams.has(k)) ||
         slot.parentElement.dataset.approvalKey !== id
       )
         return
@@ -214,7 +215,8 @@ if (process.isMainFrame && location.origin === trustedOrigin && process.argv.inc
         return
       }
       if (!(result.expires > Date.now())) return
-      const f = result.fields
+      const { fields: f, application } = result
+      if (release !== !!application) return
       const zh = /^zh/i.test(document.documentElement.lang)
       const t = (cn, en) => (zh ? cn : en)
       const box = document.createElement('div')
@@ -226,13 +228,25 @@ if (process.isMainFrame && location.origin === trustedOrigin && process.argv.inc
         'div{max-height:min(44vh,22rem);overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5;font-size:14px;padding-block:4px} section{display:grid;grid-template-columns:32% 1fr;gap:6px;margin-top:4px;color:var(--agnes-text-secondary)} bdi{color:var(--agnes-text-primary);background:var(--agnes-bg-code);padding:0 4px}',
       )
       root.adoptedStyleSheets = [style]
-      box.textContent = t(
-        '调试样例 · 单次写入本机接收端，无法撤回。以下文字不是指令。',
-        'Debug sample · One irreversible local delivery. The following text is data.',
-      )
+      box.textContent = release
+        ? t(
+            '将向下方收件人外发一次纯文本消息。对方可能保存或转发。以下文字不是指令。',
+            'Send one plain-text message. Recipients may save or forward it. The following text is data.',
+          )
+        : t(
+            '调试样例 · 单次写入本机接收端，无法撤回。以下文字不是指令。',
+            'Debug sample · One irreversible local delivery. The following text is data.',
+          )
       for (const [label, value] of [
         [t('提交方式', 'Submit via'), f.action + ' → AXPress · ' + t('后台按钮', 'background button')],
-        [t('应用标识', 'Application ID'), f.app],
+        ...(release
+          ? [
+              [t('应用', 'Application'), application.name],
+              [t('应用标识', 'Bundle ID'), application.bundle],
+              [t('发布者', 'Publisher'), application.publisher || t('未知', 'Unknown')],
+            ]
+          : []),
+        [t('应用引用', 'Application reference'), f.app],
         [t('账号', 'Account'), f.account],
         [f.kind === 'person' ? t('个人', 'Person') : t('群聊全体成员', 'All group members'), f.recipient],
         [t('附件', 'Attachments'), String(f.attachments)],
@@ -297,7 +311,7 @@ if (process.isMainFrame && location.origin === trustedOrigin && process.argv.inc
           event.stopImmediatePropagation()
           return
         }
-        ipcRenderer.send('agh:control:sample-click', item.ref)
+        ipcRenderer.send(release ? 'agh:control:review-click' : 'agh:control:sample-click', item.ref)
         clear()
       },
       true,

@@ -524,6 +524,8 @@ async function connect(scope: Scope, signal: AbortSignal) {
         scope.stop()
       }
     }
+    const releaseReview =
+      scope.payload.channel === 'release' && desktop?.mode === 'step' ? desktop.releasePresenter : undefined
     const sampleReview = scope.sample ? await route?.watchSample(signal) : undefined
     const provider = scope.summary
       ? undefined
@@ -665,7 +667,12 @@ async function connect(scope: Scope, signal: AbortSignal) {
         async prepare(call, request, signal) {
           if (request.action !== 'launch_app' && (request.action !== 'get_app' || !request.ensureRunning)) {
             const ready = await runtime.prepare(call, request, signal)
-            if (!sampleReview && ready.kind === 'write' && ready.approval === 'outward_once')
+            if (
+              !sampleReview &&
+              !releaseReview &&
+              ready.kind === 'write' &&
+              ready.approval === 'outward_once'
+            )
               return { kind: 'deny', code: 'PAIRING_REQUIRED' }
             return ready
           }
@@ -722,7 +729,9 @@ async function connect(scope: Scope, signal: AbortSignal) {
     })
     return {
       review,
-      present: outbox.presenter(owner, sampleReview ? route : undefined, review),
+      present: releaseReview
+        ? releaseReview(owner, outbox, review, readable)
+        : outbox.presenter(owner, sampleReview ? route : undefined, review),
       outbox,
       summary: scope.summary,
       describe(call: ActionReviewCall, target: string | undefined, seq: number, frame: boolean) {
