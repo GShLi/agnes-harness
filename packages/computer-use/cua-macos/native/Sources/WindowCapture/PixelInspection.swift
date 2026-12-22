@@ -17,14 +17,35 @@ struct PixelControl: Equatable {
   let frame: CGRect
   let label: String
   let value: String?
+  // Retain all alternate AX strings so a title never hides a sensitive hint,
+  // and a change in a secondary attribute invalidates the inspected frame.
+  var metadata: [String?] = []
+
+  var containsSensitiveContent: Bool {
+    ([label, value] + metadata).compactMap { $0 }.contains(where: Self.sensitive)
+  }
 
   static func sensitive(_ text: String) -> Bool {
-    let normalized = text.lowercased().filter { $0.isLetter || $0.isNumber }
+    let folded = text.precomposedStringWithCompatibilityMapping
+      .folding(options: [.diacriticInsensitive, .widthInsensitive, .caseInsensitive],
+               locale: Locale(identifier: "en_US_POSIX")).lowercased()
+    let words = folded.split { !$0.isLetter && !$0.isNumber }
+    if words.contains(where: { ["pin", "mfa", "sso", "totp", "oauth", "bearer", "cvv", "cvc", "pwd"].contains($0) }) {
+      return true
+    }
+    let normalized = words.joined()
     return [
       "password", "passcode", "login", "signin", "verification", "onetime", "authentication",
       "securitycode", "qrcode", "keychain", "systemsettings", "permission", "authorize",
       "passkey", "secret", "token", "otp", "2fa", "captcha", "creditcard", "securitykey",
-      "密码", "口令", "登录", "登入", "验证码", "验证", "认证", "二维码", "扫码", "授权", "系统设置",
+      "logon", "signon", "passphrase", "credential", "authenticate", "authenticator",
+      "authorization", "authorisation", "multifactor", "twofactor", "twostep", "securitypin",
+      "pincode", "authcode", "accesscode", "recoverycode", "backupcode", "recoveryphrase",
+      "seedphrase", "privatekey", "apikey", "accesskey", "signingkey", "encryptionkey",
+      "recoverykey", "keypair", "sshkey", "secretkey", "sessioncookie", "systempreferences",
+      "密钥", "密鑰", "秘钥", "私钥", "私鑰", "口令", "凭据", "憑證", "通行码", "通行密钥",
+      "助记词", "恢复码", "备份码", "动态码", "安全码", "令牌", "双重验证", "身份验证",
+      "密碼", "登入", "驗證", "認證", "系統設定", "二維碼", "密码", "登录", "验证码", "验证", "认证", "二维码", "扫码", "授权", "系统设置",
     ].contains { normalized.contains($0) }
   }
 
@@ -38,14 +59,14 @@ struct PixelControl: Equatable {
   static func regions(_ nodes: [PixelControl], in bounds: CGRect) throws -> [Region] {
     guard let root = nodes.first, root.role == kAXWindowRole,
       root.subrole == kAXStandardWindowSubrole, root.frame == bounds,
-      !sensitive(root.label), bounds.isFiniteRect, !bounds.isEmpty
+      !root.containsSensitiveContent, bounds.isFiniteRect, !bounds.isEmpty
     else { throw Refusal.forbidden }
     var regions = [Region]()
     var occupied = [(Int, CGRect)]()
     for (index, node) in nodes.enumerated().dropFirst() {
       let rect = node.frame
       guard rect.isFiniteRect, !rect.isEmpty, bounds.contains(rect),
-        !sensitive(node.label), !sensitive(node.value ?? ""),
+        !node.containsSensitiveContent,
         node.subrole != kAXSecureTextFieldSubrole
       else { throw Refusal.forbidden }
       var visible: CGRect?
@@ -154,17 +175,17 @@ struct PixelInspection {
       else { throw Refusal.forbidden }
       let title = try node.pixelString(kAXTitleAttribute)
       let description = try node.pixelString(kAXDescriptionAttribute)
-      try demand(!PixelControl.sensitive(description ?? ""))
-      for name in [kAXHelpAttribute, kAXIdentifierAttribute, kAXPlaceholderValueAttribute] {
-        let attribute = try node.pixelString(name)
-        try demand(!PixelControl.sensitive(attribute ?? ""))
-      }
+      let metadata = try [
+        description, node.pixelString(kAXHelpAttribute), node.pixelString(kAXIdentifierAttribute),
+        node.pixelString(kAXPlaceholderValueAttribute),
+      ]
       let control = Control(window: window, node: node, role: role, depth: depth)
       var value = try node.pixelString(kAXValueAttribute)
       if role == kAXTextAreaRole && value == nil && control.textAreaValue == "" { value = "" }
       let fact = PixelControl(
         role: role, subrole: subrole, frame: frame,
-        label: title ?? description ?? "", value: value)
+        label: title ?? description ?? "", value: value, metadata: metadata)
+      try demand(!fact.containsSensitiveContent)
       facts.append(fact)
       controls.append(control)
       if let raw = try node.optionalPixelAttribute(kAXChildrenAttribute) {

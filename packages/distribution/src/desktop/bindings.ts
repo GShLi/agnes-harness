@@ -28,7 +28,13 @@ type Authority = {
   critical?(request: Request): boolean
   pixels?(call: Call): boolean
   vision?(call: Call): boolean
-  publishImage?(call: Call, bytes: Uint8Array, mime: 'image/png'): Promise<void>
+  publishImage?(
+    call: Call,
+    bytes: Uint8Array,
+    mime: 'image/png',
+    validate: () => void,
+    signal: AbortSignal,
+  ): Promise<void | number>
   requireHumanReview?: true
   // This decision must be based on trusted application semantics, never AX labels.
   ordinary(call: Call, request: Request, identity: string): boolean
@@ -54,9 +60,13 @@ export function createDesktopBindings(options: Authority) {
   const strong = new Set<string>()
   const windows = new Map<string, number>()
   const observations = new Map<string, Observation>()
-  const requests = new Map<string, { request: Request; facts: TargetFacts; revision: number }>()
+  const requests = new Map<
+    string,
+    { request: Request; facts: TargetFacts; revision: number; windowEpoch: number }
+  >()
   const permits = new Map<string, { call: Call; proof: ActionPermitProof; verified: boolean }>()
   let closed = false
+  let windowEpoch = 0
   function active(call: Call) {
     return !closed && lane(call) === owner && options.current(call)
   }
@@ -154,6 +164,7 @@ export function createDesktopBindings(options: Authority) {
   function lookup(call: Call) {
     const record = requests.get(call.toolUseId)
     check(record && active(call) && equal(facts(call, record.request), record.facts))
+    if (record.request.action === 'capture') check(record.windowEpoch === windowEpoch)
     if (record.facts.identity) check(options.revision(record.facts.identity) === record.revision)
     return record
   }
@@ -164,9 +175,13 @@ export function createDesktopBindings(options: Authority) {
       const f = facts(call, request)
       const revision = f.identity ? options.revision(f.identity) : 0
       const previous = requests.get(call.toolUseId)
-      check(!previous || equal(previous.facts, f))
+      check(
+        !previous ||
+          (equal(previous.facts, f) &&
+            (request.action !== 'capture' || previous.windowEpoch === windowEpoch)),
+      )
       if (!previous && requests.size >= 512) requests.delete(requests.keys().next().value ?? '')
-      requests.set(call.toolUseId, { request: structuredClone(request), facts: f, revision })
+      requests.set(call.toolUseId, { request: structuredClone(request), facts: f, revision, windowEpoch })
       return f
     },
     async verifySubject(call, basis, r, signal) {
@@ -233,6 +248,7 @@ export function createDesktopBindings(options: Authority) {
             rev.grantRevision === revision &&
             rev.controlEpoch === call.cancelEpoch,
         )
+        let until = performance.now() + data.validForMs
         if (data.mode !== 'ax') {
           check(
             f.view === 'vision' &&
@@ -243,9 +259,24 @@ export function createDesktopBindings(options: Authority) {
               options.pixels?.(call) &&
               options.publishImage,
           )
-          await options.publishImage(call, raw.privateImage, data.mime)
-          signal.throwIfAborted()
-          lookup(call)
+          const epoch = windowEpoch
+          const expectedRev = structuredClone(rev)
+          const validate = () => {
+            signal.throwIfAborted()
+            check(
+              epoch === windowEpoch &&
+                lookup(call).revision === revision &&
+                references.get(data.target) === f.identity &&
+                windows.get(data.target) === rev.geometryRevision &&
+                equal(raw.rev, expectedRev) &&
+                options.pixels?.(call) &&
+                performance.now() < until,
+            )
+          }
+          validate()
+          const expiry = await options.publishImage(call, raw.privateImage, data.mime, validate, signal)
+          if (typeof expiry === 'number') until = Math.min(until, expiry)
+          validate()
         }
         for (const [key, x] of observations)
           if (x.rev.bindingId === data.target || x.validUntilTick <= performance.now())
@@ -254,7 +285,7 @@ export function createDesktopBindings(options: Authority) {
           kind: 'observation',
           observation: data.observation,
           rev: structuredClone(rev),
-          validUntilTick: Math.floor(performance.now() + data.validForMs),
+          validUntilTick: Math.floor(until),
         })
       }
       check(references.size <= 4096)
@@ -362,6 +393,7 @@ export function createDesktopBindings(options: Authority) {
     },
   }
   function invalidateWindows() {
+    windowEpoch++
     for (const target of windows.keys()) references.delete(target)
     windows.clear()
     observations.clear()

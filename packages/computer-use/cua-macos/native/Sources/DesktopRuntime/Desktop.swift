@@ -208,13 +208,17 @@ final class Desktop {
         let copy = visual.thumbnail,
         scopes == ["vision", "readPixels", "historyScreenshots", "reuse", current.id, visual.id],
         current.revision["grantRevision"] == grant, current.revision["controlEpoch"] == epoch,
-        .now < current.expires, identity.screenCurrent, Permissions.probe().ready,
-        desktopAvailable()
+        .now < current.expires, visual.window == identity.screenID, visual.geometry.bounds == identity.rect,
+        Permissions.probe().ready, desktopAvailable()
       else { throw Refusal.stale }
+      try WindowLayer.requireVisible(id: visual.window, pid: process.pid, bounds: identity.rect)
+      let remaining = ContinuousClock.now.duration(to: min(copy.deadline, current.expires)).components
+      let validForMs = remaining.seconds * 1000 + remaining.attoseconds / 1_000_000_000_000_000
+      try demand(validForMs > 0)
       let result: Object = [
         "mode": "vision", "target": target, "observation": current.id, "frame": visual.id,
         "width": copy.width, "height": copy.height, "mime": "image/png", "imageRef": ref(),
-        "redacted": true, "validForMs": 1, "integrity": "partial", "truncated": true,
+        "redacted": true, "validForMs": Int(validForMs), "integrity": "partial", "truncated": true,
       ]
       try access.check(lease, epoch)
       return Reply(

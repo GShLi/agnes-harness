@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { Duplex } from 'node:stream'
 import type { ActionReviewCall } from '@agnes/core'
 
@@ -50,6 +51,7 @@ export function desktopApproval(
   let client: Duplex | undefined
   let live = false
   let historyId: string | undefined
+  let selectedApp: string | undefined
   let launchPipe: Duplex | undefined
   const close = () => {
     live = false
@@ -127,6 +129,7 @@ export function desktopApproval(
         throw error
       }
     },
+    historyApp: () => (live && !client?.destroyed ? selectedApp : undefined),
     history: () => (live && !client?.destroyed ? historyId : undefined),
     async confirm(
       reason: 'readPixels' | 'pixels' | 'login' | 'verification' | 'user_action',
@@ -148,7 +151,8 @@ export function desktopApproval(
     async approve(pipe: Duplex, signal: AbortSignal) {
       if (client) throw Error('PAIRING_INCOMPLETE')
       const offer = await line(pipe, signal)
-      if (JSON.parse(offer).protocol !== 3) throw Error('DESKTOP_UPDATE_REQUIRED')
+      const catalog = JSON.parse(offer)
+      if (catalog.protocol !== 3) throw Error('DESKTOP_UPDATE_REQUIRED')
       const channel = open(signal)
       const actor = JSON.stringify([id.org, id.actor, integrity])
       channel.write(
@@ -185,8 +189,22 @@ export function desktopApproval(
           endpoint.kind === 'macos-unix' &&
           typeof accepted.history === 'string' &&
           /^[a-f0-9]{64}$/.test(accepted.history)
-        )
+        ) {
+          // Derive the approved application independently of the receipt file.
+          // The helper accepted this exact offer, mode and index before ready.
+          const identity = catalog.apps?.[reply.index]?.identity
+          if (
+            !route.historyOwner ||
+            !Number.isSafeInteger(reply.index) ||
+            typeof identity !== 'string' ||
+            !/^[a-f0-9]{64}$/.test(identity)
+          )
+            throw Error('PAIRING_INCOMPLETE')
+          selectedApp = createHash('sha256')
+            .update(JSON.stringify([actor, mode, identity]))
+            .digest('hex')
           historyId = accepted.history
+        }
         signal.removeEventListener('abort', close)
         signal.throwIfAborted()
         live = true

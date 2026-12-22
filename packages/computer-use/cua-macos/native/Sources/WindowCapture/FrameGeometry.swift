@@ -100,7 +100,7 @@ final class ObservationThumbnail {
   private let lock = NSLock()
   private var bytes: Data?
   let width, height: Int
-  private let deadline = ContinuousClock.now + .seconds(5)
+  let deadline = ContinuousClock.now + .seconds(5)
 
   init?(_ masked: CGImage) {
     let scale = min(1, 320.0 / Double(max(masked.width, masked.height)))
