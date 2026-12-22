@@ -35,6 +35,54 @@ function line(stream: Duplex, signal: AbortSignal): Promise<string> {
   })
 }
 
+// One revocation link per preview on the same private endpoint. It carries
+// neither content nor approvals. A read must reach the still-live Host even
+// if cancellation and the Desktop's local status check race each other.
+async function watchPreview(
+  watch: Duplex,
+  channel: Duplex,
+  token: string,
+  signal: AbortSignal,
+  current: () => boolean,
+) {
+  const cancel = () => {
+    watch.destroy()
+  }
+  function respond(challenge: Buffer) {
+    try {
+      if (challenge.length === 1 && challenge[0] === 1 && current()) {
+        watch.write(Buffer.of(1))
+        return
+      }
+    } catch {
+      // A lost Host must not endorse a read.
+    }
+    cancel()
+  }
+  watch.on('error', cancel)
+  watch.once('end', cancel)
+  channel.once('close', cancel)
+  signal.addEventListener('abort', cancel, { once: true })
+  watch.once('close', () => {
+    watch.off('data', respond)
+    watch.off('end', cancel)
+    watch.off('error', cancel)
+    channel.off('close', cancel)
+    signal.removeEventListener('abort', cancel)
+  })
+  try {
+    signal.throwIfAborted()
+    watch.write(`${JSON.stringify({ token, previewWatch: true })}\n`)
+    const key = await line(watch, AbortSignal.any([signal, AbortSignal.timeout(2000)]))
+    if (!/^[a-f0-9]{64}$/.test(key) || !current()) throw Error('STALE_REVIEW')
+    watch.on('data', respond)
+    return key
+  } catch {
+    cancel()
+    throw Error('STALE_REVIEW')
+  }
+}
+
 // Transports must verify the locator, its permissions and its endpoint kind
 // before constructing this bridge. The model never receives the local route.
 export function desktopApproval(
@@ -175,10 +223,17 @@ export function desktopApproval(
         revision !== decision.revision ||
         expires !== decision.expires ||
         summary !== ready.summary ||
-        !(expires <= Date.parse(ready.expiresAt)) ||
-        (await exchange({ outward })).ready !== key
+        !(expires <= Date.parse(ready.expiresAt))
       )
         throw Error('STALE_REVIEW')
+      const watch = route.connect()
+      try {
+        const lifetime = await watchPreview(watch, channel, token, signal, current)
+        if ((await exchange({ outward, lifetime })).ready !== key) throw Error('STALE_REVIEW')
+      } catch {
+        watch.destroy()
+        throw Error('STALE_REVIEW')
+      }
       // Only probe after a real click. Consume on the same live view after
       // the probe, since navigation or revocation can race that async read.
       const witnessed = async (consume: boolean) => {
@@ -187,13 +242,17 @@ export function desktopApproval(
       }
       let checking = false
       return async () => {
-        if (checking) return false
+        if (checking || watch.destroyed) return false
         checking = true
         if (!(await witnessed(false))) {
           checking = false
           return false
         }
-        return (await unchanged()) && witnessed(true)
+        try {
+          return (await unchanged()) && (await witnessed(true))
+        } finally {
+          watch.destroy()
+        }
       }
     }
   }

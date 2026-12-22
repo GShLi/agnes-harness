@@ -1,3 +1,6 @@
+import { randomBytes } from 'node:crypto'
+import { once } from 'node:events'
+
 const text = (s) => typeof s === 'string' && s.trim() && s.length <= 1024 && !/[\p{C}\p{Zl}\p{Zp}]/u.test(s)
 
 // One private copy per verified connection. The UI can only look
@@ -6,6 +9,7 @@ export function submissionPreview(session, visible, changed) {
   let entry, timer, click
   const used = new Set()
   function clear() {
+    if (!entry) return
     clearTimeout(timer)
     entry = click = undefined
     changed()
@@ -24,6 +28,7 @@ export function submissionPreview(session, visible, changed) {
   }
   return {
     clear,
+    readable: (ref) => current(ref) && !entry.opened,
     publish(row) {
       const f = row.fields
       const ttl = row.expires - Date.now()
@@ -81,21 +86,108 @@ export function submissionPreview(session, visible, changed) {
   }
 }
 
+// A random, single-use handle joins the liveness socket to a publication
+// on the original authorized channel. The socket alone grants no access.
+export function previewWatches() {
+  const waiting = new Map()
+  return {
+    register(socket) {
+      if (waiting.size >= 16) throw Error('STALE_REVIEW')
+      const key = randomBytes(32).toString('hex')
+      waiting.set(key, socket)
+      socket.setTimeout(5000)
+      socket.once('close', () => waiting.delete(key))
+      socket.write(`${key}\n`)
+    },
+    take(key) {
+      const socket = waiting.get(key)
+      waiting.delete(key)
+      if (!socket || socket.destroyed || socket.readableEnded) throw Error('STALE_REVIEW')
+      socket.setTimeout(0)
+      return socket
+    },
+  }
+}
+
 // Bound only after native verification of the signed application selection.
 // The private socket carries data from Host, never a renderer-supplied draft.
-export function releaseReview(request, application, currentView, changed, enabled, client) {
+export function releaseReview(request, application, currentView, changed, enabled, client, watches) {
   const { actor, session } = request
+  let watch, timer, lookup
   const active = () => !client.destroyed && currentView(session)
-  const preview = submissionPreview(session, active, changed)
+  const current = (source) =>
+    source && source === watch && !source.destroyed && !source.readableEnded && active()
+  function detach() {
+    clearTimeout(timer)
+    lookup?.abort()
+    watch?.destroy()
+    watch = lookup = undefined
+  }
+  const preview = submissionPreview(session, active, (id) => {
+    if (id) return changed(id)
+    detach()
+    changed()
+  })
+  function retire(source) {
+    if (source === watch) preview.clear()
+  }
+  async function allowed(source) {
+    if (!current(source)) return false
+    const cancelled = Promise.withResolvers()
+    const stop = () => cancelled.resolve(false)
+    const deadline = setTimeout(stop, 2000)
+    source.once('close', stop)
+    try {
+      return (await Promise.race([enabled(), cancelled.promise])) === true
+    } catch {
+      // Status failures revoke this copy without exposing plugin diagnostics.
+      return false
+    } finally {
+      clearTimeout(deadline)
+      source.off('close', stop)
+    }
+  }
+  function monitor(source) {
+    // Normal disable calls stop() directly. Also retire an already displayed
+    // copy if the plugin stops externally while the connection stays open.
+    timer = setTimeout(async () => {
+      if ((await allowed(source)) && current(source)) monitor(source)
+      else retire(source)
+    }, 1000)
+  }
+  async function read(source, ref, visible) {
+    const controller = new AbortController()
+    lookup = controller
+    // Recheck plugin state after the first round trip. Finish each status
+    // lookup with a Host challenge: cancellation can beat the socket EOF.
+    try {
+      for (let round = 0; round < 2; round++) {
+        if (!(await allowed(source)) || !current(source)) return retire(source)
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(2000)])
+        const answer = once(source, 'data', { signal })
+        source.write(Buffer.of(1))
+        const [reply] = await answer
+        if (reply !== '\x01' || !current(source) || !visible()) return retire(source)
+      }
+      const result = preview.read(ref)
+      if (result) {
+        monitor(source)
+        return { ...result, application }
+      }
+    } catch {
+      // Closed, expired, or unresponsive Host. Never reuse the copy.
+    }
+    retire(source)
+  }
   return {
     session,
     client,
     clear: preview.clear,
-    read(ref) {
-      const result = preview.read(ref)
-      if (result) return { ...result, application }
+    read(ref, visible) {
+      if (!watch || lookup || !preview.readable(ref)) return
+      return read(watch, ref, visible)
     },
-    witness: preview.witness,
+    witness: (ref) => current(watch) && preview.witness(ref),
     async exchange(req) {
       if (
         !text(application.name) ||
@@ -103,20 +195,30 @@ export function releaseReview(request, application, currentView, changed, enable
         (application.publisher !== undefined && !text(application.publisher)) ||
         req.principal !== actor ||
         req.session !== session ||
-        Object.keys(req).length !== 3 ||
+        Object.keys(req).length !== (req.outward ? 4 : 3) ||
         !active() ||
-        !(await enabled()) ||
+        (await enabled()) !== true ||
         !active()
       )
         throw Error('STALE_REVIEW')
       if (req.outward) {
-        if (!preview.publish(req.outward)) throw Error('STALE_REVIEW')
+        const source = watches.take(req.lifetime)
+        detach()
+        watch = source
+        source.once('close', () => retire(source))
+        if (!preview.publish(req.outward)) {
+          detach()
+          throw Error('STALE_REVIEW')
+        }
         return { ready: req.outward.id }
       }
       const ref = req.witness
       if (!ref || typeof ref.consume !== 'boolean' || Object.keys(ref).length !== 4)
         throw Error('STALE_REVIEW')
-      return { decision: ref.id, clicked: preview.confirm({ ...ref, session }, ref.consume) }
+      return {
+        decision: ref.id,
+        clicked: !!current(watch) && preview.confirm({ ...ref, session }, ref.consume),
+      }
     },
   }
 }
@@ -136,8 +238,8 @@ export function bindSubmissionReview(
   const release = argument === '--agh-release-review'
   if (argument) {
     ipcMain.handle('agh:control:preview', (event, ref) => {
-      if (local(event) && !pending() && visible(ref?.session, release))
-        return release ? access.reviewPreview(ref) : access.samplePreview(ref)
+      const current = () => local(event) && !pending() && visible(ref?.session, release)
+      if (current()) return release ? access.reviewPreview(ref, current) : access.samplePreview(ref)
     })
     ipcMain.on(release ? 'agh:control:review-click' : 'agh:control:sample-click', (event, ref) => {
       if (!local(event) || !focused() || pending()) return
