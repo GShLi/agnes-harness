@@ -1,7 +1,10 @@
 import { createHash, randomBytes } from 'node:crypto'
 import type { Duplex } from 'node:stream'
-import type { ActionReviewCall } from '@agnes/core'
+import { isDeepStrictEqual as equal } from 'node:util'
+import type { ActionReviewCall, ActionReviewPort } from '@agnes/core'
+import type { Call } from '@agnes/cua-contract'
 import type { HandoffViewer } from './mac-handoff-control.js'
+import type { macOutbox } from './mac-outbox.js'
 
 function line(stream: Duplex, signal: AbortSignal): Promise<string> {
   signal.throwIfAborted()
@@ -51,6 +54,7 @@ export function desktopApproval(
   const { endpoint, mode, token } = route
   let client: Duplex | undefined
   let live = false
+  let paired = false
   let historyId: string | undefined
   let selectedApp: string | undefined
   let clipboard = false
@@ -112,7 +116,89 @@ export function desktopApproval(
     })
     return { lifetime: lifetime.signal, current, dispose: () => lifetime.abort() }
   }
+  // Release uses only the original signed application connection. The
+  // non-sample outbox owns all facts, including the exact AXPress plan and
+  // the effect of sending one complete plain-text message without attachments.
+  function releasePresenter(
+    owner: Call,
+    outbox: Pick<ReturnType<typeof macOutbox>, 'preview'>,
+    review: Pick<ActionReviewPort, 'commitCheck' | 'recheck'>,
+    readable: () => boolean,
+  ): NonNullable<ActionReviewPort['present']> {
+    return async (next, ready, decision, signal) => {
+      const channel = client
+      const current = () =>
+        paired &&
+        live &&
+        !channel?.destroyed &&
+        !signal.aborted &&
+        decision.expires > Date.now() &&
+        readable() &&
+        review.commitCheck(next, ready)
+      if (
+        !channel ||
+        endpoint.kind !== 'macos-unix' ||
+        mode !== 'step' ||
+        owner.permissionMode !== mode ||
+        next.org !== id.org ||
+        next.session !== id.session ||
+        next.actor !== id.actor ||
+        owner.actor !== next.actor ||
+        owner.session !== next.session ||
+        ready.kind !== 'write' ||
+        ready.mode !== mode ||
+        ready.approval !== 'outward_once' ||
+        ready.risk !== 'outward' ||
+        !current()
+      )
+        throw Error('STALE_REVIEW')
+      const exchange = async (body: object) => {
+        if (!current()) throw Error('STALE_REVIEW')
+        try {
+          const principal = JSON.stringify([id.org, id.actor, integrity])
+          channel.write(`${JSON.stringify({ principal, session: id.session, ...body })}\n`)
+          const reply = JSON.parse(await line(channel, AbortSignal.any([signal, AbortSignal.timeout(2000)])))
+          if (!current()) throw Error('STALE_REVIEW')
+          return reply
+        } catch {
+          channel.destroy()
+          throw Error('STALE_REVIEW')
+        }
+      }
+      const unchanged = async () =>
+        current() && equal(await review.recheck(next, ready.reviewId, signal), ready) && current()
+      if (!(await unchanged())) throw Error('STALE_REVIEW')
+      const outward = outbox.preview({ ...owner, toolUseId: next.toolUseId }, ready, decision)
+      const { id: key, revision, summary, expires } = outward
+      if (
+        key !== decision.id ||
+        revision !== decision.revision ||
+        expires !== decision.expires ||
+        summary !== ready.summary ||
+        !(expires <= Date.parse(ready.expiresAt)) ||
+        (await exchange({ outward })).ready !== key
+      )
+        throw Error('STALE_REVIEW')
+      // Only probe after a real click. Consume on the same live view after
+      // the probe, since navigation or revocation can race that async read.
+      const witnessed = async (consume: boolean) => {
+        const reply = await exchange({ witness: { id: key, revision, summary, consume } })
+        return reply.decision === key && reply.clicked === true
+      }
+      let checking = false
+      return async () => {
+        if (checking) return false
+        checking = true
+        if (!(await witnessed(false))) {
+          checking = false
+          return false
+        }
+        return (await unchanged()) && witnessed(true)
+      }
+    }
+  }
   return {
+    releasePresenter,
     handoffViewer,
     mode,
     // No application selection or grant. The native peer consumes this
@@ -138,7 +224,7 @@ export function desktopApproval(
     },
     async presentSample(preview: import('./mac-submission.js').SamplePreview, signal: AbortSignal) {
       const channel = client
-      if (!channel || !live || channel.destroyed) throw Error('PAIRING_INCOMPLETE')
+      if (paired || !channel || !live || channel.destroyed) throw Error('PAIRING_INCOMPLETE')
       try {
         channel.write(
           JSON.stringify({
@@ -156,7 +242,7 @@ export function desktopApproval(
     },
     async takeSampleClick(decision: string, signal: AbortSignal, inspect = false) {
       const channel = client
-      if (!channel || !live || channel.destroyed) return false
+      if (paired || !channel || !live || channel.destroyed) return false
       try {
         channel.write(JSON.stringify({ decision, inspect }) + '\n')
         const reply = JSON.parse(await line(channel, AbortSignal.any([signal, AbortSignal.timeout(2000)])))
@@ -306,6 +392,7 @@ export function desktopApproval(
         }
         signal.removeEventListener('abort', close)
         signal.throwIfAborted()
+        paired = true
         clipboard = reply.clipboard === true && reply.launch === undefined
         live = true
       }

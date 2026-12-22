@@ -1,7 +1,7 @@
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto'
 import { existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { submissionPreview } from './submission-preview.mjs'
+import { releaseReview, submissionPreview } from './submission-preview.mjs'
 
 function check(ok) {
   if (!ok) throw Error('Invalid desktop authorization')
@@ -66,8 +66,8 @@ export function computerAccess(home, storage, settings, ask, visible, changed = 
   // Main-process navigation events retire a view even if the URL switches
   // back between two Host requests. Ordinary application grants are separate.
   const handoffViews = new Map()
-  // One active debug sample only. No persistent grant or permission change.
-  let sample
+  // The release viewer never shares a connection or a preview with a sample.
+  let sample, review
   function read() {
     if (state) return state
     if (existsSync(file)) {
@@ -96,6 +96,8 @@ export function computerAccess(home, storage, settings, ask, visible, changed = 
     views.clear()
     handoffViews.clear()
     retiredChats.clear()
+    review?.clear()
+    review = undefined
     sample?.preview.clear()
     sample = undefined
     sessions.clear()
@@ -251,6 +253,8 @@ export function computerAccess(home, storage, settings, ask, visible, changed = 
       mode,
       index,
       publicKey,
+      reviewApplication: () =>
+        committed && mode === 'step' && selected.strong ? { name, bundle, publisher } : undefined,
       signature,
       ...(paste ? { clipboard: true } : {}),
       ...(installed ? { launch: false, query } : {}),
@@ -404,7 +408,8 @@ export function computerAccess(home, storage, settings, ask, visible, changed = 
     }
   }
   let publish = () => {}
-  function listen(enabled, transport, sampleEnabled = false) {
+  function listen(enabled, transport, sampleEnabled = false, releaseEnabled = false) {
+    check(!(releaseEnabled && sampleEnabled))
     check(transport?.bind)
     let endpoint
     const token = randomBytes(32).toString('hex')
@@ -426,6 +431,7 @@ export function computerAccess(home, storage, settings, ask, visible, changed = 
         phase = 'initial',
         confirm,
         historyReceipt,
+        openReview,
         handoff,
         openOnce
       function register(result, accepted) {
@@ -475,6 +481,17 @@ export function computerAccess(home, storage, settings, ask, visible, changed = 
               return
             }
             if (phase === 'live') {
+              if (Object.hasOwn(req, 'outward') || Object.hasOwn(req, 'witness')) {
+                check(openReview && (!review || review.client === client))
+                phase = 'review'
+                review ??= openReview()
+                const reply = await review.exchange(req)
+                lifetime.signal.throwIfAborted()
+                check(review?.client === client && !client.destroyed)
+                phase = 'live'
+                client.write(JSON.stringify(reply) + '\n')
+                return
+              }
               if (Object.hasOwn(req, 'handoffCheck')) {
                 const view = handoffViews.get(client)
                 const nonce = req.handoffCheck
@@ -629,6 +646,25 @@ export function computerAccess(home, storage, settings, ask, visible, changed = 
             phase = 'authorized'
             client.setTimeout(15000)
           })
+          if (releaseEnabled && endpoint.kind === 'macos-unix' && result.mode === 'step') {
+            const viewer = handoffViews.get(client)
+            openReview = () => {
+              check(viewer && handoffViews.get(client) === viewer)
+              const application = result.reviewApplication()
+              check(application)
+              const currentView = (session) => handoffViews.get(client) === viewer && visible(session, true)
+              return releaseReview(req, application, currentView, changed, enabled, client)
+            }
+            lifetime.signal.addEventListener(
+              'abort',
+              () => {
+                if (review?.client !== client) return
+                review.clear()
+                review = undefined
+              },
+              { once: true },
+            )
+          }
           openOnce = result.openOnce
           handoff = result.handoff
           confirm = result.confirm
@@ -668,6 +704,10 @@ export function computerAccess(home, storage, settings, ask, visible, changed = 
     authorize,
     listen,
     viewChanged(session) {
+      if (review && review.session !== session) {
+        review.clear()
+        review = undefined
+      }
       for (const [client, view] of handoffViews) {
         if (session && view.session === session) continue
         handoffViews.delete(client)
@@ -690,6 +730,8 @@ export function computerAccess(home, storage, settings, ask, visible, changed = 
       views.set(proof, { session, selection, until: now + 5000 })
       return proof
     },
+    reviewPreview: (ref) => review?.read(ref),
+    reviewClick: (ref) => review?.witness(ref) === true,
     samplePreview(ref) {
       if (sample && !sample.client.destroyed) return sample.preview.read(ref)
     },
