@@ -34,6 +34,7 @@ const scenarios = [
   'launch',
   'resume',
   'cancel',
+  'cancelInstance',
   'lost',
   'readback',
   'stale',
@@ -50,14 +51,17 @@ it.skipIf(process.platform !== 'darwin').each(scenarios)(
     const home = mkdtempSync(join(tmpdir(), 'agh-launch-'))
     const { origin, id } = setup()
     const cards: string[] = []
+    const cancelling = scenario === 'cancel' || scenario === 'cancelInstance'
+    let launchCard: unknown
     const access = computerAccess(
       home,
       {},
       () => {},
       async (card: { reason?: string }) => {
         cards.push(card.reason ?? 'select')
+        if (card.reason === 'launch') launchCard = card
         expect(card).toMatchObject({ choices: [{ publisher: 'Fixture Signer' }] })
-        return { index: 0, term: card.reason ? (scenario === 'cancel' ? 'cancel' : 'once') : 'session' }
+        return { index: 0, term: card.reason ? (cancelling ? 'cancel' : 'once') : 'session' }
       },
       (session: string) => session === id.session,
     )
@@ -69,6 +73,7 @@ it.skipIf(process.platform !== 'darwin').each(scenarios)(
     await expect.poll(() => existsSync(join(home, 'desktop-access.json'))).toBe(true)
     const explicit = [
       'instance',
+      'cancelInstance',
       'singleton',
       'cold',
       'declinedInstance',
@@ -289,8 +294,8 @@ it.skipIf(process.platform !== 'darwin').each(scenarios)(
     if (scenario === 'unsupported') {
       expect(result).toMatchObject({ kind: 'deny', code: 'UNSUPPORTED' })
       expect(launches).toBe(0)
-    } else if (scenario === 'stale' || scenario === 'cancel') {
-      expect(result).toMatchObject({ kind: 'deny', code: scenario === 'cancel' ? 'DENIED' : 'STALE_TARGET' })
+    } else if (scenario === 'stale' || cancelling) {
+      expect(result).toMatchObject({ kind: 'deny', code: cancelling ? 'DENIED' : 'STALE_TARGET' })
       expect(launches).toBe(0)
     } else if (['lost', 'lostInstance', 'readback', 'singleton', 'declinedInstance'].includes(scenario)) {
       expect(result).toMatchObject({
@@ -324,6 +329,10 @@ it.skipIf(process.platform !== 'darwin').each(scenarios)(
       })
       expect(await run(get)).toMatchObject({ phase: 'read', data: { started: false } })
       expect(launches).toBe(scenario === 'running' ? 0 : 1)
+    }
+    if (launchCard) {
+      if (explicit) expect(launchCard).toMatchObject({ newInstance: true })
+      else expect(launchCard).not.toHaveProperty('newInstance')
     }
     expect(cards.filter((reason) => reason === 'launch')).toHaveLength(
       ['running', 'stale', 'unsupported'].includes(scenario) ? 0 : 1,

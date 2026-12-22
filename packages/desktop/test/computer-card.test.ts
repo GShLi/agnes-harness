@@ -5,9 +5,10 @@ import { expect, it, onTestFinished, vi } from 'vitest'
 
 // Isolated preload with a synthetic Electron boundary. Inspect the closed
 // shadow root only here. Browser-generated clicks are tested separately.
-function preload() {
+function preload(lang = 'en') {
   const dom = new Window({ url: 'http://localhost/?session=one' })
   const { document } = dom
+  document.documentElement.lang = lang
   const send = vi.fn()
   let receive!: (event: unknown, card: object) => void
   let root!: ReturnType<typeof dom.Element.prototype.attachShadow>
@@ -63,6 +64,27 @@ function preload() {
   }
   return { show, send }
 }
+
+it.each([
+  ['en', 'new instance', 'may show a new window', 'Start one new instance', 'Open once'],
+  ['zh-CN', '新实例', '可能显示新窗口', '仅启动一个新实例', '仅打开一次'],
+])('distinguishes the one-time launch purpose in %s', (lang, purpose, effect, start, open) => {
+  const { show } = preload(lang)
+  const launch = {
+    reason: 'launch',
+    choices: [{ name: 'Editor', bundle: 'org.editor', publisher: 'Fixture Signer', strong: false, index: 0 }],
+  }
+  const instance = show({ ...launch, newInstance: true })
+  expect(instance.querySelector('h2')?.textContent).toContain(purpose)
+  expect(instance.querySelector('p')?.textContent).toContain(effect)
+  expect(instance.textContent).toContain('Fixture Signer')
+  expect(instance.querySelectorAll('button')).toHaveLength(2)
+  expect(instance.querySelector('button:last-child')?.textContent).toBe(start)
+  show({ closed: true })
+  const ordinary = show(launch)
+  expect(ordinary.textContent).not.toContain(purpose)
+  expect(ordinary.querySelector('button:last-child')?.textContent).toBe(open)
+})
 
 it('distinguishes takeover from first access and freezes all choices during verification', () => {
   const { show, send } = preload()
