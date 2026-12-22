@@ -122,6 +122,7 @@ final class TwinPointerTests: XCTestCase {
           styleMask: [.titled], backing: .buffered, defer: false)
         window.title = "Document"
         window.isReleasedWhenClosed = false
+        window.animationBehavior = .none
         let counter = Counter()
         let box = NSButton(checkboxWithTitle: "Option", target: counter, action: #selector(Counter.toggle))
         box.frame = CGRect(x: 15, y: 20, width: 120, height: 26)
@@ -131,24 +132,36 @@ final class TwinPointerTests: XCTestCase {
       }
       let (a, first, target) = make(45)
       let (b, second, other) = make(285)
-      defer { a.close(); b.close() }
+      defer { PointerLab.close(a, b) }
       XCTAssertEqual(a.title, b.title)
-      RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.2))
+      try PointerLab.checkPlacement(a)
+      try PointerLab.checkPlacement(b)
       let key = app.keyWindow, responder = a.firstResponder
+      func resolve(_ layers: [WindowLayer]) throws -> PointerReceiver<NSWindow> {
+        try .resolve(target: a, focused: a, id: CGWindowID(a.windowNumber), pid: getpid(),
+          bounds: PointerLab.bounds(a.frame), peers: [b, a], layers: layers,
+          document: { PointerLab.bounds($0.frame) })
+      }
       func bind() throws -> PointerReceiver<NSWindow> {
         let layers = try WindowLayer.current().filter { $0.pid == getpid() && $0.alpha > 0 }
         XCTAssertEqual(layers.count, 2)
-        func bounds(_ window: NSWindow) -> CGRect {
-          var rect = window.frame
-          rect.origin.y = CGDisplayBounds(CGMainDisplayID()).maxY - rect.maxY
-          return rect
-        }
-        return try .resolve(target: a, focused: a, id: CGWindowID(a.windowNumber), pid: getpid(),
-          bounds: bounds(a), peers: [b, a], layers: layers, document: bounds)
+        return try resolve(layers)
       }
       let route = try bind()
       guard case .paired(let peer, let id, _) = route, peer === b, id == CGWindowID(b.windowNumber)
       else { return XCTFail("Wrong receiver") }
+      // A real third layer must block binding until its owner removes it.
+      do {
+        let (extra, _, _) = make(525)
+        defer { PointerLab.close(extra) }
+        try PointerLab.checkPlacement(extra)
+        let layers = try WindowLayer.current().filter { $0.pid == getpid() && $0.alpha > 0 }
+        XCTAssertEqual(layers.count, 3)
+        XCTAssertThrowsError(try resolve(layers)) { error in
+          XCTAssertEqual(error as? Refusal, .ambiguous)
+        }
+      }
+      XCTAssertEqual(try bind(), route)
       let center = CGPoint(x: first.frame.midX, y: first.frame.midY)
       let screen = a.convertPoint(toScreen: center)
       func press() throws {
@@ -164,7 +177,7 @@ final class TwinPointerTests: XCTestCase {
       try press()
       XCTAssertTrue(CGEvent(source: nil)?.location == cursor)
       b.setFrameOrigin(a.frame.origin)
-      RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.2))
+      try PointerLab.checkPlacement(b)
       XCTAssertThrowsError(try press())
       XCTAssertEqual(target.hits, 1)
       XCTAssertEqual(other.hits, 0)
