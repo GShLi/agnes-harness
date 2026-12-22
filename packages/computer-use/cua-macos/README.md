@@ -325,6 +325,10 @@ AGH_CUA_EDIT_LAB=1 AGH_CUA_KEY_LAB=1 mise exec -- node tools/toolchain/run.mjs e
 
 调试构建的 Sample B 含独立按钮 `Submit Hello`，接收端只写入子进程内存，与旁边的受保护编辑框无关。测试用的直接用户指令为 `账号「sender」向个人「recipient-42」发送「Hello」版本1`。账号、人员或群聊、收件人、正文及版本必须全部相符。只接受无附件的纯文本。真实应用和发行构建没有此接收端，不能用界面文字、普通按钮或截图推断提交已获准。
 
+当前没有跨应用的独立登录、收件范围、完整草稿和回执证明。应用签名与交还后重新选择应用均不能证明登录。非样例路径识别到上述结构化发送指令时，仅保留应用和窗口发现、能力查询及交还，拒绝采集和写入。指令解析只用于限制操作，不能产生授权。普通路径收到样例私有证据时也会拒绝。用户需接手完成发送。
+
+样例要求在同一租约、同一条直接指令下重新观察。新一轮即使文本相同也不能复用旧观察。引用、提及、输入法组合态等未纳入确认的扩展字段一律拒绝。原始消息标识在当前连接首次尝试派发前即被消费，改用新的工具调用或操作编号也不能重发。
+
 | 路线 | 受控行为 |
 | --- | --- |
 | 本地复选框 | 样例中经原生校验的普通切换无需逐步确认 |
@@ -345,7 +349,7 @@ mise exec -- node tools/toolchain/run.mjs exec vitest run packages/distribution/
 swift test --package-path packages/computer-use/cua-macos/native --scratch-path "$(mktemp -d)" --filter 'SubmissionTests|SubmissionActivityTests'
 ```
 
-Host 用例使用模拟设备。Swift 用例在进程内操作真实 AppKit 按钮。已获辅助功能和屏幕录制权限的隔离 Mac 可另行运行 `desktop.e2e.test.ts` 的双窗验收（需已暂存的 debug 构建和 `AGH_CUA_MACOS_LIVE=1`）。
+Host 用例使用模拟设备。Swift 的 SubmissionActivityTests 在进程内操作 AppKit 按钮。非 Debug 构建使用仅存在于测试目标中的离线接收端验证活动计数与读回，未经过真实 AX 采集或生产登录链路。已获辅助功能和屏幕录制权限的隔离 Mac 可另行运行 `desktop.e2e.test.ts` 的双窗验收（需已暂存的 debug 构建和 `AGH_CUA_MACOS_LIVE=1`）。
 
 
 ## Desktop 单窗观察与会话图证

@@ -386,7 +386,7 @@ final class Desktop {
         !obs.restrictedWrite && !PixelControl.sensitive(identity.title)
         && (try? access.requireControl()) != nil && (try? context.check(identity.window)) != nil
       if canAct && mode == "ax",
-        let submission = Submission.capture(nodes, owned: ownedSample, revision: sequence),
+        let submission = Submission.capture(nodes, owned: ownedSample, context: context, revision: sequence),
         let index = nodes.firstIndex(where: { $0.id == submission.element.id })
       {
         obs.submission = submission
