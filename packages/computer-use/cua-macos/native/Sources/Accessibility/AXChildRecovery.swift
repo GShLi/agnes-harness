@@ -101,23 +101,51 @@ struct AXTreeReader<Node: Equatable> {
     }
     let total = try size()
     var slices = [(Range<Int>, [Node])]()
-    func collect(_ indices: Range<Int>) throws {
+    var focus: Node?
+    // A failed large range may split down to individual children. Bound the
+    // extra search and leave calls to recheck the count and each saved slice.
+    var probes = 64
+    var canProbe: Bool {
+      focus == nil && probes > 0 && budget.calls - budget.reserved >= slices.count + 3
+    }
+    func collect(_ indices: Range<Int>, searching: Bool = false) throws {
       guard !indices.isEmpty else { return }
+      if searching {
+        guard canProbe else { return }
+        probes -= 1
+      }
       try budget.spend()
       let response = range(node, indices)
       if response.0 == .failure || response.0 == .cannotComplete {
         guard indices.count > 1 else { return }
         let middle = indices.lowerBound + indices.count / 2
-        try collect(indices.lowerBound..<middle)
-        try collect(middle..<indices.upperBound)
+        try collect(indices.lowerBound..<middle, searching: searching)
+        try collect(middle..<indices.upperBound, searching: searching)
         return
       }
       guard let nodes = try value(response), nodes.count == indices.count else {
         throw BranchFailure()
       }
+      if searching {
+        guard let preferred, let match = nodes.first(where: { $0 == preferred }) else { return }
+        focus = match
+      }
       slices.append((indices, nodes))
     }
-    try collect(0..<min(total, room))
+    var next = min(total, room)
+    try collect(0..<next)
+    var chosen = slices.flatMap { $0.1 }
+    if let preferred, room > 0, !chosen.contains(preferred) {
+      while next < total && canProbe {
+        let end = next + min(64, total - next)
+        try collect(next..<end, searching: true)
+        next = end
+      }
+      if let focus {
+        if chosen.count == room { chosen.removeLast() }
+        chosen.append(focus)
+      }
+    }
     // The list may have shifted between calls, even if its length did not change.
     // Publish only actual node identities, never a saved positional reference.
     guard try size() == total else { throw BranchFailure() }
@@ -125,7 +153,7 @@ struct AXTreeReader<Node: Equatable> {
       try budget.spend()
       guard try value(range(node, indices)) == nodes else { throw BranchFailure() }
     }
-    return (slices.flatMap { $0.1 }, total)
+    return (chosen, total)
   }
 
   func windowChildren(budget: AXReadBudget) throws -> [Node] {

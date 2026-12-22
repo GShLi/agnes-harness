@@ -131,7 +131,7 @@ export function macCapabilities(
     vision: boolean
     desktop: boolean
     writesAllowed: boolean
-    requiresReview(action: Action): boolean
+    requiresReview(action: Action, toggle: boolean): boolean
     drafts: ReturnType<typeof macInput>
     generation: string
   },
@@ -162,7 +162,9 @@ export function macCapabilities(
       if (!elements.length) return blocked({ ...c, elements }, 'NO_DRAFT')
       c = { ...c, elements }
     }
-    if (context.requiresReview(c.action)) return blocked(c, 'APPROVAL_REQUIRED')
+    // Older helpers may group all scalar setters. Such a row can include a checkbox.
+    const toggle = c.limits.scalarOnly === 1 && c.limits.numberOnly !== 1 && c.limits.optionOnly !== 1
+    if (context.requiresReview(c.action, toggle)) return blocked(c, 'APPROVAL_REQUIRED')
     return c
   })
   const revision = Number.parseInt(

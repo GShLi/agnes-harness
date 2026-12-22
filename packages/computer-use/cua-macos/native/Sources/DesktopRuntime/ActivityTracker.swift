@@ -162,7 +162,7 @@ extension Desktop {
     let window = windowPlans[id]
     let plan = plans[id]
     let step =
-      window != nil || ["invoke", "perform_action", "key", "click"].contains(plan?.action ?? "")
+      window != nil || (plan.map { DevicePlan.permitsReviewClick($0.request) } ?? false)
     let current = ActivityTracker.stamp(access)
     if let window, arbiter.tracker.allows(reviewed.activity, current: current, step: step) {
       let limit = min(window.deadline, .now + .milliseconds(1200))

@@ -6,6 +6,14 @@ enum AXSetting: Equatable {
   case range(Double, Double, Double)
   case options([String], Int)
 
+  var capabilityLimit: String {
+    switch self {
+    case .toggle: return "booleanOnly"
+    case .range: return "numberOnly"
+    case .options: return "optionOnly"
+    }
+  }
+
   static func number(_ value: Any?) -> Double? {
     guard let n = value as? NSNumber, CFGetTypeID(n) == CFNumberGetTypeID(),
       abs(n.doubleValue) <= 9_007_199_254_740_991
@@ -83,24 +91,36 @@ struct AXCommand: Equatable {
       : before ? "collapse" : "expand"
   }
 
+  static func mechanism(for role: String) -> String? {
+    switch role {
+    case kAXCheckBoxRole, kAXDisclosureTriangleRole, kAXRadioButtonRole: return kAXPressAction
+    case kAXRowRole: return kAXDisclosingAttribute
+    case kAXGroupRole: return kAXExpandedAttribute
+    default: return nil
+    }
+  }
+
+  static func supports(action: String, role: String) -> Bool {
+    guard let mechanism = mechanism(for: role) else { return false }
+    return action == "perform_action"
+      || (mechanism == kAXPressAction && ["click", "invoke"].contains(action))
+  }
+
   static func read(
     role: String, pressed: Bool, value: Any?,
     read: (String) -> Any?, writable: (String) -> Bool
   ) -> Self? {
-    switch role {
-    case kAXCheckBoxRole, kAXDisclosureTriangleRole, kAXRadioButtonRole:
+    guard let key = mechanism(for: role) else { return nil }
+    if key == kAXPressAction {
       guard pressed, let bit = AXSetting.bit(value), role != kAXRadioButtonRole || !bit else {
         return nil
       }
       return Self(
         mechanism: kAXPressAction, attribute: kAXValueAttribute, before: bit,
         disclosure: role == kAXDisclosureTriangleRole)
-    case kAXRowRole, kAXGroupRole:
-      let key = role == kAXRowRole ? kAXDisclosingAttribute : kAXExpandedAttribute
-      guard let bit = AXSetting.bit(read(key)), writable(key) else { return nil }
-      return Self(mechanism: key, attribute: key, before: bit)
-    default: return nil
     }
+    guard let bit = AXSetting.bit(read(key)), writable(key) else { return nil }
+    return Self(mechanism: key, attribute: key, before: bit)
   }
 }
 
@@ -165,7 +185,7 @@ extension ElementState {
     guard let command = catalog.command else { return nil }
     var row: Object = [
       "actionRef": action, "schemaRevision": schema,
-      "name": command.name, "risk": "ordinary",
+      "name": command.name, "risk": "critical",
     ]
     if include { row["schema"] = ["type": "object", "additionalProperties": false] as Object }
     return row

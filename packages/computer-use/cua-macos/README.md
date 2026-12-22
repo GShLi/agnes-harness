@@ -179,10 +179,11 @@ Desktop 的开发环境使用本工作树下的 `.agnes-scratch/desktop-user-dat
 
 请配套更新工具、Host 和 Helper。请求仍使用同一普通工具调用，旧的整段选择和正文引用格式继续有效。新增字段参与契约摘要。回退时三个组件一起回退，无需迁移应用授权。
 
-- 用 `capture(mode=ax)` 查看已授权实例和窗口。默认深度 8，最多 12，最多 200 个节点。按 `parent`、`depth` 和 `focused` 核实焦点路径。读取遇到坏分支会尽量保留已核实的兄弟节点。检查 `limits` 和 `hasUnreadableElements`。可用预算不足以容纳焦点路径时只保留可核实的前段。
+- 用 `capture(mode=ax)` 查看已授权实例和窗口。默认深度 8，最多 12，最多 200 个节点。按 `parent`、`depth` 和 `focused` 核实焦点路径。整组读取失败时，分段查找焦点并复核子节点数量和命中区间，仍须验证所属窗口。每层最多额外探测 64 次，每段最多 64 个节点，受总调用和时间预算限制。检查 `limits` 和 `hasUnreadableElements`。可用预算不足以容纳焦点路径时只保留可核实的前段。
 - 仅需查看菜单时可加 `includeMenu: true`。限应用当前焦点窗口，返回 `application.menu` 中最多 40 个顶层标题，占用同一次采集剩余的节点预算。检查菜单自身的 `truncated`。不展开子菜单，不读取最近文件，不为菜单标题签发动作引用。
 - 先查目标窗口的 `capabilities`，按观察、元素和执行机制匹配。完整观察中，用 `list_actions` 发现已核对的命令，按 `actionRef` 获取 `get_action_schema`，再以同一引用和 `schemaRevision` 执行无参数的 `perform_action`。支持可验证的复选框、未选单选按钮、披露三角形、可展开的组和行。`invoke` 仅用于有核验依据的默认动作。普通按钮、链接、菜单项不能借此触发外发。原有新建文档路径仍单独复核。
-- 非文本控件查看 `list_actions` 的 `setter`。只对声明 `scalarOnly` 的控件用 `set_value`。复选框用布尔 `value`，滑块和步进器用范围内数值，弹出按钮限系统返回的有序字符串选项，传 `optionRef`。不接受属性名、自由字符串或重复设置当前值。观察中的 `checked`、`expanded` 和设置后的实际读回可供核对。
+- 在 Desktop 按步骤授权时，目录动作和复选框的布尔写入均需单次审批。用 `invoke`、`click`、`perform_action` 或 `set_value` 切换同一复选框，审批要求一致。按应用授权时沿用已授予的应用许可。Helper 在复核目标和目录后不再重复弹窗。
+- 非文本控件查看 `list_actions` 的 `setter`。只对声明 `scalarOnly` 的控件用 `set_value`。能力行按 `booleanOnly`、`numberOnly` 或 `optionOnly` 分组。旧版混合标量行按可能包含复选框提示审批。复选框用布尔 `value`，滑块和步进器用范围内数值，弹出按钮限系统返回的有序字符串选项，传 `optionRef`。不接受属性名、自由字符串或重复设置当前值。观察中的 `checked`、`expanded` 和设置后的实际读回可供核对。
 - `scroll` 用相对点命中同窗内已观察的滚动区，单轴、每次 1–10 行。派发前核对滚动条和进度，写后核对实际位置。只支持可写的归一化 AX 滚动条，无行增量时按 0.01 进度一步，不投递滚轮事件。
 - 用 `wait` 的 `after` 引用同窗仍有效的树，等待 1–5000 毫秒。普通控件写入后只保留只读比较基线。命中时重取观察。`delta.updated` 指向旧观察中发生变化的元素，不能继续操作。任一侧截断或不可读时，`delta.partial` 为真，只比较共同可见节点，增删计数为零不代表没有变化。等待不能证明提交结果。
 
