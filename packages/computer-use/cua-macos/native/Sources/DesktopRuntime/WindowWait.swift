@@ -140,12 +140,15 @@ struct WindowSnapshot {
   let instance: String
   let rows: [String: Row]
   let expires: ContinuousClock.Instant
+  let inventoryConsistent: Bool
 
   init(id: String, instance: String, rows: [String: Row],
+       inventoryConsistent: Bool,
        expires: ContinuousClock.Instant = .now + .seconds(15)) {
     self.id = id
     self.instance = instance
     self.rows = rows
+    self.inventoryConsistent = inventoryConsistent
     self.expires = expires
   }
 
@@ -303,7 +306,7 @@ extension Desktop {
     let row = WindowSnapshot.Row(identity: identity,
       state: .init(bounds: rect, visibility: visibility), focus: focus)
     return WindowSnapshot(id: observation.id, instance: instance, rows: [observation.target: row],
-      expires: observation.expires)
+      inventoryConsistent: false, expires: observation.expires)
   }
 
   func windowBaselines(_ target: String) -> [WindowSnapshot] {

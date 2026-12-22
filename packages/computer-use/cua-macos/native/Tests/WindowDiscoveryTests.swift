@@ -4,8 +4,30 @@ import XCTest
 @testable import DesktopRuntime
 
 final class WindowDiscoveryTests: XCTestCase {
+  func testParkedSiblingVetoesHandoffWithoutHidingVisibleTarget() {
+    let bounds = CGRect(x: 10, y: 40, width: 300, height: 200)
+    let shown = WindowLayer(id: 7, pid: 42, bounds: bounds, layer: 0, alpha: 1)
+    let other = WindowLayer(id: 8, pid: 42, bounds: bounds.offsetBy(dx: 310, dy: 0),
+                            layer: 0, alpha: 1, onScreen: false)
+    let layers = [shown, other]
+    let placement = WindowPlacement(hidden: false, minimized: false, pid: 42, bounds: bounds,
+      index: 0, peers: [bounds], layers: layers)
+    XCTAssertEqual(placement.state, "visible")
+    XCTAssertFalse(WindowDiscovery.inventoryMatches(layers, pid: 42, count: 1))
+    XCTAssertFalse(WindowDiscovery.inventoryMatches(nil, pid: 42, count: 1))
+    XCTAssertTrue(WindowDiscovery.inventoryMatches(layers, pid: 42, count: 2))
+    XCTAssertTrue(WindowDiscovery.inventoryMatches(layers, pid: 43, count: 0))
+
+    let baseline = WindowSnapshot(id: "fresh", instance: "instance", rows: [:],
+      inventoryConsistent: WindowDiscovery.inventoryMatches([other], pid: 42, count: 0))
+    let empty: Object = ["snapshot": "fresh", "windows": [Object]()]
+    let reply = WindowDiscovery.reply(empty, snapshot: baseline)
+    XCTAssertNil(reply["privateWindowSnapshot"])
+    XCTAssertEqual((reply["data"] as? Object)?["snapshot"] as? String, baseline.id)
+  }
+
   func testFilteredOrReplacedWindowSnapshotCannotAttestMembership() {
-    let snapshot = WindowSnapshot(id: "fresh", instance: "instance", rows: [:])
+    let snapshot = WindowSnapshot(id: "fresh", instance: "instance", rows: [:], inventoryConsistent: true)
     let empty: Object = ["snapshot": "fresh", "windows": [Object]()]
     let single: Object = ["snapshot": "fresh", "windows": [["target": "only"]]]
     let stale: Object = ["snapshot": "old", "windows": [Object]()]

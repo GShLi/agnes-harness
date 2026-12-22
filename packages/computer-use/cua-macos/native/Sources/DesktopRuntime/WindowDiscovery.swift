@@ -5,12 +5,19 @@ enum WindowDiscovery {
   // Never include this evidence in the public discovery data.
   static func reply(_ data: Object, snapshot: WindowSnapshot?) -> Object {
     var result: Object = ["data": data]
-    if let snapshot, data["snapshot"] as? String == snapshot.id,
+    if let snapshot, snapshot.inventoryConsistent, data["snapshot"] as? String == snapshot.id,
       let windows = data["windows"] as? [Object], windows.count == snapshot.rows.count
     {
       result["privateWindowSnapshot"] = snapshot.id
     }
     return result
+  }
+
+  // A normal layer omitted by AX vetoes complete enumeration, even when
+  // parked at different bounds. Never use CG alone to select a window.
+  static func inventoryMatches(_ layers: [WindowLayer]?, pid: pid_t, count: Int) -> Bool {
+    guard let layers else { return false }
+    return layers.filter { $0.pid == pid && $0.layer == 0 }.count <= count
   }
 
   // Use the unfiltered AXWindows array. A filtered-out sibling could be
@@ -104,7 +111,7 @@ extension Desktop {
         guard !WindowLayer.hasDocument(layers, pid: process.pid) else { throw Refusal.ambiguous }
         try validate()
       }
-      remember(WindowSnapshot(id: snapshot, instance: instance, rows: [:]))
+      remember(WindowSnapshot(id: snapshot, instance: instance, rows: [:], inventoryConsistent: authorizedDesktop))
       return ["snapshot": snapshot, "windows": [Object]()]
     }
     var states = [String: WindowSnapshot.Row]()
@@ -198,7 +205,9 @@ extension Desktop {
     published = true
     // A filtered or truncated list cannot establish membership.
     if authorizedDesktop && states.count == found.count {
-      remember(WindowSnapshot(id: snapshot, instance: instance, rows: states))
+      // Keep the AX baseline for read-only waits even if handoff must reselect.
+      let consistent = WindowDiscovery.inventoryMatches(layers, pid: process.pid, count: states.count)
+      remember(WindowSnapshot(id: snapshot, instance: instance, rows: states, inventoryConsistent: consistent))
     }
     return ["snapshot": snapshot, "windows": rows]
   }
