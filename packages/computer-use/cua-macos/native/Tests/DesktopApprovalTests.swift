@@ -351,8 +351,14 @@
         try await exerciseLaunchLab(singleton: true)
       }
 
-      private func exerciseLaunchLab(singleton: Bool) async throws {
-        try XCTSkipUnless(ProcessInfo.processInfo.environment["AGH_CUA_LAUNCH_LAB"] == "1")
+      func testNaturallyOffSpaceLabWindowsDoNotBind() async throws {
+        try await exerciseLaunchLab(singleton: true, offSpace: true)
+        try await exerciseLaunchLab(singleton: false, offSpace: true)
+      }
+
+      private func exerciseLaunchLab(singleton: Bool, offSpace: Bool = false) async throws {
+        let flag = offSpace ? "AGH_CUA_OFFSPACE_LAB" : "AGH_CUA_LAUNCH_LAB"
+        try XCTSkipUnless(ProcessInfo.processInfo.environment[flag] == "1")
         let files = FileManager.default
         let nonce = UUID().uuidString
         let dir = files.temporaryDirectory.appendingPathComponent(nonce, isDirectory: true)
@@ -379,6 +385,7 @@
         try compiler.run()
         compiler.waitUntilExit()
         try demand(compiler.terminationStatus == 0)
+        if offSpace { try Data().write(to: sentinel.appendingPathExtension("offspace")) }
         try Data().write(to: sentinel)
         let workspace = NSWorkspace.shared
         let front = try XCTUnwrap(workspace.frontmostApplication)
@@ -393,18 +400,41 @@
           while !files.fileExists(atPath: report.path) && .now < limit {
             try await Task.sleep(for: .milliseconds(30))
           }
+          guard files.fileExists(atPath: report.path) else {
+            XCTFail("LaunchLab did not report a visible window with isOnActiveSpace == \(!offSpace)")
+            throw Refusal.unconfirmed
+          }
           let state = try XCTUnwrap(try PropertyListSerialization.propertyList(
             from: Data(contentsOf: report), format: nil) as? Object)
           for flag in ["active", "onSpace", "key", "visible"] {
-            XCTAssertEqual(state[flag] as? Bool, flag == "onSpace" || flag == "visible")
+            XCTAssertEqual(state[flag] as? Bool, (flag == "onSpace" && !offSpace) || flag == "visible")
           }
           let number = try XCTUnwrap(state["window"] as? CGWindowID)
           let rect = CGRect(x: try XCTUnwrap(state["x"] as? CGFloat),
             y: try XCTUnwrap(state["y"] as? CGFloat), width: try XCTUnwrap(state["width"] as? CGFloat),
             height: try XCTUnwrap(state["height"] as? CGFloat))
+          if offSpace {
+            let layers = try WindowLayer.current(includingOffscreenFor: process.pid)
+            let own = layers.filter { $0.pid == process.pid && $0.id == number }
+            XCTAssertEqual(own.count, 1)
+            XCTAssertEqual(own.first?.onScreen, false)
+            XCTAssertEqual(own.first?.bounds, rect)
+            XCTAssertFalse(try WindowLayer.current().contains { $0.id == number })
+            let landing = WindowPlacement(hidden: false, minimized: false, pid: process.pid,
+              bounds: rect, index: 0, peers: [rect], layers: layers)
+            XCTAssertEqual(landing.state, "unknown")
+            XCTAssertNil(landing.id)
+            XCTAssertThrowsError(try WindowSnapshot.checkRemoval(layers, pid: process.pid,
+              id: number, bounds: rect))
+            XCTAssertThrowsError(try WindowRecovery.select(hidden: false, active: false,
+              windowCount: 0, exact: false, minimized: false,
+              hasWindowLayer: WindowLayer.hasDocument(layers, pid: process.pid)))
+            try demand(process.isCurrent && front == workspace.frontmostApplication && !app.isActive)
+            return process
+          }
           let placement = try await waitForPlacement(pid: process.pid, number: number, rect: rect) {
             try demand(process.isCurrent && front == workspace.frontmostApplication && !app.isActive)
-            return try (app.isHidden, WindowLayer.current())
+            return try (app.isHidden, WindowLayer.current(includingOffscreenFor: process.pid))
           }
           let landing = try XCTUnwrap(placement, "WindowServer did not confirm the launched window in time")
           XCTAssertEqual(landing.id, number)
