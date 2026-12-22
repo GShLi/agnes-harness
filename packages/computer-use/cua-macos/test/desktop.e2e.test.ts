@@ -565,18 +565,29 @@ it.skipIf(process.env.AGH_CUA_DENIED_LAB !== '1')(
     try {
       execFileSync('/usr/bin/unzip', ['-q', join(dir, 'staged/helper.zip'), '-d', root])
       const bin = join(root, 'AGH Computer Use.app/Contents/MacOS/AGH Computer Use')
-      const permissions = JSON.parse(execFileSync(bin, ['--probe'], { env: {}, timeout: 5000 }).toString())
-      if (permissions.accessibility && permissions.screen) return skip('Already authorized')
-      expect([permissions.accessibility, permissions.screen]).toContain(false)
-      const result = spawnSync(bin, ['--desktop-session'], {
+      const digest = sha(readFileSync(bin))
+      const wrong = spawnSync(bin, ['--launch', '--capability-status', '0'.repeat(64)], {
         env: {},
         timeout: 5000,
-        stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe'],
+      })
+      expect(wrong.status).toBe(78)
+      expect(wrong.stdout).toHaveLength(0)
+      const permissions = JSON.parse(
+        execFileSync(bin, ['--launch', '--capability-status', digest], { env: {}, timeout: 7000 }).toString(),
+      )
+      if (permissions.accessibility && permissions.screen) return skip('Already authorized')
+      expect([permissions.accessibility, permissions.screen]).toContain(false)
+      expect(spawnSync(bin, ['--desktop-session'], { env: {}, timeout: 5000 }).status).toBe(77)
+      const result = spawnSync(bin, ['--launch', '--desktop-session', digest], {
+        env: {},
+        timeout: 5000,
+        stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe', 'pipe', 'pipe'],
       })
       expect(result.status).toBe(77)
-      for (const channel of [1, 3, 4]) expect(result.output[channel]).toHaveLength(0)
+      for (const channel of [1, 3, 4, 5, 6]) expect(result.output[channel]).toHaveLength(0)
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
   },
+  15000,
 )

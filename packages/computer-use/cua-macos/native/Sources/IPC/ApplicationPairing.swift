@@ -60,20 +60,21 @@
 
     private static func finish(_ result: Object) -> Never {
       guard let data = try? JSONSerialization.data(withJSONObject: result) else { exit(77) }
-      FileHandle.standardOutput.write(data)
+      IndependentLaunch.file(1).write(data)
+      IndependentLaunch.complete()
       exit(0)
     }
 
     public static func run() throws {
-      let parent = getppid()
+      let parent = IndependentLaunch.host
       let helper = try InstalledApp()
       _ = try helper.current()
-      let input = try FileHandle.standardInput.read(upToCount: 4097) ?? Data()
+      let input = try IndependentLaunch.file(0).read(upToCount: 4097) ?? Data()
       try demand(input.count <= 4096)
       let request = try Request.read(input)
       let control = try DesktopControl(loginPath: LoginLock.loginPath(), expected: request.stamp)
       func check() throws {
-        try demand(parent > 1 && parent == getppid() && desktopAvailable() && Permissions.probe().ready
+        try demand(parent > 1 && parent == IndependentLaunch.host && desktopAvailable() && Permissions.probe().ready
           && control.current && CGDisplayIsAsleep(CGMainDisplayID()) == 0)
       }
       try check()
@@ -103,6 +104,7 @@
           let owner = try LoginLock()
           try owner.marker.validate(pending)
           let fence = SessionFence(desktopControl: control)
+          IndependentLaunch.protect(fence)
           let arbiter = try InputArbiter(fence, holding: owner)
           let lease = ref(), action = ref(), epoch = control.stamp.controlEpoch
           try fence.open(lease, epoch)

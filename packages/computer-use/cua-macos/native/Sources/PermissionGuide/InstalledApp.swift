@@ -45,7 +45,7 @@
     }
 
     func current() throws -> URL {
-      guard validSignature(),
+      guard Self.validSignature(app: app),
         try FileID(app, type: S_IFDIR) == bundleFile,
         try FileID(executable, type: S_IFREG) == binaryFile
       else { throw Refusal.forbidden }
@@ -54,7 +54,7 @@
 
     // Recreate static code each time to avoid cached results after an update.
     // SecCodeCheckValidity binds the disk CodeDirectory hash to the live task.
-    private func validSignature() -> Bool {
+    static func validSignature(app: URL, peer: SecCode? = nil) -> Bool {
       let flags = SecCSFlags()
       var disk: SecStaticCode?
       var running: SecCode?
@@ -80,7 +80,9 @@
       guard SecRequirementCreateWithString(rule as CFString, flags, &requirement) == errSecSuccess,
         let requirement
       else { return false }
-      return SecCodeCheckValidity(running, flags, requirement) == errSecSuccess
+      guard SecCodeCheckValidity(running, flags, requirement) == errSecSuccess else { return false }
+      guard let peer else { return true }
+      return SecCodeCheckValidity(peer, flags, requirement) == errSecSuccess
     }
   }
 #endif

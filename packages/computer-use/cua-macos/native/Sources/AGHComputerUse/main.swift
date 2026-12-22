@@ -2,9 +2,25 @@ import DesktopRuntime
 import Foundation
 
 // Local entry points only. No unauthenticated command transport.
-switch Array(CommandLine.arguments.dropFirst()) {
-case ["--capability-status"]:
-  FileHandle.standardOutput.write(try JSONEncoder().encode(Permissions.capabilityStatus()))
+var arguments = Array(CommandLine.arguments.dropFirst())
+#if DEBUG || AGH_RELEASE
+  do {
+    if arguments.count == 3 && arguments[0] == "--launch" {
+      try IndependentLaunch.launch(arguments[1], digest: arguments[2])
+      exit(0)
+    }
+    if arguments.count == 3 && arguments[0] == "--independent" {
+      try IndependentLaunch.receive(path: arguments[1], verb: arguments[2])
+      arguments = [arguments[2]]
+    } else if let verb = arguments.first, [
+      "--desktop-session", "--model-session", "--pair-session", "--sample-session", "--app-pair"
+    ].contains(verb) {
+      exit(77)
+    }
+  } catch { exit(77) }
+#endif
+
+switch arguments {
 case ["--probe"]:
   FileHandle.standardOutput.write(try JSONEncoder().encode(Permissions.probe()))
 case ["--self-test"]:

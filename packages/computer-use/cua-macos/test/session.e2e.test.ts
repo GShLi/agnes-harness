@@ -1,12 +1,14 @@
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { Duplex } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { createNativeDial } from '@agnes/cua/native-client'
 import { packet } from '@agnes/cua-contract/wire'
-import { expect, it } from 'vitest'
+import { expect, it, onTestFinished } from 'vitest'
 import { createProvider } from '../src/index.js'
 
 const root = new URL(`../dist/native/darwin-${process.arch}/`, import.meta.url)
@@ -14,87 +16,112 @@ const bin = fileURLToPath(new URL('raw/AGH Computer Use', root))
 const staged = new URL('staged/manifest.json', root)
 it.skipIf(process.platform !== 'darwin' || !existsSync(bin) || !existsSync(staged))(
   'negotiates private lanes with the debug Swift process and revokes its diagnostic lease',
-  async () => {
-    const manifest = readFileSync(staged)
-    const { channel, helperBuild, contractSha256, capabilitySet } = JSON.parse(manifest.toString())
-    expect(channel).toBe('debug')
-    expect(capabilitySet).toBe('diagnostics-v1')
-    const spec = {
-      platform: 'darwin',
-      arch: process.arch as 'x64' | 'arm64',
-      protocol: 1,
-      device: 'fixture',
-      desktop: 'seat',
-      helperBuild,
-      manifestDigest: createHash('sha256').update(manifest).digest('hex'),
-    } as const
-    const signal = AbortSignal.timeout(5000)
-    const processHandle = spawn(bin, ['--diagnostic-ipc'], {
-      stdio: ['pipe', 'pipe', 'ignore', 'pipe', 'pipe'],
-      env: {},
-    })
-    const exit = once(processHandle, 'exit')
-    try {
-      const { stdin, stdout } = processHandle
-      if (!stdin || !stdout) throw new Error('Missing work pipe')
-      const control = processHandle.stdio[3] as Duplex
-      const secretPipe = processHandle.stdio[4] as Duplex
-      const provider = createProvider(
-        createNativeDial(async () => {
-          const key = randomBytes(32)
-          secretPipe.end(
-            packet(Buffer.from(JSON.stringify({ ...spec, contractSha256, secret: key.toString('base64') }))),
-          )
-          return {
-            verifiedPeer: spec,
-            role: 'execution',
-            pairingKey: key,
-            contractSha256,
-            allowedActions: [],
-            work: { incoming: stdout, send: (bytes) => stdin.write(bytes) },
-            control: { incoming: control, send: (bytes) => control.write(bytes) },
-            grantCurrent: () => false,
-            close() {
-              stdin.end()
-              control.end()
-            },
-          }
-        }),
-      )
-      const conn = await provider.connect(spec, signal)
-      const owner = {
-        actor: 'user',
-        profile: 'test',
-        generation: 'v1',
-        device: 'fixture',
-        desktop: 'seat',
-        rootId: 'root',
-        session: 'session',
-        lane: 'main',
-        toolUseId: 'tool',
-        cancelEpoch: 0,
-        definitionFingerprint: 'tool',
-        permissionMode: 'app',
-      } as const
-      const lease = await conn.open(owner, signal)
-      for (const other of [{ session: 'second' }, { lane: 'review' }, { actor: 'other' }]) {
-        await expect(conn.open({ ...owner, ...other }, signal)).rejects.toThrow('RESOURCE_BUSY')
-      }
-      expect(await conn.probe(lease, undefined, signal)).toEqual([])
-      const stopped = { epoch: 1, cleanup: 'clear', inFlight: [] }
-      expect(await conn.interrupt({ leaseId: lease.id, epoch: 1 }, 'revoke', signal)).toEqual(stopped)
-      await expect(conn.probe(lease, undefined, signal)).rejects.toThrow()
-      expect(await conn.close(lease, signal)).toEqual(stopped)
-      await expect(conn.open({ ...owner, session: 'second' }, signal)).rejects.toThrow('RESOURCE_BUSY')
-      await expect(conn.open(owner, signal)).rejects.toThrow('STALE_TARGET')
-      const fresh = await conn.open({ ...owner, cancelEpoch: 1 }, signal)
-      expect(fresh.id).not.toBe(lease.id)
-      await conn.close(fresh, signal)
-      await conn.dispose()
-    } finally {
-      processHandle.kill()
-      await exit
-    }
-  },
+  () => exercise(bin, ['--diagnostic-ipc']),
   10000,
 )
+
+it.skipIf(process.env.AGH_CUA_DENIED_LAB !== '1')(
+  'pairs and revokes diagnostic lanes through an independent signed app without desktop authority',
+  async () => {
+    const directory = mkdtempSync(join(realpathSync(tmpdir()), 'agh-private-lanes-'))
+    onTestFinished(() => rmSync(directory, { recursive: true, force: true }))
+    execFileSync('/usr/bin/unzip', ['-q', fileURLToPath(new URL('staged/helper.zip', root)), '-d', directory])
+    const worker = join(directory, 'AGH Computer Use.app/Contents/MacOS/AGH Computer Use')
+    await exercise(worker, [
+      '--launch',
+      '--diagnostic-ipc',
+      createHash('sha256').update(readFileSync(worker)).digest('hex'),
+    ])
+  },
+  15000,
+)
+
+async function exercise(executable: string, args: string[]) {
+  const manifest = readFileSync(staged)
+  const { channel, helperBuild, contractSha256, capabilitySet } = JSON.parse(manifest.toString())
+  expect(channel).toBe('debug')
+  expect(capabilitySet).toBe('diagnostics-v1')
+  const spec = {
+    platform: 'darwin',
+    arch: process.arch as 'x64' | 'arm64',
+    protocol: 1,
+    device: 'fixture',
+    desktop: 'seat',
+    helperBuild,
+    manifestDigest: createHash('sha256').update(manifest).digest('hex'),
+  } as const
+  const signal = AbortSignal.timeout(9000)
+  const processHandle = spawn(executable, args, {
+    stdio: ['pipe', 'pipe', 'ignore', 'pipe', 'pipe'],
+    env: {},
+  })
+  const exit = once(processHandle, 'exit')
+  try {
+    const { stdin, stdout } = processHandle
+    if (!stdin || !stdout) throw new Error('Missing work pipe')
+    const control = processHandle.stdio[3] as Duplex
+    const secretPipe = processHandle.stdio[4] as Duplex
+    const provider = createProvider(
+      createNativeDial(async () => {
+        const key = randomBytes(32)
+        secretPipe.end(
+          packet(Buffer.from(JSON.stringify({ ...spec, contractSha256, secret: key.toString('base64') }))),
+        )
+        return {
+          verifiedPeer: spec,
+          role: 'execution',
+          pairingKey: key,
+          contractSha256,
+          allowedActions: [],
+          work: { incoming: stdout, send: (bytes) => stdin.write(bytes) },
+          control: { incoming: control, send: (bytes) => control.write(bytes) },
+          grantCurrent: () => false,
+          close() {
+            stdin.end()
+            control.end()
+          },
+        }
+      }),
+    )
+    const conn = await provider.connect(spec, signal)
+    const owner = {
+      actor: 'user',
+      profile: 'test',
+      generation: 'v1',
+      device: 'fixture',
+      desktop: 'seat',
+      rootId: 'root',
+      session: 'session',
+      lane: 'main',
+      toolUseId: 'tool',
+      cancelEpoch: 0,
+      definitionFingerprint: 'tool',
+      permissionMode: 'app',
+    } as const
+    const lease = await conn.open(owner, signal)
+    for (const other of [{ session: 'second' }, { lane: 'review' }, { actor: 'other' }]) {
+      await expect(conn.open({ ...owner, ...other }, signal)).rejects.toThrow('RESOURCE_BUSY')
+    }
+    expect(await conn.probe(lease, undefined, signal)).toEqual([])
+    const stopped = { epoch: 1, cleanup: 'clear', inFlight: [] }
+    expect(await conn.interrupt({ leaseId: lease.id, epoch: 1 }, 'revoke', signal)).toEqual(stopped)
+    await expect(conn.probe(lease, undefined, signal)).rejects.toThrow()
+    expect(await conn.close(lease, signal)).toEqual(stopped)
+    await expect(conn.open({ ...owner, session: 'second' }, signal)).rejects.toThrow('RESOURCE_BUSY')
+    await expect(conn.open(owner, signal)).rejects.toThrow('STALE_TARGET')
+    const fresh = await conn.open({ ...owner, cancelEpoch: 1 }, signal)
+    expect(fresh.id).not.toBe(lease.id)
+    if (args[0] === '--launch') {
+      // Neither Host lane has been closed. Losing only the broker must
+      // terminate the independent instance and invalidate its active lease.
+      const lost = once(stdout, 'end', { signal: AbortSignal.timeout(3000) })
+      expect(processHandle.kill()).toBe(true)
+      await lost
+      await expect(conn.probe(fresh, undefined, signal)).rejects.toThrow()
+    } else await conn.close(fresh, signal)
+    await conn.dispose()
+  } finally {
+    processHandle.kill()
+    await exit
+  }
+}

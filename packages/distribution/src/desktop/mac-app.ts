@@ -10,6 +10,7 @@ export type AppCommand =
 // One request per verified local helper. Pairing material stays out of argv and JSON results.
 export async function runAppCommand(
   bin: string,
+  executableSha256: string,
   command: AppCommand,
   stamp: ReturnType<typeof macControlStamp>,
   diagnostics: NodeJS.WritableStream,
@@ -18,7 +19,7 @@ export async function runAppCommand(
   const code = randomBytes(4).toString('hex')
   diagnostics.write(`请核对本机弹窗的配对码 ${code} 和操作目标。\n`)
   signal.throwIfAborted()
-  const result = promisify(execFile)(bin, ['--app-pair'], {
+  const result = promisify(execFile)(bin, ['--launch', '--app-pair', executableSha256], {
     signal,
     env: {},
     timeout: 90000,

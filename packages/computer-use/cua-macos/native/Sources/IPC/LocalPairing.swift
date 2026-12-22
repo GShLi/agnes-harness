@@ -15,9 +15,9 @@
         let expectedIdentifier = "ai.agnes.computer-use.debug"
       #endif
       guard Bundle.main.bundleIdentifier == expectedIdentifier,
-        getppid() > 1, desktopAvailable(), Permissions.probe().ready
+        IndependentLaunch.host > 1, desktopAvailable(), Permissions.probe().ready
       else { throw Refusal.forbidden }
-      let initial = FileHandle(fileDescriptor: 4)
+      let initial = IndependentLaunch.file(4)
       let bootstrap = try DiagnosticSession.readBootstrap(initial)
       let control = try bootstrap.bindControl()
       // The ordinary IPC watchdog starts only after the user has paired.
@@ -25,7 +25,7 @@
       let pairingWatch = control.watch { _exit(77) }
       pairingWatch.setCancelHandler { finished.signal() }
       defer { pairingWatch.cancel() }
-      let parent = getppid()
+      let parent = IndependentLaunch.host
       var buffer = [CChar](repeating: 0, count: 4096)
       guard proc_pidpath(parent, &buffer, UInt32(buffer.count)) > 0 else { throw Refusal.forbidden }
       let client = URL(fileURLWithPath: String(cString: buffer))
@@ -50,7 +50,7 @@
           candidates, resume: control.stamp.controlEpoch > 0 || !pendingResume.isEmpty, verified: { peer = $0 }
         ) {
           try reserve()
-          try demand(getppid() == parent && desktopAvailable() && Permissions.probe().ready)
+          try demand(IndependentLaunch.host == parent && desktopAvailable() && Permissions.probe().ready)
         }
       } else {
         let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 420, height: 28))
@@ -81,12 +81,12 @@
         alert.accessoryView = picker
         app.activate()
         guard alert.runModal() == .alertSecondButtonReturn, picker.indexOfSelectedItem > 0,
-          getppid() == parent, desktopAvailable()
+          IndependentLaunch.host == parent, desktopAvailable()
         else { throw Refusal.forbidden }
         try reserve()
         selection = .running(candidates[picker.indexOfSelectedItem - 1])
       }
-      guard getppid() == parent, desktopAvailable(), Permissions.probe().ready else {
+      guard IndependentLaunch.host == parent, desktopAvailable(), Permissions.probe().ready else {
         throw Refusal.forbidden
       }
       guard let reservation, reservation.current else { throw Refusal.unavailable }
@@ -117,7 +117,7 @@
       pairingWatch.cancel()
       // No pending selection callback may terminate an active key guardian.
       try demand(finished.wait(timeout: .now() + 1) == .success && control.current)
-      let ready = FileHandle(fileDescriptor: 5)
+      let ready = IndependentLaunch.file(5)
       try ready.write(contentsOf: Data([1]))
       try ready.close()
       DispatchQueue.global().async {

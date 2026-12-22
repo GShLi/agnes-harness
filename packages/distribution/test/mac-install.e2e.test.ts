@@ -18,7 +18,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished } from 'vitest'
 import { verifyDebug } from '../../computer-use/cua-macos/scripts/artifact.mjs'
-import { capabilityStatus } from '../src/desktop/mac-device.js'
+import { capabilityStatus, probe } from '../src/desktop/mac-device.js'
 import { type MacPayload, macInstaller } from '../src/desktop/mac-install.js'
 
 const empty: MacPayload = { manifest: '', signature: '', archive: '', publicKey: '', contractSha256: '' }
@@ -45,6 +45,35 @@ it('reports absence without creating a directory and refuses a redirected Applic
 
 const live = process.env.AGH_CUA_MACOS_LIVE === '1' || (process.platform === 'darwin' && !!process.env.CI)
 const sha = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
+
+it.skipIf(!live && process.env.AGH_CUA_DENIED_LAB !== '1')(
+  'rejects a stale runtime between two independent App connections without reusing readiness',
+  async () => {
+    const installer = macInstaller(verifyDebug(), temporaryHome())
+    installer.install()
+    const current = installer.verify()
+    const first = await probe(current)
+    expect(first).toMatchObject({
+      connection: 'verified',
+      permissions: { accessibility: expect.any(Boolean), screenRecording: expect.any(Boolean) },
+    })
+    const stale = { ...current, executableSha256: '0'.repeat(64) }
+    expect(await probe(stale)).toMatchObject({
+      connection: 'version',
+      ready: false,
+      permissions: { accessibility: null, screenRecording: null },
+    })
+    const fresh = await probe(installer.verify())
+    expect(fresh).toMatchObject({ connection: 'verified' })
+    const worker = capabilityStatus(current)
+    expect(fresh.permissions).toEqual({
+      accessibility: worker.accessibility,
+      screenRecording: worker.screen,
+    })
+    expect(fresh.ready).toBe(fresh.available && !worker.locked && worker.accessibility && worker.screen)
+  },
+  45000,
+)
 
 it.skipIf(!live)('requires the embedded pair and preserves foreign apps and links', () => {
   const home = temporaryHome()

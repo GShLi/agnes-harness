@@ -88,7 +88,7 @@
     ) throws -> Selection {
       let helper = try InstalledApp()
       _ = try helper.current()
-      let pipe = FileHandle(fileDescriptor: 6, closeOnDealloc: true)
+      let pipe = IndependentLaunch.file(6, closeOnDealloc: true)
       let list = Array(candidates.prefix(255))
       let running = try list.map(describe)
       let installed = DesktopInstallation.discover(limit: 255 - list.count)

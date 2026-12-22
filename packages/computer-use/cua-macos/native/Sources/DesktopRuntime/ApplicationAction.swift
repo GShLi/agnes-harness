@@ -22,7 +22,7 @@
     }
 
     static func catalog(runningOnly: Bool) throws -> [Self] {
-      let live = ProcessRef.running().filter { $0.pid != getpid() && $0.pid != getppid() }
+      let live = ProcessRef.running().filter { $0.pid != getpid() && $0.pid != IndependentLaunch.host }
       var rows = try live.map(Self.init)
       if !runningOnly {
         rows += DesktopInstallation.discover(limit: .max).map(Self.init)

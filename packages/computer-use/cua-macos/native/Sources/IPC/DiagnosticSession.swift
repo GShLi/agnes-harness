@@ -3,7 +3,7 @@
   import Darwin
   import Foundation
 
-  // Inherited pipes only. The diagnostic mode has no app or desktop authority.
+  // Private Host pipes only. The diagnostic mode has no app or desktop authority.
   public enum DiagnosticSession {
     private typealias Object = [String: Any]
     public struct Bootstrap: Decodable {
@@ -57,7 +57,7 @@
       var frame = response
       frame["payload"] = payload
       let bytes = try JSONSerialization.data(withJSONObject: frame)
-      try FileHandle.standardOutput.write(
+      try IndependentLaunch.file(1).write(
         contentsOf:
           withUnsafeBytes(of: UInt32(bytes.count).bigEndian) { Data($0) } + bytes)
     }
@@ -94,7 +94,7 @@
       target: NSRunningApplication? = nil, sample: Bool = false, bootstrap: Bootstrap? = nil,
       model: Bool = false, authorizedDesktop: Bool = false
     ) throws {
-      let config = try bootstrap ?? readBootstrap(FileHandle(fileDescriptor: 4), sample: sample)
+      let config = try bootstrap ?? readBootstrap(IndependentLaunch.file(4), sample: sample)
       var desktopPID: pid_t?
       if let review = config.sampleReview {
         try demand(sample && target != nil && !model && !authorizedDesktop)
@@ -112,18 +112,19 @@
       pending: DesktopLaunch?, clipboard: Bool = false
     ) throws {
       try demand(pending == nil || (authorizedDesktop && model && !sample && target?.processIdentifier == pending?.selected?.pid))
-      let control = FileHandle(fileDescriptor: 3)
-      let config = try bootstrap ?? readBootstrap(FileHandle(fileDescriptor: 4))
+      let control = IndependentLaunch.file(3)
+      let config = try bootstrap ?? readBootstrap(IndependentLaunch.file(4))
       let desktopControl = try reservation != nil || target != nil || pending != nil
         ? config.bindControl() : nil
       let fence = SessionFence(desktopControl: desktopControl)
+      IndependentLaunch.protect(fence)
       let emergency = desktopControl?.watch {
         fence.invalidate()
         fence.keys.drain()
         _exit(77)
       }
       defer { emergency?.cancel() }
-      let first = try packet(.standardInput)
+      let first = try packet(IndependentLaunch.file(0))
       let (header, hello, response) = try Wire.request(first, 1)
       guard let connection = header["connection"] as? String, connection.count == 64,
         header["method"] as? String == "hello", hello["role"] as? String == "execution",
@@ -140,7 +141,7 @@
         secret: config.secret, firstHello: first, challenge: challenge,
         arch: config.arch, device: config.device, desktop: config.desktop)
       try reply(response, ["challenge": challenge, "proof": pairing.helperProof])
-      let (second, answer, ready) = try Wire.request(packet(.standardInput), 2)
+      let (second, answer, ready) = try Wire.request(packet(IndependentLaunch.file(0)), 2)
       guard second["connection"] as? String == connection, second["method"] as? String == "hello",
         let proof = answer["proof"] as? String, proof.utf8.count == 64,
         proof.allSatisfy({ $0.isASCII && $0.isHexDigit })
@@ -217,6 +218,7 @@
         } catch {
           fence.invalidate()
           fence.keys.drain()
+          IndependentLaunch.complete()
           exit(0)
         }
       }
@@ -231,11 +233,11 @@
         sent += 1
         var frame = result
         frame["seq"] = sent
-        try FileHandle.standardOutput.write(
+        try IndependentLaunch.file(1).write(
           contentsOf: session.work.seal(JSONSerialization.data(withJSONObject: frame)))
       }
       while true {
-        let packet = try session.work.open(packet(.standardInput))
+        let packet = try session.work.open(packet(IndependentLaunch.file(0)))
         seq += 1
         let (h, p, base) = try Wire.request(packet, seq)
         let requestStart = ContinuousClock.now

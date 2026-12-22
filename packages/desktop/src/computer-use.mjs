@@ -72,6 +72,9 @@ export function computerUseController(paths, dialog, zh, access, execute = promi
       const value = device?.permissions?.[key]
       permissions[key] = typeof value === 'boolean' ? value : null
     }
+    const connection = ['verified', 'timeout', 'version'].includes(device?.connection)
+      ? device.connection
+      : 'unavailable'
     const probeFailed =
       enabled &&
       device?.installed !== false &&
@@ -86,10 +89,12 @@ export function computerUseController(paths, dialog, zh, access, execute = promi
       requested: row?.desired === 'enabled',
       helper: device?.installed === true,
       probeFailed,
+      connection,
       guiding: guide?.permission,
       ready:
         enabled &&
         device?.installed === true &&
+        connection === 'verified' &&
         device.ready === true &&
         device.available === true &&
         permissions.accessibility === true &&

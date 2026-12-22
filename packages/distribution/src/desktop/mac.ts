@@ -37,17 +37,19 @@ type IO = {
 
 function explain(status: Awaited<ReturnType<typeof probe>>) {
   const p = status.permissions
-  const flag = (value: boolean) => (value ? '已允许' : '未检测到')
+  const flag = (value: boolean | null) => (value === null ? '未确认' : value ? '已允许' : '未检测到')
   return [
     `已验证 ${status.app} (${status.helperBuild})`,
     `辅助功能 ${flag(p.accessibility)} · 屏幕录制${flag(p.screenRecording)}`,
-    !status.available
-      ? '请解锁桌面并关闭其他配对或权限窗口后重试。'
-      : status.ready
-        ? '可运行 agh computer-use demo 自检，或用 agh computer-use start 配对应用。'
-        : p.accessibility && p.screenRecording
-          ? '配套应用已获授权，但当前执行进程无法使用权限。请重新启动 AGH 并检查状态。'
-          : '运行 agh computer-use permissions 打开权限引导，按系统提示重启后重新检查。',
+    status.connection !== 'verified'
+      ? '本机组件连接失败（' + status.connection + '）。请核对配套版本后重新运行 status。'
+      : !status.available
+        ? '请解锁桌面并关闭其他配对或权限窗口后重试。'
+        : status.ready
+          ? '可运行 agh computer-use demo 自检，或用 agh computer-use start 配对应用。'
+          : p.accessibility && p.screenRecording
+            ? '系统已授权，但执行组件不可用。请确认 Mac 已解锁、AGH 与组件版本匹配后重新检查。'
+            : '运行 agh computer-use permissions 打开权限引导，按系统提示重启后重新检查。',
   ].join('\n')
 }
 
@@ -148,6 +150,7 @@ async function perform(command: Command, payload: MacPayload, io: IO, json: bool
       if (!status.ready) throw new Error('PERMISSIONS_REQUIRED')
       const result = await runAppCommand(
         join(verified.app, executable),
+        verified.executableSha256,
         command,
         desktopControl,
         io.stderr,

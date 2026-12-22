@@ -100,6 +100,7 @@ export function macDevelopmentDial(
     const child = spawn(
       bin,
       [
+        '--launch',
         target.kind === 'desktop'
           ? '--desktop-session'
           : target.kind === 'model'
@@ -107,6 +108,7 @@ export function macDevelopmentDial(
             : interactive
               ? '--pair-session'
               : '--sample-session',
+        install.executableSha256,
       ],
       {
         stdio: [

@@ -1,8 +1,6 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { tmpdir, userInfo } from 'node:os'
+import { userInfo } from 'node:os'
 import { join } from 'node:path'
-import { setTimeout as delay } from 'node:timers/promises'
 import { macControlStamp } from '@agnes/cua-macos'
 import { executable, requireSafe } from './mac-files.js'
 import { type MacPayload, macArchitecture, macInstaller } from './mac-install.js'
@@ -17,30 +15,6 @@ function permissions(bytes: Buffer) {
   return { accessibility, screen }
 }
 
-// A direct child can inherit the terminal's TCC identity. Ask Launch Services
-// to start the verified app independently, using a private, single-use reply.
-async function appPermissions(app: string) {
-  const dir = await mkdtemp(join(tmpdir(), 'agh-mac-permissions-'))
-  const path = join(dir, 'reply')
-  try {
-    await writeFile(path, '', { flag: 'wx', mode: 0o600 })
-    execFileSync('/usr/bin/open', ['-n', '-g', '--stdout', path, app, '--args', '--probe'], {
-      env: {},
-      timeout: 5000,
-      stdio: 'ignore',
-    })
-    // open -W can miss the exit of a short-lived probe. Wait for the JSON reply.
-    for (let i = 0; i < 100; i++) {
-      const bytes = await readFile(path)
-      if (bytes.length) return permissions(bytes)
-      await delay(50)
-    }
-    throw new Error('DESKTOP_UNAVAILABLE')
-  } finally {
-    await rm(dir, { recursive: true, force: true })
-  }
-}
-
 export async function probe(install: VerifiedMac) {
   const bin = join(install.app, executable)
   const options = {
@@ -49,12 +23,26 @@ export async function probe(install: VerifiedMac) {
     maxBuffer: 1024,
     stdio: ['ignore', 'pipe', 'ignore'] as ['ignore', 'pipe', 'ignore'],
   }
-  const { accessibility, screen } = await appPermissions(install.app)
-  const child = permissions(execFileSync(bin, ['--probe'], options))
-  let available = false
+  let connection: 'verified' | 'timeout' | 'version' | 'unavailable' = 'unavailable'
+  let worker: ReturnType<typeof capabilityStatus> | undefined
   try {
-    available = execFileSync(bin, ['--guide-check'], options).toString().trim() === 'agh-cu-guide-v1'
-  } catch {}
+    worker = capabilityStatus(install)
+    connection = 'verified'
+  } catch (error) {
+    const failure = error as { status?: number; code?: string }
+    if (failure.status === 75 || failure.code === 'ETIMEDOUT') connection = 'timeout'
+    if (failure.status === 78) connection = 'version'
+  }
+  // A failed handshake cannot tell us whether macOS granted access. Preserve
+  // the connection error and never launch a second, unchecked permission probe.
+  const accessibility = worker?.accessibility ?? null
+  const screen = worker?.screen ?? null
+  let available = false
+  if (worker) {
+    try {
+      available = execFileSync(bin, ['--guide-check'], options).toString().trim() === 'agh-cu-guide-v1'
+    } catch {}
+  }
   return {
     installed: true,
     channel: install.channel ?? 'debug',
@@ -62,7 +50,8 @@ export async function probe(install: VerifiedMac) {
     helperBuild: install.helperBuild,
     available,
     permissions: { accessibility, screenRecording: screen },
-    ready: available && accessibility && screen && child.accessibility && child.screen,
+    connection,
+    ready: available && worker?.locked === false && accessibility === true && screen === true,
   }
 }
 
@@ -84,14 +73,18 @@ export function scopedPayload(payload: MacPayload, scope: MacOwner) {
   return copy
 }
 
-// Run only the verified noninteractive entry. No Launch Services, guide, or app chooser.
+// Use the same authenticated Launch Services worker as pairing, without showing a chooser.
 export function capabilityStatus(install: VerifiedMac) {
-  const bytes = execFileSync(join(install.app, executable), ['--capability-status'], {
-    env: {},
-    timeout: 3000,
-    maxBuffer: 1024,
-    stdio: ['ignore', 'pipe', 'ignore'],
-  })
+  const bytes = execFileSync(
+    join(install.app, executable),
+    ['--launch', '--capability-status', install.executableSha256],
+    {
+      env: {},
+      timeout: 8500,
+      maxBuffer: 1024,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    },
+  )
   const { locked, inputMonitoring } = JSON.parse(bytes.toString())
   requireSafe(typeof locked === 'boolean' && typeof inputMonitoring === 'boolean')
   return {

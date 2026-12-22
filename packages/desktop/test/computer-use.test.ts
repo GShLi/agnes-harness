@@ -109,6 +109,7 @@ it.each([
           stdout: JSON.stringify({
             installed: true,
             available: true,
+            connection: 'verified',
             ready: mode === 'incomplete-probe' ? undefined : screenRecording,
             permissions: { accessibility: true, screenRecording },
           }),
@@ -141,7 +142,8 @@ it.each([
           stdout: JSON.stringify({
             installed: true,
             available: true,
-            ready: false,
+            ready: true, // An inconsistent or stale ready bit cannot override a failed connection.
+            connection: 'timeout',
             permissions: { accessibility: mode === 'child-blocked', screenRecording: true },
           }),
         })
@@ -198,6 +200,7 @@ it.each([
   } else if (mode === 'locked' || mode === 'child-blocked') {
     expect(await controller.status()).toMatchObject({
       ready: false,
+      connection: mode === 'locked' ? 'unavailable' : 'timeout',
       available: mode !== 'locked',
       permissions: { accessibility: true, screenRecording: true },
     })
