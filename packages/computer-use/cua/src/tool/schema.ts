@@ -240,6 +240,11 @@ export function macActions(view: View = 'text') {
       modifiers: Type.Array(Type.Literal('shift'), { maxItems: 1 }),
       holdMs: Type.Optional(integer(1, 1000)),
     }),
+    ...(['mouse_move', 'click', 'drag', 'scroll'] as const).flatMap((action) =>
+      shared[action].map((fields) =>
+        closed({ action: Type.Literal(action), ...fields, interaction: Type.Literal('focus') }),
+      ),
+    ),
     closed({ ...scroll, deltaLinesX: delta, deltaLinesY: Type.Literal(0) }),
     closed({ ...scroll, deltaLinesX: Type.Literal(0), deltaLinesY: delta }),
     closed({

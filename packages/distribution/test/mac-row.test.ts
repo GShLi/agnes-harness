@@ -184,7 +184,7 @@ it('reviews a global summary without pairing, selecting an app, launching or reu
         ]),
       },
     })
-    expect(JSON.stringify(result)).not.toMatch(/SCWindow|launch_app|mouse_move|drag/)
+    expect(JSON.stringify(result)).not.toMatch(/SCWindow|launch_app/)
     expect(result).toMatchObject({
       data: {
         items: expect.arrayContaining([
@@ -194,6 +194,9 @@ it('reviews a global summary without pairing, selecting an app, launching or reu
             canExecute: false,
             reason: 'BLOCKED',
           }),
+          ...['element_element', 'element_point', 'point_element', 'point_point'].map((variant) =>
+            expect.objectContaining({ action: 'drag', variant, way: 'focus', canExecute: false }),
+          ),
         ]),
       },
     })
@@ -366,11 +369,11 @@ it('matches the shared Swift capability limits', async () => {
     readFileSync(new URL('../../computer-use/cua-macos/test/mac-contract.json', import.meta.url), 'utf8'),
   ) as [
     string,
-    { action: import('@agnes/cua-contract').Action; mode?: string; key?: string },
+    { action: import('@agnes/cua-contract').Action; mode?: string; key?: string; interaction?: string },
     Record<string, number>?,
   ][]
   const actions = new Set(data.filter(([route]) => route !== 'deny').map(([, r]) => r.action))
-  expect(actions.size).toBe(21)
+  expect(actions.size).toBe(23)
   expect(new Set(data.map(([, r]) => r.action)).size).toBe(24)
   const summary = macCapabilities(
     {
@@ -400,6 +403,7 @@ it('matches the shared Swift capability limits', async () => {
         summary.items.find(
           (c) =>
             c.action === request.action &&
+            (!request.interaction || c.way === request.interaction) &&
             (!request.mode || c.variant === request.mode) &&
             (!request.key ||
               (request.key === 'n'

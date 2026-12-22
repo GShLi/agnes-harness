@@ -57,11 +57,20 @@ final class KeyWatchTests: XCTestCase {
       return
     }
 
+    try assertExecutorDeath(pointer: false)
+  }
+
+  func testDragExecutorDeath() throws {
+    try assertExecutorDeath(pointer: true)
+  }
+
+  private func assertExecutorDeath(pointer: Bool) throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(ref())
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: dir) }
     let sender = Self.peer()
     sender.environment = ["AGH_TEST_FIXTURE": dir.path, "AGH_TEST_WATCH": "sender"]
+    if pointer { sender.environment?["AGH_TEST_DRAG"] = "1" }
     try sender.run()
     sender.waitUntilExit()
     XCTAssertEqual(sender.terminationReason, .uncaughtSignal)
@@ -89,13 +98,16 @@ final class KeyWatchTests: XCTestCase {
   private func execute(_ dir: URL) throws {
     let child = Self.peer()
     child.environment = ["AGH_TEST_FIXTURE": dir.path, "AGH_TEST_WATCH": "watch"]
+    let pointer = ProcessInfo.processInfo.environment["AGH_TEST_DRAG"] == "1"
+      ? PointerPair(button:.left, flags:0, clicks:1, start:.zero, end:CGPoint(x:10,y:15)) : nil
     let target = getppid()
     let config = KeyWatch.Binding(
       parent: getpid(), target: target,
       launched: try XCTUnwrap(ProcessRef.started(target)), tag: .random(in: 1...Int64.max),
-      code: code, shift: true, hold: 1000)
+      code: pointer == nil ? code : 0, shift: pointer == nil, hold: 1000, pointer: pointer)
     let guardProcess = try KeyWatch(config, child: child)
-    let down = try PairReceipt(tag: config.tag).pair(code, shift: true).0
+    let down = try pointer?.event(.leftMouseDown, at:.zero, tag:config.tag)
+      ?? PairReceipt(tag: config.tag).pair(code, shift: true).0
     // CGEvent(data:) assigns the decoding process as the source. Carry
     // the synthetic source fields explicitly, just for this test.
     let payload = try JSONEncoder().encode([
@@ -122,14 +134,31 @@ final class KeyWatchTests: XCTestCase {
 
   private func watch(_ dir: URL) throws {
     let (link, config) = try KeyWatch.receive()
-    let receipt = PairReceipt(sender: config.parent, tag: config.tag)
-    let (down, up) = try receipt.pair(config.code, shift: config.shift)
+    let receipt: PressReceipt
+    let down, up: CGEvent
+    if let pair = config.pointer, let end = pair.end {
+      receipt = PointerReceipt(pair,sender:config.parent,tag:config.tag)
+      down = try pair.event(.leftMouseDown,at:pair.start,tag:config.tag)
+      up = try pair.event(.leftMouseUp,at:end,tag:config.tag)
+    } else {
+      let keyboard = PairReceipt(sender: config.parent, tag: config.tag)
+      (down,up) = try keyboard.pair(config.code,shift:config.shift)
+      receipt = keyboard
+    }
     try demand(link.send(Data([1])))
     let data = try waitFor(dir.appendingPathComponent("down"))
     let source = try JSONDecoder().decode([Int64].self, from: data)
     down.setIntegerValueField(.eventSourceUnixProcessID, value: source[0])
     down.setIntegerValueField(.eventSourceUserData, value: source[1])
-    receipt.observe(.keyDown, down)
+    if let pointer = receipt as? PointerReceipt, let end = pointer.pair.end {
+      pointer.observe(.leftMouseDown,down)
+      let drag = try pointer.pair.event(.leftMouseDragged,at:end,tag:config.tag)
+      drag.setIntegerValueField(.eventSourceUnixProcessID,value:source[0])
+      pointer.observe(.leftMouseDragged,drag)
+      try demand(pointer.position == end)
+    } else {
+      (receipt as? PairReceipt)?.observe(.keyDown,down)
+    }
     try demand(receipt.held)
     try Data([1]).write(to: dir.appendingPathComponent("observed"), options: .atomic)
     let start = DispatchTime.now()
@@ -138,7 +167,11 @@ final class KeyWatchTests: XCTestCase {
       link, hold: config.hold, receipt: receipt, canRelease: { config.current }
     ) {
       count += 1
-      receipt.observe(.keyUp, up)
+      if let pointer = receipt as? PointerReceipt {
+        pointer.observe(.leftMouseUp,up)
+      } else {
+        (receipt as? PairReceipt)?.observe(.keyUp,up)
+      }
     }
     let trace =
       ok && count == 1 && DispatchTime.now() < start + .milliseconds(500)

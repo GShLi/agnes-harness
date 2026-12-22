@@ -17,10 +17,11 @@ struct DevicePlan {
   let creation: NewDocument?
   let scroll: ScrollTarget?
   let keyboard: KeyboardPlan?
+  var pointer: PointerPlan? = nil
   var way: String { action == "paste" || mechanism == "CGEventToPid" ? "focus" : "background" }
 
   var submission: Submission? {
-    guard let draft = observation.submission, draft.element.id == request["element"] as? String,
+    guard pointer == nil, let draft = observation.submission, draft.element.id == request["element"] as? String,
       ["invoke", "perform_action", "click"].contains(action)
     else { return nil }
     return draft
@@ -34,11 +35,16 @@ struct DevicePlan {
       guard let value = request["value"] as? NSNumber else { return false }
       return CFGetTypeID(value) == CFBooleanGetTypeID()
     }
+    if PointerRequest.applies(request) { return ["click", "drag"].contains(action) }
     if action == "key" { return request["key"] as? String == "n" }
     return ["invoke", "perform_action", "click"].contains(action)
   }
 
   func validateTarget(approvalClick: Bool = false) throws -> ElementState {
+    if let pointer {
+      try pointer.check(unchanged: true)
+      return pointer.start.element
+    }
     let el = try observation.element(request)
     try submission?.check()
     if observation.restrictedWrite && (action == "set_value" || action == "type") {
@@ -90,18 +96,28 @@ extension Desktop {
     try basis.fields(["kind", "observation", "rev", "validUntilTick"])
     let target = try r.string("target")
     let action = try r.string("action")
-    guard var mechanism = Self.writes[action], let obs = observations[target],
+    let directed = PointerRequest.applies(r)
+    guard var mechanism = directed ? "CGEventToPid" : Self.writes[action], let obs = observations[target],
       obs.revision["grantRevision"] == grant, obs.revision["controlEpoch"] == epoch,
       basis["kind"] as? String == "observation", basis["observation"] as? String == obs.id,
       (basis["rev"] as? NSDictionary)?.isEqual(to: obs.rev) == true, desktopAvailable()
     else { throw Refusal.stale }
     let activity = access.activity
-    let el = try obs.element(r)
+    if directed {
+      try demand(authorizedDesktop && !ownedSample && !needsCreatedEditor && access.pressMarker != nil
+        && CGPreflightPostEventAccess() && CGPreflightListenEventAccess())
+      if r["frame"] != nil {
+        try demand(Set(["readPixels", "publishModel"]).isSubset(of: p["scopes"] as? [String] ?? []))
+      }
+    }
+    let pointer = try directed ? PointerPlan(r, obs) : nil
+    let el = try pointer?.start.element ?? obs.element(r)
     var keyboard: KeyboardPlan?
     var creation: NewDocument?
     var scroll: ScrollTarget?
     let common: Set<String> = ["action", "target", "observation", "element"]
     switch action {
+    case _ where directed: break
     case "invoke": try r.fields(common)
     case "perform_action":
       try r.fields(common.union(["actionRef", "schemaRevision"]))
@@ -149,7 +165,7 @@ extension Desktop {
       _ = try el.locations.resolve(r, whole: el.location, in: value)
     default: throw Refusal.forbidden
     }
-    if ["invoke", "click", "perform_action"].contains(action) {
+    if !directed && ["invoke", "click", "perform_action"].contains(action) {
       if let submission = obs.submission, submission.element.id == el.id {
         try demand(ownedSample)
         try submission.check()
@@ -180,7 +196,7 @@ extension Desktop {
       lease: lease, epoch: epoch, operation: try p.string("operationId"), version: version,
       mechanism: mechanism, action: action, observation: obs, request: r, basis: basis,
       deadline: min(.now + .milliseconds(duration), obs.expires), activity: activity,
-      fence: access, creation: creation, scroll: scroll, keyboard: keyboard)
+      fence: access, creation: creation, scroll: scroll, keyboard: keyboard, pointer: pointer)
     if obs.restrictedWrite && (action == "set_value" || action == "type") {
       _ = try prepared.validateTarget()
     }
@@ -251,7 +267,7 @@ extension Desktop {
     do {
       #if DEBUG || AGH_RELEASE
         let anchor = try plan.validateTarget()
-        if !(authorizedDesktop && editing) && Self.requiresConfirmation(
+        if plan.pointer == nil && !(authorizedDesktop && editing) && Self.requiresConfirmation(
           action: plan.action, role: anchor.control.role,
           ownedSample: ownedSample, authorizedDesktop: authorizedDesktop,
           verifiedCreation: plan.creation != nil)
@@ -299,12 +315,18 @@ extension Desktop {
       try access.checkDispatch(
         lease, epoch: plan.epoch, action: actionID, activity: dispatchActivity)
     }
+    let evidence = PointerEvidence()
     var keyResult = KeyGuardian.Result.refused
     let send: () -> Bool = {
       do {
         if plan.action == "paste" {
           guard self.clipboard, let content else { return false }
           keyResult = try plan.paste(content, into: el, action: actionID, validate: beforeSend)
+          return keyResult == .completed
+        }
+        if let pointer = plan.pointer {
+          keyResult = pointer.send(plan, action: actionID, activity: dispatchActivity,
+                                   evidence: evidence, beforeSend: beforeSend)
           return keyResult == .completed
         }
         if let submissionActivity {
@@ -370,7 +392,7 @@ extension Desktop {
       observations.removeAll()
       comparisons.removeAll()
     }
-    let confirmed = try access.dispatch(
+    let verified = try access.dispatch(
       lease, epoch: plan.epoch, action: actionID, activity: activity, body: send)
     if plan.action == "paste" || plan.mechanism == "CGEventToPid" {
       if keyResult == .refused {
@@ -386,19 +408,22 @@ extension Desktop {
         ]
       }
     }
+    let confirmed = verified && (plan.pointer == nil || evidence.stable)
     if confirmed && needsCreatedEditor && ["set_value", "type", "paste"].contains(plan.action) {
       createdEditor = nil
       needsCreatedEditor = false
       observations.removeAll()
       comparisons.removeAll()
     }
-    return [
+    var result: Object = [
       "actionId": actionID, "effectId": effect, "operationId": plan.operation, "way": plan.way,
       "mechanism": plan.mechanism, "code": confirmed ? "OK" : "UNKNOWN_OUTCOME",
-      "dispatch": confirmed ? "sent" : "may_have_sent",
+      "dispatch": confirmed || evidence.delivered ? "sent" : "may_have_sent",
       "effect": confirmed ? "confirmed" : "unknown",
       "business": "not_applicable", "cleanup": "clear", "next": confirmed ? "continue" : "verify",
     ]
+    if plan.pointer != nil { result["pointer"] = evidence.row }
+    return result
   }
 }
 

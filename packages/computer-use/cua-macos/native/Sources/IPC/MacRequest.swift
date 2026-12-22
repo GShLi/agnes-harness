@@ -5,6 +5,10 @@ import Foundation
 enum MacRequest {
   static func validate(_ r: Object, method: String) throws {
     let action = try r.string("action")
+    if method == "prepare" && PointerRequest.applies(r) {
+      _ = try PointerRequest(r)
+      return
+    }
     let anchor: Set<String> = ["action", "target", "observation", "element"]
     func fields(_ required: Set<String>, _ optional: Set<String> = []) throws {
       try r.fields(required, optional)

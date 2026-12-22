@@ -165,10 +165,11 @@ extension Desktop {
       ? sampleStep && plan?.submission != nil
       : window != nil || (plan.map { DevicePlan.permitsReviewClick($0.request) } ?? false)
     let current = ActivityTracker.stamp(access)
-    if let window, arbiter.tracker.allows(reviewed.activity, current: current, step: step) {
-      let limit = min(window.deadline, .now + .milliseconds(1200))
+    if let deadline = window?.deadline ?? (plan?.pointer != nil ? plan?.deadline : nil),
+      arbiter.tracker.allows(reviewed.activity, current: current, step: step) {
+      let limit = min(deadline, .now + .milliseconds(1200))
       while .now < limit && access.activity == current.count && !ActivityTracker.idle {
-        try access.check(lease, window.epoch)
+        try access.check(lease, window?.epoch ?? plan?.epoch)
         Thread.sleep(forTimeInterval: 0.025)
       }
     }
