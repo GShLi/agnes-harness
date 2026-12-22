@@ -7,8 +7,10 @@ import type { Duplex } from 'node:stream'
 import { createNativeDial, type NativeDial } from '@agnes/cua/native-client'
 import type { Action, Execute, LaunchSpec, Lease } from '@agnes/cua-contract'
 import { packet } from '@agnes/cua-contract/wire'
+import { type DesktopStamp, macControlStamp } from './control.js'
 
 export interface MacInstallation {
+  readonly desktopControl?: DesktopStamp
   readonly channel?: 'release'
   readonly teamId?: string
   readonly app: string
@@ -93,6 +95,7 @@ export function macDevelopmentDial(
     signal.throwIfAborted()
     if (install.channel === 'release' && target.kind !== 'desktop') throw new Error('DESKTOP_REQUIRED')
     const bin = executable(install, spec)
+    const desktopControl = install.desktopControl ?? macControlStamp(bin)
     const secret = randomBytes(32)
     const child = spawn(
       bin,
@@ -162,6 +165,7 @@ export function macDevelopmentDial(
           Buffer.from(
             JSON.stringify({
               ...spec,
+              desktopControl,
               ...(target.kind === 'sample' && target.review ? { sampleReview: target.review } : {}),
               contractSha256: install.contractSha256,
               secret: secret.toString('base64'),

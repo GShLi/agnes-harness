@@ -29,6 +29,10 @@ case ["--self-test"]:
       try PermissionGuideController.check()
       print("agh-cu-guide-v1")
     } catch { exit(77) }
+  case ["--control-epoch"]:
+    do { FileHandle.standardOutput.write(try LocalStop.snapshot()) } catch { exit(77) }
+  case ["--stop-all"]:
+    do { FileHandle.standardOutput.write(try LocalStop.stopAll()) } catch { exit(77) }
   case ["--key-watch"]:
     do { try KeyWatch.run() } catch { exit(77) }
   case ["--desktop-session"]:

@@ -3,10 +3,11 @@ import { userInfo } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { promisify } from 'node:util'
+import { macControlStamp, stopMacDesktop } from '@agnes/cua-macos'
 import { AGH_DIR } from '@agnes/protocol'
 import { consoleSession, demo } from './mac-console.js'
 import { probe, scopedPayload, withLease } from './mac-device.js'
-import { requireSafe } from './mac-files.js'
+import { executable, requireSafe } from './mac-files.js'
 import { type MacPayload, macArchitecture, macInstaller } from './mac-install.js'
 import { macNativeAction as createNativeAction } from './mac-row.js'
 import { type VerifiedMac, withMacSession } from './mac-session.js'
@@ -22,6 +23,7 @@ type Command =
   | 'permissions accessibility'
   | 'permissions screenRecording'
   | 'status'
+  | 'stop-all'
 type IO = {
   env?: NodeJS.ProcessEnv
   stdin: NodeJS.ReadableStream & { isTTY?: boolean }
@@ -75,6 +77,24 @@ async function perform(command: Command, payload: MacPayload, io: IO, json: bool
     io.stdout.write(`${line}\n`)
   }
   const { signal } = abort
+  if (command === 'stop-all') {
+    const receipt = await withLease(home, false, async () =>
+      stopMacDesktop(join(installer.verify().app, executable)),
+    ).catch(() => {
+      throw Error('STOP_UNCONFIRMED')
+    })
+    print(
+      json
+        ? JSON.stringify(receipt)
+        : [
+            '已停止本机旧连接的电脑操作。已投递操作的结果仍需核对。',
+            receipt.isolated
+              ? '无法确认输入释放，已隔离新写入。请人工检查按键和配套进程。'
+              : '已确认无遗留按下记录。',
+          ].join(''),
+    )
+    return receipt.isolated ? 1 : 0
+  }
   if (command === 'uninstall') {
     const proof = await withLease(home, false, async () => installer.removal())
     const scope = proof.otherOwners
@@ -108,6 +128,8 @@ async function perform(command: Command, payload: MacPayload, io: IO, json: bool
       )
       return 1
     }
+    const desktopControl =
+      command === 'demo' || command === 'start' ? macControlStamp(join(verified.app, executable)) : undefined
     let status = await probe(verified)
     const selected =
       command === 'permissions screenRecording'
@@ -135,11 +157,12 @@ async function perform(command: Command, payload: MacPayload, io: IO, json: bool
       print(json ? JSON.stringify(status) : explain(status))
       return status.ready || command === 'install' ? 0 : 1
     }
+    requireSafe(desktopControl)
     if (!status.available) throw new Error('DESKTOP_UNAVAILABLE')
     if (!status.ready) throw new Error('PERMISSIONS_REQUIRED')
     if (command === 'demo') {
       const result = await withMacSession(
-        verified,
+        { ...verified, desktopControl },
         { kind: 'sample' },
         AbortSignal.any([signal, AbortSignal.timeout(20000)]),
         demo,
@@ -153,7 +176,7 @@ async function perform(command: Command, payload: MacPayload, io: IO, json: bool
     }
     await interactive(io, abort, (ask) =>
       withMacSession(
-        verified,
+        { ...verified, desktopControl },
         {
           kind: 'local-user',
           showPairingCode: (code) =>

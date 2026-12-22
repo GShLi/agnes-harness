@@ -344,6 +344,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
   const desktop = scope.sample ? undefined : route
   if (!scope.summary && scope.payload.channel === 'release' && !desktop) throw Error('DESKTOP_UNAVAILABLE')
   const { verified, release, inspect } = await acquireMacDevice(scope.payload, signal, scope.summary)
+  const stamp = 'desktopControl' in verified ? verified.desktopControl : undefined
   const owner: Call = {
     actor: id.actor,
     session: id.session,
@@ -355,7 +356,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
     desktop: 'console',
     rootId: randomUUID(),
     toolUseId: id.toolUseId,
-    cancelEpoch: 0,
+    cancelEpoch: stamp?.controlEpoch ?? 0,
     permissionMode: desktop?.mode ?? 'step',
   }
   let live = true
@@ -468,6 +469,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
     })
     let inputAttempted = false
     const onExit = () => {
+      live = false
       confirmExit()
       scope.stop()
     }

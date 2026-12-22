@@ -55,4 +55,5 @@ export function createProvider(dial?: NativeDial): Provider {
     },
   })
 }
+export { type DesktopStamp, macControlStamp, stopMacDesktop } from './control.js'
 export { type DevelopmentTarget, type MacInstallation, macDevelopmentDial } from './launcher.js'
