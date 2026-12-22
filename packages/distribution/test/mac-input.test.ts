@@ -442,3 +442,57 @@ it('intersects live editor IDs with draft, approval, pixel consent and the unres
   ).toEqual(['capabilities'])
   drafts.clear()
 })
+
+it('binds paste exclusively to the current explicit body, switch and focused text area', () => {
+  const source = { seq: 7, text: '粘贴「草稿\n👩‍💻」' }
+  let enabled = false
+  const drafts = macInput(() => enabled)
+  const focused = {
+    ...tree,
+    application: { app: 'a', instance: 'i', windowFocused: true },
+    elements: [{ ...field, focused: true }],
+  }
+  function captureOffer(data: CaptureResult = focused, input = source) {
+    drafts.prepare('read', capture, input)
+    return drafts.offer('read', data)?.[0]
+  }
+  expect(captureOffer()).toBeUndefined()
+  enabled = true
+  expect(captureOffer(tree)).toBeUndefined()
+  expect(captureOffer({ ...focused, elements: [field] })).toBeUndefined()
+  for (const text of [
+    '粘贴「password」',
+    '请不要粘贴「正文」',
+    'Do not paste "sample"',
+    '示例：粘贴「正文」',
+  ]) {
+    expect(captureOffer(focused, { ...source, text })).toBeUndefined()
+  }
+  expect(captureOffer(focused, { ...source, text: 'Please paste "sample".' })?.purpose).toBe('paste')
+  expect(captureOffer(focused, { ...source, text: '粘贴「' + '中'.repeat(1366) + '」' })).toBeUndefined()
+  function request() {
+    const offer = captureOffer()
+    if (offer?.purpose !== 'paste') throw Error('missing paste')
+    return {
+      action: 'paste',
+      target: 'w',
+      element: 'e',
+      observation: 'o',
+      interaction: 'focus',
+      format: 'text',
+      textRef: offer.textRef,
+    } as const
+  }
+  const other = request()
+  expect(() => drafts.prepare('id', { ...other, action: 'type' } as const, source)).toThrow('NO_DRAFT')
+  const stale = request()
+  expect(() => drafts.prepare('id', stale, { ...source, seq: 8 })).toThrow('NO_DRAFT')
+  const revoked = request()
+  enabled = false
+  expect(() => drafts.prepare('id', revoked, source)).toThrow('NO_DRAFT')
+  enabled = true
+  const current = request()
+  drafts.prepare('id', current, source)
+  expect(drafts.content('id', current.textRef)).toBe('草稿\n👩‍💻')
+  expect(() => drafts.prepare('again', current, source)).toThrow('NO_DRAFT')
+})

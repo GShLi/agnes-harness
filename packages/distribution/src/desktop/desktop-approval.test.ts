@@ -47,20 +47,24 @@ function bridge() {
 it('keeps an application decision inactive until native readiness and revokes on disconnect', async () => {
   const { approval, desktop, helper, offer, stop, host } = bridge()
   const response = once(helper, 'data')
-  const ready = await offer(3)
+  const ready = await offer(3, 'owner', { clipboard: true })
+  expect(approval.clipboard()).toBe(false)
   expect(JSON.parse(String((await response)[0]))).toEqual({
     mode: 'step',
     signature: 'decision',
     channel: 'owner',
+    clipboard: true,
   })
   expect(approval.current()).toBe(false)
   desktop.once('data', () => desktop.write('{"live":true}\n'))
   await ready()
   expect(approval.current()).toBe(true)
+  expect(approval.clipboard()).toBe(true)
   const closed = once(host, 'close')
   desktop.end()
   await closed
   expect(stop).toHaveBeenCalled()
+  expect(approval.clipboard()).toBe(false)
   expect(approval.current()).toBe(false)
 })
 

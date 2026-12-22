@@ -308,7 +308,8 @@ function createRow(
             busy = false
             session.clearImage()
             if (session.summary) await drain()
-            if (request.action === 'set_value' || request.action === 'type') drafts.clear()
+            if (request.action === 'set_value' || request.action === 'type' || request.action === 'paste')
+              drafts.clear()
           }
         },
       }
@@ -362,7 +363,8 @@ async function connect(scope: Scope, signal: AbortSignal) {
   const allowed = (value: string) => current() && app === value
   let stopped = false
   const installation = (value: string) => !!desktop && stopped && allowed(value)
-  const drafts = macInput()
+  const clipboard = () => !!desktop && current() && desktop.clipboard?.() === true
+  const drafts = macInput(clipboard)
   const queries = new Map<string, { target: string | undefined; seq: number; vision: boolean }>()
   let handoffs: ReturnType<typeof createMacHandoffs> | undefined
   function store() {
@@ -403,6 +405,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
     ['invoke', 'perform_action', 'click', 'key', 'show_window', 'focus_app'].includes(action)
   const bindings = createDesktopBindings({
     pixels,
+    clipboard,
     vision: (call) => queries.get(call.toolUseId)?.vision === true,
     async publishImage(call, bytes, mimeType) {
       check(pixels(call) && imageInput)
@@ -528,6 +531,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
             return macCapabilities(data, inspect(), {
               ...query,
               desktop: !!desktop,
+              clipboard: clipboard(),
               generation,
               drafts,
               requiresReview: (action, cap, toggle) =>

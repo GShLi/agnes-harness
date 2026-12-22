@@ -159,6 +159,7 @@ struct Observation {
   let context: AXContext
   let complete: Bool
   var submission: Submission?
+  var allowsPaste = false
   var rev: Object {
     var result: Object = revision
     result["bindingId"] = target
@@ -179,7 +180,7 @@ struct Observation {
     }
     let editing =
       request["textRef"] != nil
-      && ["set_value", "type", "select_text"].contains(request["action"] as? String ?? "")
+      && ["set_value", "type", "paste", "select_text"].contains(request["action"] as? String ?? "")
     try element.validate(editing: editing)
     if element.catalog.command != nil || element.catalog.setting != nil
       || request["action"] as? String == "scroll"

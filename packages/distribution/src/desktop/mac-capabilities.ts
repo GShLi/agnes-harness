@@ -11,6 +11,7 @@ export const controls = [
   'scroll',
   'set_value',
   'type',
+  'paste',
   'select_text',
   'show_window',
   'focus_app',
@@ -126,8 +127,13 @@ function catalog(vision: boolean): Capability[] {
       }
       if (action === 'click') Object.assign(limits, { leftOnly: 1, count: 1 })
       if (action === 'scroll') Object.assign(limits, { axes: 1, point: 999, deltaLines: 10 })
-      if (action === 'type' || action === 'set_value') limits.textBytes = 4096
-      const way = action === 'focus_app' ? 'focus' : action === 'show_window' ? 'restore' : 'background'
+      if (action === 'type' || action === 'paste' || action === 'set_value') limits.textBytes = 4096
+      const way =
+        action === 'focus_app' || action === 'paste'
+          ? 'focus'
+          : action === 'show_window'
+            ? 'restore'
+            : 'background'
       rows.push(
         blocked(
           { ...common, way, action, limits },
@@ -148,6 +154,7 @@ export function macCapabilities(
     target: string | undefined
     vision: boolean
     desktop: boolean
+    clipboard?: boolean
     writesAllowed: boolean
     requiresReview(action: Action, capability: Capability, toggle: boolean): boolean
     drafts: ReturnType<typeof macInput>
@@ -163,6 +170,7 @@ export function macCapabilities(
   const busy = rows.some((c) => c.reason === 'USER_BUSY')
   const items = rows.map((c): Capability => {
     if (c.action === 'capabilities') return c
+    if (c.action === 'paste' && (!desktop || !context.clipboard)) return blocked(c, 'BLOCKED', false)
     // Resolve hard denials before any recoverable permission or consent prompt.
     if (!c.canRequest) return { ...c, canExecute: false }
     const pixels = c.action === 'capture' && c.variant !== 'ax'
@@ -175,7 +183,11 @@ export function macCapabilities(
     if (!target) return c
     if (!c.canExecute || c.status !== 'supported') return { ...c, canExecute: false }
     if (pixels) return blocked(c, 'PIXEL_CONSENT_REQUIRED')
-    if (c.action === 'type' || (c.action === 'set_value' && c.limits.scalarOnly !== 1)) {
+    if (
+      c.action === 'type' ||
+      c.action === 'paste' ||
+      (c.action === 'set_value' && c.limits.scalarOnly !== 1)
+    ) {
       const elements = drafts.available(target, c.observation, c.action, c.elements ?? [])
       if (!elements.length) return blocked({ ...c, elements }, 'NO_DRAFT')
       c = { ...c, elements }

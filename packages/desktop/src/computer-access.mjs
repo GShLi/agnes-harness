@@ -71,7 +71,7 @@ export function computerAccess(home, storage, settings, ask, visible) {
         typeof offer === 'string' &&
         visible(session),
     )
-    const { challenge, apps, protocol, resume } = JSON.parse(offer)
+    const { challenge, apps, protocol, resume, clipboard } = JSON.parse(offer)
     check(resume === undefined || resume === true)
     if (protocol !== 3) return { error: 'DESKTOP_UPDATE_REQUIRED' }
     check(
@@ -139,6 +139,7 @@ export function computerAccess(home, storage, settings, ask, visible) {
           {
             session,
             mode,
+            ...(clipboard === true ? { clipboard: true } : {}),
             choices: choices.map(({ name, bundle, strong, running, index }) => ({
               name,
               bundle,
@@ -162,7 +163,11 @@ export function computerAccess(home, storage, settings, ask, visible) {
     const subject = [hash(offer), index, mode].join('|')
     const signed = (message) => sign(null, Buffer.from(message), privateKey).toString('base64')
     const input = installed ? 'agh-desktop-select-v3|' + subject + '|' + query : 'agh-desktop-v3|' + subject
-    const signature = signed(resume ? 'agh-resume-v1|' + input : input)
+    // This choice never enters the remembered app grant.
+    const paste =
+      !remembered && clipboard === true && selected.strong && !installed && choice.clipboard === true
+    const selection = paste ? 'agh-clipboard-v1|' + input : input
+    const signature = signed(resume ? 'agh-resume-v1|' + selection : selection)
     let committed = false
     let requested = false
     function current() {
@@ -174,6 +179,7 @@ export function computerAccess(home, storage, settings, ask, visible) {
       index,
       publicKey,
       signature,
+      ...(paste ? { clipboard: true } : {}),
       ...(installed ? { launch: false, query } : {}),
       async openOnce(operation) {
         current()

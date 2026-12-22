@@ -238,11 +238,25 @@ if (process.isMainFrame && location.origin === trustedOrigin && process.argv.inc
         ),
     )
     const note = add(panel, 'small', '')
+    const option = add(panel, 'label', '')
+    const clipboard = add(option, 'input', '')
+    clipboard.type = 'checkbox'
+    option.append(
+      t(
+        '仅本次连接，允许在本地文稿中粘贴纯文本。会临时替换剪贴板，其他应用可能读取正文。',
+        'Allow plain text paste in local documents for this connection. Replaces clipboard temporarily. Other apps may read the text.',
+      ),
+    )
     const footer = add(panel, 'footer', '')
     function answer(term, event) {
       if (!event.isTrusted || current?.id !== card.id) return
       const index = card.choices[picker.selectedIndex - 1]?.index
-      ipcRenderer.send('agh:control:answer', { id: card.id, term, index })
+      ipcRenderer.send('agh:control:answer', {
+        id: card.id,
+        term,
+        index,
+        ...(!option.hidden && clipboard.checked ? { clipboard: true } : {}),
+      })
     }
     function button(term, label) {
       const el = add(footer, 'button', label)
@@ -270,6 +284,8 @@ if (process.isMainFrame && location.origin === trustedOrigin && process.argv.inc
           ' 应用未运行，打开前会单独询问。',
           ' App stopped. Opening it requires separate approval.',
         )
+      option.hidden = !card.clipboard || !!card.reason || !app?.strong || !app.running
+      clipboard.checked = false
       always.disabled = !app?.strong
       allow.disabled = !app
     }
@@ -323,6 +339,8 @@ if (process.isMainFrame && location.origin === trustedOrigin && process.argv.inc
     current = {
       id: card.id,
       verify() {
+        option.hidden = true
+        clipboard.checked = false
         always.disabled = allow.disabled = cancel.disabled = picker.disabled = true
         note.textContent = t('正在连接应用…', 'Connecting to the app…')
       },

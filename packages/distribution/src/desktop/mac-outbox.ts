@@ -28,6 +28,9 @@ export function macOutbox(
     canVerifyUncertain: () => current() && !!lane(),
     local(call, basis, request) {
       const row = find(basis)
+      // A submission window cannot classify paste as ordinary editing.
+      // Native local-document proof is additionally required by the paste plan.
+      if (row && request.action === 'paste') return false
       if (row && 'element' in request && request.element === row.draft.submit) return false
       // A submission intent cannot fall back to an unbound activation.
       // Other actions still need an exact match to the native plan effects.

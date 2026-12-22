@@ -232,13 +232,14 @@ it('binds saved approvals to verified identities, mode and actor, and rejects la
     encryptString: (s: string) => Buffer.from(s),
     decryptString: (b: Buffer) => b.toString(),
   }
+  let clipboard = false
   let term = 'session'
   const open = () =>
     computerAccess(
       dir,
       storage,
       () => {},
-      async () => ({ index: 0, term }),
+      async () => ({ index: 0, term, clipboard }),
       () => true,
     )
   let challenge = 0
@@ -266,6 +267,17 @@ it('binds saved approvals to verified identities, mode and actor, and rejects la
     grants: [{ id: 'existing' }],
   })
   first.revoke('existing')
+  const paste = request('local document')
+  paste.offer = JSON.stringify({ ...JSON.parse(paste.offer), clipboard: true })
+  clipboard = true
+  expect(await first.authorize(request('legacy'), signal)).not.toHaveProperty('clipboard')
+  const enabled = await first.authorize(paste, signal)
+  expect(enabled.clipboard).toBe(true)
+  enabled.commit()
+  const reconnected = request('local document')
+  reconnected.offer = JSON.stringify({ ...JSON.parse(reconnected.offer), clipboard: true })
+  expect(await first.authorize(reconnected, signal)).not.toHaveProperty('clipboard')
+  clipboard = false
   const cancelled = request()
   term = 'cancel'
   expect(await first.authorize(cancelled, signal)).toEqual({ error: 'ACCESS_CANCELLED' })

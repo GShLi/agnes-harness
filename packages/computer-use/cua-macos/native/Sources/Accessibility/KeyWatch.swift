@@ -43,11 +43,14 @@ public final class KeyWatch {
     let code: CGKeyCode
     let shift: Bool
     let hold: Int
+    var paste: Bool? = nil
 
     var current: Bool { ProcessRef.started(target) == launched }
     var valid: Bool {
       parent > 1 && target > 1 && target != parent && tag > 0 && (1...1000).contains(hold)
-        && [CGKeyCode(kVK_LeftArrow), CGKeyCode(kVK_RightArrow)].contains(code)
+        && (paste == true
+          ? !shift && hold == 1 && (try? KeyboardLayout.current().commandCode("v")) == code
+          : [CGKeyCode(kVK_LeftArrow), CGKeyCode(kVK_RightArrow)].contains(code))
     }
   }
 
@@ -64,7 +67,7 @@ public final class KeyWatch {
     return child
   }
 
-  private static func identity(_ pid: pid_t) -> Data? {
+  static func identity(_ pid: pid_t) -> Data? {
     let flags = SecCSFlags()
     let attrs = [kSecGuestAttributePid as String: NSNumber(value: pid)]
     var guest: SecCode?
@@ -82,12 +85,12 @@ public final class KeyWatch {
     return digest
   }
 
-  convenience init(_ process: ProcessRef, code: CGKeyCode, shift: Bool, hold: Int, child: Process)
+  convenience init(_ process: ProcessRef, code: CGKeyCode, shift: Bool, hold: Int, child: Process, paste: Bool = false)
     throws
   {
     let config = Binding(
       parent: getpid(), target: process.pid, launched: process.launched,
-      tag: .random(in: 1...Int64.max), code: code, shift: shift, hold: hold)
+      tag: .random(in: 1...Int64.max), code: code, shift: shift, hold: hold, paste: paste ? true : nil)
     try self.init(config, child: child)
   }
 
@@ -96,7 +99,7 @@ public final class KeyWatch {
     self.child = child
     guard config.parent == getpid(), config.valid, config.current, let own = Self.identity(getpid())
     else { throw Refusal.unavailable }
-    down = try PairReceipt(tag: config.tag).pair(config.code, shift: config.shift).0
+    down = try PairReceipt(tag: config.tag).pair(config.code, shift: config.shift, paste: config.paste == true).0
     var sockets: [Int32] = [-1, -1]
     guard socketpair(AF_UNIX, SOCK_STREAM, 0, &sockets) == 0 else { throw Refusal.unavailable }
     let peer = FileHandle(fileDescriptor: sockets[1], closeOnDealloc: true)
@@ -142,7 +145,7 @@ public final class KeyWatch {
       throw Refusal.unavailable
     }
     let receipt = PairReceipt(sender: config.parent, tag: config.tag)
-    let up = try receipt.pair(config.code, shift: config.shift).1
+    let up = try receipt.pair(config.code, shift: config.shift, paste: config.paste == true).1
     try receipt.install(config.target)
     defer { receipt.close() }
     guard config.current, link.send(Data([1])) else { throw Refusal.unavailable }
