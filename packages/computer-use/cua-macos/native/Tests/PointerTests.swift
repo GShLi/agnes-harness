@@ -240,6 +240,44 @@ private final class PointerSurface: NSView {
   override func otherMouseUp(with event: NSEvent) { events.append(event) }
 }
 
+// close() can return before WindowServer publishes the first orderBack,
+// leaving a fading layer in the next test. Observe both lifecycle edges.
+@MainActor
+enum PointerLab {
+  nonisolated static func bounds(_ frame: CGRect) -> CGRect {
+    var rect = frame
+    rect.origin.y = CGDisplayBounds(CGMainDisplayID()).maxY - rect.maxY
+    return rect
+  }
+
+  private static func waitForLayers(_ ready: ([WindowLayer]) -> Bool) throws {
+    let deadline = ContinuousClock.now + .seconds(2)
+    while !ready(try WindowLayer.current().filter { $0.pid == getpid() }) {
+      guard ContinuousClock.now < deadline else { throw Refusal.unavailable }
+      _ = RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01))
+    }
+  }
+
+  static func checkPlacement(_ window: NSWindow) throws {
+    let id = CGWindowID(window.windowNumber)
+    let frame = bounds(window.frame)
+    try waitForLayers { layers in
+      layers.contains { $0.id == id && $0.bounds == frame && $0.alpha == 1 }
+    }
+  }
+
+  static func close(_ windows: NSWindow...) {
+    let ids = windows.map { CGWindowID($0.windowNumber) }
+    for window in windows {
+      window.orderOut(nil)
+      window.close()
+    }
+    XCTAssertNoThrow(try waitForLayers { layers in
+      !layers.contains { ids.contains($0.id) }
+    }, "Closed fixture layers still present: \(ids)")
+  }
+}
+
 extension PointerTests {
   func testControlledAppKitReceiverAndFocus() throws {
     try XCTSkipUnless(ProcessInfo.processInfo.environment["AGH_CUA_POINTER_LAB"] == "1")
@@ -249,12 +287,14 @@ extension PointerTests {
         contentRect: CGRect(x: 0, y: 0, width: 200, height: 100), styleMask: .titled,
         backing: .buffered, defer: false)
       window.isReleasedWhenClosed = false
-      defer { window.close() }
+      window.animationBehavior = .none
+      defer { PointerLab.close(window) }
       let surface = PointerSurface(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
       let neighbor = PointerSurface(frame: CGRect(x: 100, y: 0, width: 100, height: 100))
       window.contentView?.addSubview(surface)
       window.contentView?.addSubview(neighbor)
       window.orderBack(nil)
+      try PointerLab.checkPlacement(window)
       XCTAssertTrue(window.makeFirstResponder(neighbor))
       XCTAssertTrue(window.firstResponder === neighbor)
       let g = FrameGeometry(
