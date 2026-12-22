@@ -103,7 +103,7 @@ function catalog(vision: boolean): Capability[] {
     } else {
       const limits: Record<string, number> = {}
       if (action === 'perform_action') limits.arguments = 0
-      if (action === 'select_text') limits.wholeTextOnly = 1
+      if (action === 'select_text') limits.contextRefs = 2
       if (action === 'find_apps') limits.queryUTF16 = 128
       if (action === 'key') limits.metaNOnly = 1
       if (action === 'click') Object.assign(limits, { leftOnly: 1, count: 1 })
@@ -131,7 +131,7 @@ export function macCapabilities(
     vision: boolean
     desktop: boolean
     writesAllowed: boolean
-    requiresReview(action: Action, capability: Capability): boolean
+    requiresReview(action: Action, capability: Capability, toggle: boolean): boolean
     drafts: ReturnType<typeof macInput>
     generation: string
   },
@@ -157,12 +157,14 @@ export function macCapabilities(
     if (!target) return c
     if (!c.canExecute || c.status !== 'supported') return { ...c, canExecute: false }
     if (pixels) return blocked(c, 'PIXEL_CONSENT_REQUIRED')
-    if (c.action === 'type' || c.action === 'set_value') {
+    if (c.action === 'type' || (c.action === 'set_value' && c.limits.scalarOnly !== 1)) {
       const elements = drafts.available(target, c.observation, c.action, c.elements ?? [])
       if (!elements.length) return blocked({ ...c, elements }, 'NO_DRAFT')
       c = { ...c, elements }
     }
-    if (context.requiresReview(c.action, c)) return blocked(c, 'APPROVAL_REQUIRED')
+    // Older helpers may group all scalar setters. Such a row can include a checkbox.
+    const toggle = c.limits.scalarOnly === 1 && c.limits.numberOnly !== 1 && c.limits.optionOnly !== 1
+    if (context.requiresReview(c.action, c, toggle)) return blocked(c, 'APPROVAL_REQUIRED')
     return c
   })
   const revision = Number.parseInt(

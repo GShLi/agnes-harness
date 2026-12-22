@@ -1,52 +1,27 @@
 import { MAX_IMAGE, requireWire } from './framing.js'
 import type { Action, Failure, Method, Payload, ReadOp, ReadResult, Tree, WireFrame } from './index.js'
-import { validEditor, validTreeCoverage } from './tree.js'
+import {
+  array,
+  bool,
+  either,
+  type Fields,
+  int,
+  label,
+  numeric,
+  type Obj,
+  object,
+  one,
+  positive,
+  type Rule,
+  ref,
+  shape,
+  str,
+  uint,
+} from './rules.js'
+import { treeRead, validEditor } from './tree.js'
 
 export { MAX_CHUNK, MAX_FRAME, MAX_IMAGE, packet, parseJson, records, requireWire } from './framing.js'
 
-type Rule = (value: unknown) => boolean
-type Fields = Record<string, Rule>
-type Obj = Record<string, unknown>
-const object = (x: unknown): x is Obj =>
-  !!x &&
-  typeof x === 'object' &&
-  (Object.getPrototypeOf(x) === Object.prototype || Object.getPrototypeOf(x) === null)
-const shape =
-  (required: Fields, optional: Fields = {}): Rule =>
-  (x) =>
-    object(x) &&
-    Reflect.ownKeys(x).every(
-      (k) =>
-        typeof k === 'string' &&
-        (Object.hasOwn(required, k) || Object.hasOwn(optional, k)) &&
-        Object.hasOwn(Object.getOwnPropertyDescriptor(x, k) ?? {}, 'value'),
-    ) &&
-    Object.entries(required).every(([k, r]) => Object.hasOwn(x, k) && r(x[k])) &&
-    Object.entries(optional).every(([k, r]) => !Object.hasOwn(x, k) || r(x[k]))
-const one =
-  (...values: unknown[]): Rule =>
-  (x) =>
-    values.includes(x)
-const either =
-  (...rules: Rule[]): Rule =>
-  (x) =>
-    rules.some((r) => r(x))
-const array =
-  (rule: Rule, max = 4096): Rule =>
-  (x) =>
-    Array.isArray(x) &&
-    x.length <= max &&
-    Reflect.ownKeys(x).length === x.length + 1 &&
-    Array.from(x).every(rule)
-const int =
-  (min = 0, max = Number.MAX_SAFE_INTEGER): Rule =>
-  (x) =>
-    typeof x === 'number' && Number.isSafeInteger(x) && x >= min && x <= max
-const str: Rule = (x) => typeof x === 'string'
-const ref: Rule = (x) => typeof x === 'string' && x.length > 0 && x.length <= 1024 && !/[\p{Cc}]/u.test(x)
-const bool = one(true, false)
-const uint = int()
-const positive = int(1)
 const hex: Rule = (x) => typeof x === 'string' && /^[0-9a-f]{64}$/.test(x)
 const mode = one('app', 'step')
 const way = one('background', 'restore', 'focus', 'system_input')
@@ -183,11 +158,11 @@ const app = { app: ref, interaction: one('background', 'focus') }
 const button = one('left', 'right', 'middle')
 const modifiers: Rule = (x) =>
   Array.isArray(x) && new Set(x).size === x.length && x.every(one('shift', 'ctrl', 'alt', 'meta'))
+const locate: Rule = (x) =>
+  Array.isArray(x) && array(int(0, 65536), 4)(x) && x.length === 4 && x[0] < 65536 && x[1] > 0
 const treeOptions = { depth: int(1, 12), limit: int(1, 200) }
 const pixelsOptions = { maxEdge: int(8, 1456) }
 const query: Rule = (x) => typeof x === 'string' && !!x.trim() && [...x].length <= 128
-const numeric: Rule = (x) => typeof x === 'number' && Math.abs(x) <= Number.MAX_SAFE_INTEGER
-const scalar = either(bool, str, numeric)
 function validAction(x: Obj): boolean {
   const test = (fields: Fields, optional?: Fields) => shape({ action: ref, ...fields }, optional)(x)
   switch (x.action) {
@@ -213,6 +188,7 @@ function validAction(x: Obj): boolean {
         {
           ...(x.mode !== 'ax' ? pixelsOptions : {}),
           ...(x.mode !== 'vision' ? treeOptions : {}),
+          ...(x.mode === 'ax' ? { includeMenu: bool, locate } : {}),
         },
       )
     case 'list_actions':
@@ -226,7 +202,7 @@ function validAction(x: Obj): boolean {
       return (
         test({ ...element, textRef: ref }) ||
         test({ ...element, optionRef: ref }) ||
-        test({ ...element, value: either(bool, (n) => typeof n === 'number') })
+        test({ ...element, value: either(bool, numeric) })
       )
     case 'select_text':
       return test(
@@ -375,7 +351,6 @@ const permission = either(
     { sourceEpoch: uint },
   ),
 )
-const label: Rule = (x) => typeof x === 'string' && [...x].length <= 120
 const application = shape({ app: ref, label, running: flag, identityStrength: one('strong', 'weak') })
 const windowRow = shape({
   target: ref,
@@ -385,45 +360,6 @@ const windowRow = shape({
   focused: flag,
   geometryRevision: uint,
 })
-const actionRow = {
-  actionRef: ref,
-  name: ref,
-  schemaRevision: ref,
-  risk: one('ordinary', 'outward', 'critical', 'unknown', 'blocked'),
-}
-const observedNode = shape(
-  { element: ref, role: ref, label, enabled: bool, actions: array(ref) },
-  { textRef: ref, edit: one('set_value', 'type') },
-)
-const node: Rule = (x) => {
-  if (!object(x) || !observedNode(x)) return false
-  if (!Object.hasOwn(x, 'edit')) return true
-  if (!x.enabled) return false
-  return x.edit === 'type'
-    ? x.role === 'AXTextArea' && Object.hasOwn(x, 'textRef') && x.textRef !== x.element
-    : (x.role === 'AXTextArea' || x.role === 'AXTextField') && !Object.hasOwn(x, 'textRef')
-}
-const parameter = shape(
-  { type: one('string', 'number', 'integer', 'boolean') },
-  {
-    enum: array(scalar, 128),
-    minimum: numeric,
-    maximum: numeric,
-    maxLength: int(0, 4096),
-  },
-)
-const schema = either(
-  parameter,
-  shape(
-    { type: one('object') },
-    {
-      additionalProperties: one(false),
-      required: array(ref, 16),
-      properties: (x) => object(x) && Object.keys(x).length <= 16 && Object.values(x).every(parameter),
-    },
-  ),
-)
-
 function readRule(r: ReadOp): Rule {
   switch (r.action) {
     case 'capabilities':
@@ -444,46 +380,10 @@ function readRule(r: ReadOp): Rule {
     case 'get_app':
       return shape({ instance: ref, started: one(false), needsWindow: bool })
     case 'list_actions':
-      return shape({ actions: array(shape(actionRow)) })
     case 'get_action_schema':
-      return shape({ ...actionRow, actionRef: one(r.actionRef), schema })
     case 'wait':
-      return (x) =>
-        object(x) &&
-        shape({ matched: bool, timedOut: bool, changed: bool }, { observation: ref, snapshot: ref })(x) &&
-        x.matched !== x.timedOut &&
-        (!x.timedOut || !x.changed)
-    case 'capture': {
-      const edge = int(1, r.mode === 'ax' ? 1456 : (r.maxEdge ?? 1456))
-      const capture = shape(
-        {
-          mode: one(r.mode),
-          target: one(r.target),
-          observation: ref,
-          validForMs: int(1, r.mode === 'ax' ? 30000 : 10000),
-          truncated: bool,
-          integrity: one('complete', 'partial'),
-          ...(r.mode === 'vision' ? {} : { elements: array(node, r.limit ?? 200) }),
-          ...(r.mode === 'ax'
-            ? {}
-            : {
-                frame: ref,
-                width: edge,
-                height: edge,
-                imageRef: ref,
-                mime: one('image/png', 'image/jpeg', 'image/webp'),
-                redacted: one(true),
-              }),
-        },
-        {
-          ...(r.mode === 'ax' ? {} : { focusRef: ref }),
-          ...(r.mode === 'vision'
-            ? {}
-            : { hasUnreadableElements: bool, limits: array(one('depth', 'elements'), 2) }),
-        },
-      )
-      return r.mode === 'vision' ? capture : (x) => object(x) && capture(x) && validTreeCoverage(x)
-    }
+    case 'capture':
+      return treeRead(r)
     default:
       return () => false
   }
@@ -512,7 +412,7 @@ const editorReply: Rule = (x) => {
   const target = x.rev.bindingId
   return (
     typeof target === 'string' &&
-    readRule({ action: 'capture', mode: 'ax', target })(x.data) &&
+    readRule({ action: 'capture', mode: 'ax', target, includeMenu: true })(x.data) &&
     (x.privateEditor === null || validEditor(x.data as Tree, x.privateEditor))
   )
 }
@@ -536,7 +436,7 @@ const submissionReply: Rule = (x) => {
     !object(x.rev) ||
     !object(x.privateSubmission) ||
     typeof x.rev.bindingId !== 'string' ||
-    !readRule({ action: 'capture', mode: 'ax', target: x.rev.bindingId })(x.data)
+    !readRule({ action: 'capture', mode: 'ax', target: x.rev.bindingId, includeMenu: true })(x.data)
   )
     return false
   const tree = x.data as Tree & { integrity: string; truncated: boolean }

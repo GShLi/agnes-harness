@@ -33,7 +33,7 @@ enum MacCapability {
     case "click": limits = ["leftOnly": 1, "count": 1]
     case "scroll": limits = ["axes": 1, "point": 999, "deltaLines": 10]
     case "set_value", "type": limits["textBytes"] = 4096
-    case "select_text": limits["wholeTextOnly"] = 1
+    case "select_text": limits["contextRefs"] = 2
     case "perform_action": limits["arguments"] = 0
     default: break
     }
@@ -94,10 +94,13 @@ extension Desktop {
     }
     let obs = target.flatMap { observations[$0] }.flatMap { $0.expires > .now ? $0 : nil }
     let missing = unavailable ?? (obs?.elements.isEmpty != false ? "OBSERVATION_REQUIRED" : nil)
+    let baseline =
+      obs ?? target.flatMap { comparisons[$0] }.flatMap { $0.expires > .now ? $0 : nil }
     items.append(
       MacCapability.row(
-        "wait", "AXTree", variant: "tree", reason: missing,
-        observation: obs?.id))
+        "wait", "AXTree", variant: "tree",
+        reason: baseline?.elements.isEmpty == false ? unavailable : missing,
+        observation: baseline?.id))
     let controls = obs?.capableElements(activity: access.activity) ?? [:]
     let routes = Self.writes.merging([
       "list_actions": "AXActions", "get_action_schema": "AXActions",
@@ -105,12 +108,25 @@ extension Desktop {
     for action in routes.keys.sorted() {
       let elements = controls[action] ?? []
       let reason =
-        (Self.writes[action] == nil ? nil : blocked) ?? missing
+        (Self.writes[action] == nil && action != "get_action_schema" ? nil : blocked) ?? missing
         ?? (elements.isEmpty ? "NO_MATCHING_CONTROL" : nil)
       items.append(
         MacCapability.row(
           action, routes[action]!, reason: reason,
           elements: elements, observation: obs?.id))
+    }
+    for (key, mechanism) in [
+      ("booleanOnly", kAXValueAttribute), ("numberOnly", kAXValueAttribute),
+      ("optionOnly", kAXValueAttribute), (kAXExpandedAttribute, kAXExpandedAttribute),
+      (kAXDisclosingAttribute, kAXDisclosingAttribute),
+    ] {
+      guard let ids = controls[key] else { continue }
+      let scalar = mechanism == kAXValueAttribute
+      var row = MacCapability.row(
+        scalar ? "set_value" : "perform_action", mechanism,
+        reason: blocked ?? missing, elements: ids, observation: obs?.id)
+      if scalar { row["limits"] = ["scalarOnly": 1, key: 1] }
+      items.append(row)
     }
     guard let target else { return items }
     if capabilityEpoch.update(items + [["target": target]]) {
@@ -129,25 +145,33 @@ extension Observation {
     var results = [String: [String]]()
     let app = AXUIElementCreateApplication(window.window.owner.pid)
     let focus = app.element(kAXFocusedUIElementAttribute)
+    let currentContext = (try? context.check(window.window)) != nil
     for el in elements {
       func allow(_ action: String) { results[action, default: []].append(el.id) }
       let role = el.control.role
       let editing = el.text != nil
       guard (try? el.validate(editing: editing)) != nil else { continue }
       allow("list_actions")
-      if el.pressed { allow("get_action_schema") }
+      let ordinary = currentContext && !restrictedWrite && !PixelControl.sensitive(window.title)
       if let submission, submission.element.id == el.id {
-        if (try? submission.check()) != nil {
+        if ordinary, (try? submission.check()) != nil {
+          allow("get_action_schema")
           allow("perform_action")
           allow("click")
           allow("invoke")
         }
         continue
       }
-      if role == kAXCheckBoxRole && el.pressed && el.value != nil {
-        allow("perform_action")
-        allow("click")
-        allow("invoke")
+      if ordinary, let setting = el.catalog.setting { allow(setting.capabilityLimit) }
+      if ordinary, let command = el.catalog.command {
+        allow("get_action_schema")
+        if command.mechanism == kAXPressAction {
+          allow("perform_action")
+          allow("click")
+          allow("invoke")
+        } else {
+          allow(command.mechanism)
+        }
       } else if el.pressed && (try? NewDocument(el, shortcut: false)) != nil {
         allow("click")
         allow("invoke")
@@ -157,7 +181,7 @@ extension Observation {
       {
         allow("key")
       }
-      if role == kAXScrollAreaRole && el.hasScrollBar { allow("scroll") }
+      if currentContext && role == kAXScrollAreaRole && el.hasScrollBar { allow("scroll") }
       guard editing, el.enabled, !PixelControl.sensitive(window.title), let value = el.value else {
         continue
       }
@@ -176,7 +200,7 @@ extension Observation {
 
 extension ElementState {
   var selectable: Bool {
-    guard control.role == kAXTextAreaRole, text != nil, let value, !value.isEmpty else {
+    guard text?.selection != nil, let value, !value.isEmpty else {
       return false
     }
     var writable = DarwinBoolean(false)
@@ -187,15 +211,6 @@ extension ElementState {
 
   var hasScrollBar: Bool {
     guard let frame, frame.intersects(control.window.ax.bounds ?? .null) else { return false }
-    return [kAXHorizontalScrollBarAttribute, kAXVerticalScrollBarAttribute].contains { name in
-      guard let bar = control.node.element(name), bar.belongs(to: control.window.owner.pid),
-        bar.same(kAXWindowAttribute, control.window.ax),
-        bar.read(kAXRoleAttribute) as? String == kAXScrollBarRole,
-        bar.scrollPosition != nil
-      else { return false }
-      var writable = DarwinBoolean(false)
-      return AXUIElementIsAttributeSettable(bar, kAXValueAttribute as CFString, &writable)
-        == .success && writable.boolValue
-    }
+    return !scrollBars.isEmpty
   }
 }

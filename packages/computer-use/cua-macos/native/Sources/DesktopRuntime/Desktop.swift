@@ -49,6 +49,7 @@ final class Desktop {
   let key: SymmetricKey
   var windows = [String: WindowIdentity]()
   var minimizedTargets = Set<String>()
+  var comparisons = [String: Observation]()
   var observations = [String: Observation]()
   var windowPlans = [String: WindowPlan]()
   var reviewedActivity = [String: ActivityTracker.Review]()
@@ -122,6 +123,7 @@ final class Desktop {
     if action == "capture" && !history {
       if tracksObservations { try access.observeActivity(access.activity) }
       observations[target] = nil
+      comparisons[target] = nil
     }
     guard let identity = windows[target], !minimizedTargets.contains(target) else {
       throw Refusal.stale
@@ -129,37 +131,63 @@ final class Desktop {
     try identity.check()
     if action == "wait" {
       try r.fields(["action", "target", "after", "timeoutMs"], ["condition"])
-      guard scopes.contains("ax"), let obs = observations[target], obs.id == r["after"] as? String,
-        obs.revision["grantRevision"] == grant, (r["condition"] as? String ?? "tree") == "tree"
+      guard scopes.contains("ax"), let obs = observations[target] ?? comparisons[target],
+        obs.id == r["after"] as? String,
+        obs.revision["controlEpoch"] == epoch, obs.revision["grantRevision"] == grant,
+        (r["condition"] as? String ?? "tree") == "tree"
       else { throw Refusal.stale }
-      let changed = try obs.treeChanged(timeout: r.number("timeoutMs")) {
+      let delta = try obs.treeDelta(timeout: r.number("timeoutMs")) { [access] in
         try access.check(lease, epoch)
+        try demand(desktopAvailable() && Permissions.probe().ready)
       }
-      if changed { observations[target] = nil }
-      return Reply(payload: [
-        "data": ["matched": changed, "changed": changed, "timedOut": !changed]
-      ])
+      if delta.changed {
+        observations[target] = nil
+        comparisons[target] = nil
+      }
+      let data: Object = [
+        "matched": delta.changed, "changed": delta.changed,
+        "timedOut": !delta.changed, "delta": delta.row,
+      ]
+      return Reply(payload: ["data": data])
     }
     if action != "capture" {
       guard scopes.contains("ax"), let obs = observations[target],
         obs.revision["grantRevision"] == grant
       else { throw Refusal.stale }
       let el = try obs.element(r)
-      var row: Object = [
-        "actionRef": el.action, "name": "AXPress", "schemaRevision": el.schema, "risk": "unknown",
-      ]
-      if obs.submission?.element.id == el.id { row["risk"] = "outward" }
+      try demand(obs.revision["controlEpoch"] == epoch)
+      try access.check(lease, epoch)
+      try demand(desktopAvailable() && Permissions.probe().ready)
+      let allowed =
+        (try? access.requireControl()) != nil && !obs.restrictedWrite
+        && !PixelControl.sensitive(identity.title)
+      func actionRow(schema: Bool) throws -> Object? {
+        guard let submission = obs.submission, submission.element.id == el.id else {
+          return el.catalogRow(schema: schema)
+        }
+        try submission.check()
+        var row: Object = [
+          "actionRef": el.action, "name": "AXPress", "schemaRevision": el.schema, "risk": "outward",
+        ]
+        if schema { row["schema"] = ["type": "object", "additionalProperties": false] as Object }
+        return row
+      }
       if action == "list_actions" {
         try r.fields(["action", "target", "observation", "element"])
-        return Reply(payload: ["data": ["actions": el.pressed ? [row] : []]])
+        var data: Object = [
+          "actions": allowed ? [try actionRow(schema: false)].compactMap { $0 } : []
+        ]
+        if allowed { data["setter"] = el.catalog.setting?.schema(el.optionIDs) }
+        return Reply(payload: ["data": data])
       }
       try r.fields(["action", "target", "observation", "element", "actionRef"])
-      try demand(
-        action == "get_action_schema" && el.pressed && el.action == r["actionRef"] as? String)
-      row["schema"] = ["type": "object", "additionalProperties": false] as Object
+      guard allowed, action == "get_action_schema", el.action == r["actionRef"] as? String,
+        let row = try actionRow(schema: true)
+      else { throw Refusal.forbidden }
       return Reply(payload: ["data": row])
     }
-    try r.fields(["action", "target", "mode"], ["limit", "depth", "maxEdge"])
+    try r.fields(
+      ["action", "target", "mode"], ["limit", "depth", "maxEdge", "includeMenu", "locate"])
     let mode = try r.string("mode")
     try demand(["ax", "vision", "som"].contains(mode) && scopes.contains(mode))
     let depth = r["depth"] == nil ? 8 : try r.number("depth")
@@ -174,6 +202,7 @@ final class Desktop {
       try access.check(lease, epoch)
       try demand(desktopAvailable() && Permissions.probe().ready)
     }
+    let context = AXContext(identity.window, read: mode != "vision")
     var limits = [String]()
     var unreadable = false
     let inspection: PixelInspection?
@@ -211,9 +240,19 @@ final class Desktop {
               || control.node.same(kAXWindowAttribute, identity.window.ax))
         )
       }
-      let state = ElementState(control)
+      var state = ElementState(control)
+      if mode == "ax", state.text?.selection != nil, let value = state.value {
+        if let raw = r["locate"] {
+          state.locations = try TextLocations(value, spans: TextLocations.spans(raw))
+        } else {
+          state.locations = TextLocations(value)
+        }
+      }
       if authorizedDesktop { try demand(!PixelControl.sensitive(state.label)) }
       return state
+    }
+    if r["locate"] != nil {
+      try demand(mode == "ax" && nodes.filter { !$0.locations.fragments.isEmpty }.count == 1)
     }
     var frame: Frame?
     if mode != "ax" {
@@ -262,17 +301,50 @@ final class Desktop {
     var obs = Observation(
       target: target, window: identity, elements: nodes, depth: depth, limit: limit, revision: rev,
       expires: .now + .milliseconds(duration), editor: verified ? editor : nil,
-      restrictedWrite: !complete || needsCreatedEditor)
-    if mode == "ax" && !obs.restrictedWrite {
-      obs.submission = Submission.capture(nodes, owned: ownedSample, revision: sequence)
-    }
-    if !history { observations[target] = obs }
+      restrictedWrite: !complete || needsCreatedEditor, context: context, complete: complete)
     var result: Object = [
       "mode": mode, "target": target, "observation": obs.id, "validForMs": duration,
-      "integrity": complete ? "complete" : "partial", "truncated": mode == "vision" || !limits.isEmpty,
+      "integrity": complete ? "complete" : "partial",
+      "truncated": mode == "vision" || !limits.isEmpty,
     ]
     if mode != "vision" {
-      result["elements"] = nodes.map(\.row)
+      var rows = nodes.map(\.row)
+      let canAct =
+        !obs.restrictedWrite && !PixelControl.sensitive(identity.title)
+        && (try? access.requireControl()) != nil && (try? context.check(identity.window)) != nil
+      if canAct && mode == "ax",
+        let submission = Submission.capture(nodes, owned: ownedSample, revision: sequence),
+        let index = nodes.firstIndex(where: { $0.id == submission.element.id })
+      {
+        obs.submission = submission
+        rows[index]["actions"] = [submission.element.action]
+      }
+      if !canAct { for i in rows.indices { rows[i]["actions"] = [String]() } }
+      if mode == "ax" {
+        var application: Object = ["app": app, "instance": instance]
+        if let focused = context.window {
+          application["windowFocused"] = focused == identity.window.ax
+        }
+        if r["includeMenu"] as? Bool == true {
+          application["menu"] = try context.menu(
+            identity.window, room: limit - nodes.count, check: check)
+        }
+        result["application"] = application
+        for (i, state) in nodes.enumerated() {
+          try access.check(lease, epoch)
+          if context.window == identity.window.ax && context.focus == state.control.node {
+            rows[i]["focused"] = true
+          }
+          if state.control.depth > 0, let parent = state.control.node.element(kAXParentAttribute),
+            let owner = nodes.first(where: {
+              $0.control.node == parent && $0.control.depth + 1 == state.control.depth
+            })
+          {
+            rows[i]["parent"] = owner.id
+          }
+        }
+      }
+      result["elements"] = rows
       result["limits"] = limits
       result["hasUnreadableElements"] = unreadable
     }
@@ -289,6 +361,9 @@ final class Desktop {
     if mode == "ax" && needsCreatedEditor {
       payload["privateEditor"] = verified ? candidates[0].id as Any : NSNull()
     }
+    try identity.check()
+    try check()
+    if !history { observations[target] = obs }
     return Reply(payload: payload, image: frame?.png, grant: grant)
   }
 }

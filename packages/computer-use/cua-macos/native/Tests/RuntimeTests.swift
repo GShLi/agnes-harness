@@ -329,3 +329,67 @@ final class RuntimeTests: XCTestCase {
     }
   }
 }
+
+extension RuntimeTests {
+  func testFocusPathWinsOverWideBranchesWithoutTrustingForeignChildren() throws {
+    let reader = tree(children: [0: Array(1...250), 250: [251, 252], 252: [253]])
+    let sample = try reader.snapshot(depth: 12, limit: 4, focusPath: [250, 252, 253]) { n, _, _ in n
+    }
+    XCTAssertEqual(sample.controls, [0, 250, 252, 253])
+    XCTAssertEqual(sample.limits, ["elements"])
+    let bounded = try reader.snapshot(depth: 1, limit: 2, focusPath: [250, 252, 253]) { n, _, _ in n
+    }
+    XCTAssertEqual(bounded.controls, [0, 250])
+    XCTAssertEqual(bounded.limits, ["depth", "elements"])
+    let foreign = try reader.snapshot(depth: 2, limit: 3, focusPath: [251]) { n, _, _ in n }
+    XCTAssertFalse(foreign.controls.contains(251))
+    XCTAssertFalse(foreign.complete)
+  }
+
+  func testIncompleteDiffCannotInventDeletionOrReordering() throws {
+    for (before, after) in [(true, false), (false, true), (false, false)] {
+      let diff = TreeDelta.compare(
+        [1, 2, 3], [3, 1, 4], completeBefore: before, completeAfter: after
+      ) { _, _ in nil }
+      XCTAssertTrue(diff.partial)
+      XCTAssertFalse(diff.changed)
+      XCTAssertEqual(diff.removed, 0)
+    }
+    let changed = TreeDelta.compare(
+      [1, 2, 3], [3, 1, 4], completeBefore: true, completeAfter: true
+    ) { i, _ in i == 2 ? "third" : nil }
+    XCTAssertEqual(changed.added, 1)
+    XCTAssertEqual(changed.removed, 1)
+    XCTAssertTrue(changed.reordered)
+    XCTAssertEqual(changed.updated, ["third"])
+    XCTAssertThrowsError(
+      try TreeDelta.compare([1], [1], completeBefore: true, completeAfter: true) { _, _ in
+        throw AXPermissionDenied()
+      })
+  }
+
+  func testSelectionRefsAreLocalAndRequireOneLiteralMatch() throws {
+    let value = "🥑AB!月AB?"
+    let locations = try TextLocations(value, spans: TextLocations.spans([6, 2, 1, 1]))
+    let refs = locations.fragments.map(\.id)
+    var request: Object = ["textRef": refs[1], "selection": "text"]
+    XCTAssertThrowsError(try locations.resolve(request, whole: "whole", in: value))
+    request["prefixRef"] = refs[0]
+    XCTAssertEqual(
+      try locations.resolve(request, whole: "whole", in: value), NSRange(location: 6, length: 2))
+    request["suffixRef"] = refs[2]
+    request["selection"] = "cursor_after"
+    XCTAssertEqual(
+      try locations.resolve(request, whole: "whole", in: value), NSRange(location: 8, length: 0))
+    request["prefixRef"] = nil
+    request["selection"] = "cursor_before"
+    XCTAssertEqual(
+      try locations.resolve(request, whole: "whole", in: value), NSRange(location: 6, length: 0))
+    XCTAssertThrowsError(try TextLocations(value).resolve(request, whole: "other", in: value))
+    XCTAssertThrowsError(try TextLocations(value, spans: TextLocations.spans([1, 2, 0, 0])))
+    XCTAssertThrowsError(try selectionRange("a", in: "aaa", selection: .text, prefix: "a"))
+    XCTAssertThrowsError(
+      try selectionRange("e", in: "e\u{301}", selection: .text, suffix: "\u{301}"))
+    XCTAssertTrue(locations.rows.allSatisfy { Set($0.keys) == ["textRef", "offset", "length"] })
+  }
+}

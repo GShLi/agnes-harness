@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { ActionReviewCall, ActionReviewPort } from '@agnes/core'
 import { createRuntime, digest } from '@agnes/cua'
 import { macModelSchema, parseMacRequest } from '@agnes/cua/tool'
-import type { Call, Lease, Result } from '@agnes/cua-contract'
+import type { Call, Lease, Request, Result } from '@agnes/cua-contract'
 import { createProvider, macDevelopmentDial } from '@agnes/cua-macos'
 import type { ProfileManagedInit, ToolContext, ToolResult } from '@agnes/extension-api'
 import type { RowOrigin } from '@agnes/plugin-runtime/host'
@@ -209,6 +209,11 @@ function createRow(
             return { kind: 'deny', code: 'NO_DRAFT' }
           throw error
         }
+        if (
+          (r.action === 'list_actions' || r.action === 'get_action_schema') &&
+          !writes.allowed(id.session, source.seq)
+        )
+          return { kind: 'deny', code: 'VERIFY_REQUIRED' }
         if (r.action === 'capabilities') active.describe(id, r.target, source.seq)
         const launch = r.action === 'get_app' && r.ensureRunning && active.installation(r.app)
         if (launch && !writes.prepare(id.session, source.seq, id.toolUseId))
@@ -377,17 +382,24 @@ async function connect(scope: Scope, signal: AbortSignal) {
   // Only the helper-owned sample positively identifies a local toggle.
   // An arbitrary application's checkbox role is not evidence of its effect.
   const toggles = new Map<string, { observation: string; ids: string[] }>()
-  function localToggle(action: string, target?: string, observation?: string, ids?: readonly string[]) {
+  function localToggle(
+    action: string,
+    target?: string,
+    observation?: string,
+    ids?: readonly string[],
+    booleanSetter = false,
+  ) {
     const row = target ? toggles.get(target) : undefined
     return (
       !!row &&
       row.observation === observation &&
       !!ids?.length &&
-      ['invoke', 'perform_action', 'click'].includes(action) &&
+      (action === 'set_value' ? booleanSetter : ['invoke', 'perform_action', 'click'].includes(action)) &&
       ids.every((id) => row.ids.includes(id))
     )
   }
-  const critical = (action: string) =>
+  const critical = (action: string, toggle: boolean) =>
+    (action === 'set_value' && toggle) ||
     ['invoke', 'perform_action', 'click', 'key', 'show_window', 'focus_app'].includes(action)
   const bindings = createDesktopBindings({
     pixels,
@@ -402,10 +414,12 @@ async function connect(scope: Scope, signal: AbortSignal) {
       image = part
     },
     owner,
-    critical: (r) =>
-      desktop
-        ? critical(r.action)
-        : !('element' in r && localToggle(r.action, r.target, r.observation, [r.element])),
+    critical: (r: Request) => {
+      const toggle = 'value' in r && typeof r.value === 'boolean'
+      return desktop
+        ? critical(r.action, toggle)
+        : !('element' in r && localToggle(r.action, r.target, r.observation, [r.element], toggle))
+    },
     helperBuild: verified.helperBuild,
     allowedActions,
     installation,
@@ -516,12 +530,18 @@ async function connect(scope: Scope, signal: AbortSignal) {
               desktop: !!desktop,
               generation,
               drafts,
-              requiresReview: (action, cap) =>
+              requiresReview: (action, cap, toggle) =>
                 owner.permissionMode === 'step' &&
                 (desktop
-                  ? critical(action)
+                  ? critical(action, toggle)
                   : controls.some((c) => c === action) &&
-                    !localToggle(action, query.target, cap.observation, cap.elements)),
+                    !localToggle(
+                      action,
+                      query.target,
+                      cap.observation,
+                      cap.elements,
+                      cap.limits.booleanOnly === 1,
+                    )),
               writesAllowed: scope.writes.allowed(owner.session, query.seq),
             })
           }

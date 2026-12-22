@@ -204,3 +204,51 @@ final class NativeWriteTests: XCTestCase {
     }
   }
 }
+
+extension NativeWriteTests {
+  func testClosedCommandsNeverAcceptArbitraryPressOrSubmittedButton() throws {
+    func command(_ role: String, _ state: Any?, press: Bool = true, writable: Bool = true)
+      -> AXCommand?
+    {
+      AXCommand.read(
+        role: role, pressed: press, value: state, read: { _ in state }, writable: { _ in writable })
+    }
+    for role in [kAXButtonRole, kAXMenuItemRole, "AXLink", kAXTextAreaRole] {
+      XCTAssertNil(command(role, true))
+    }
+    XCTAssertNil(command(kAXRadioButtonRole, true))
+    XCTAssertEqual(command(kAXRadioButtonRole, false)?.name, "AXPress")
+    XCTAssertNil(command(kAXCheckBoxRole, 2))
+    XCTAssertNil(command(kAXCheckBoxRole, false, press: false))
+    XCTAssertEqual(command(kAXCheckBoxRole, 0)?.name, "AXPress")
+    XCTAssertEqual(command(kAXDisclosureTriangleRole, 1)?.name, "collapse")
+    XCTAssertNil(command(kAXGroupRole, false, writable: false))
+    XCTAssertEqual(command(kAXRowRole, false)?.mechanism, kAXDisclosingAttribute)
+    XCTAssertEqual(command(kAXRowRole, false)?.name, "expand")
+    XCTAssertEqual(command(kAXGroupRole, true)?.name, "collapse")
+  }
+
+  func testClosedSettersCheckTypeRangeOrderingAndOptionIdentity() throws {
+    func read(_ role: String, _ value: Any, _ options: Any? = nil) -> AXSetting? {
+      AXSetting.read(role: role, value: value, allowed: options, min: -1, max: 3)
+    }
+    XCTAssertNil(read(kAXButtonRole, 0))
+    XCTAssertNil(read(kAXSliderRole, true))
+    XCTAssertNil(read(kAXSliderRole, 4))
+    XCTAssertNil(read(kAXSliderRole, 0, ["arbitrary"]))
+    let toggle = try XCTUnwrap(read(kAXCheckBoxRole, 0))
+    XCTAssertThrowsError(try toggle.resolve(["value": 1], ids: []))
+    XCTAssertThrowsError(try toggle.resolve(["value": false], ids: []))
+    XCTAssertEqual(try toggle.resolve(["value": true], ids: []) as? Bool, true)
+    let slider = try XCTUnwrap(read(kAXSliderRole, 0))
+    XCTAssertEqual(try slider.resolve(["value": 1.25], ids: []) as? Double, 1.25)
+    for value: Any in [false, 3.1, Double.infinity, "1"] {
+      XCTAssertThrowsError(try slider.resolve(["value": value], ids: []))
+    }
+    XCTAssertNil(read(kAXPopUpButtonRole, "x", ["x", "x"]))
+    let choices = try XCTUnwrap(read(kAXPopUpButtonRole, "x", ["x", "y"]))
+    XCTAssertNotEqual(choices, read(kAXPopUpButtonRole, "x", ["y", "x"]))
+    XCTAssertThrowsError(try choices.resolve(["optionRef": "old"], ids: ["a", "b"]))
+    XCTAssertEqual(try choices.resolve(["optionRef": "b"], ids: ["a", "b"]) as? String, "y")
+  }
+}

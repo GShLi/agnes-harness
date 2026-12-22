@@ -253,3 +253,41 @@ it('invalidates a read permit when the device changes limits without changing th
     await runtime.close()
   }
 })
+
+it('separates scalar and draft capabilities and never executes after losing the bound control', async () => {
+  const { target, observation, element } = inputs.set_value
+  const request = { action: 'set_value', target, observation, element, value: 0.5 } as const
+  const { runtime, call, options, cap, frames, resolved } = await scenario(world, 'text', request)
+  try {
+    const bound = { ...cap, observation, elements: [element] }
+    const scalar = { ...bound, limits: { scalarOnly: 1 } }
+    const denied = { kind: 'deny', code: 'UNSUPPORTED' }
+    options.caps = [{ ...bound, limits: { textBytes: 4096 } }]
+    expect(await runtime.prepare(call, request, signal)).toEqual(denied)
+    options.caps = [{ ...scalar, observation: 'other-window' }]
+    expect(await runtime.prepare(call, request, signal)).toEqual(denied)
+    options.caps = [scalar]
+    const ready = await runtime.prepare(call, request, signal)
+    ok(ready.kind === 'write')
+    options.caps = [{ ...scalar, elements: ['other'] }]
+    expect(await runtime.invokeOnce(call, proof(ready, call), signal)).toMatchObject({
+      phase: 'preflight',
+      ok: false,
+    })
+    expect(frames.some((f) => f.header.method === 'execute')).toBe(false)
+    expect(resolved).toEqual([])
+  } finally {
+    await runtime.close()
+  }
+  const draft = { action: 'set_value', ...inputs.set_value } as const
+  const second = await scenario(world, 'text', draft)
+  try {
+    second.options.caps = [{ ...second.cap, limits: { scalarOnly: 1 }, observation, elements: [element] }]
+    expect(await second.runtime.prepare(second.call, draft, signal)).toMatchObject({
+      kind: 'deny',
+      code: 'UNSUPPORTED',
+    })
+  } finally {
+    await second.runtime.close()
+  }
+})
