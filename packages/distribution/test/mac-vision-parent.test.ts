@@ -117,6 +117,7 @@ it('rejects a mismatched window revision before thumbnail reuse or evidence rete
         return {
           rev: { ...basis.rev, fenceEpoch: 0, geometryRevision: stale ? 2 : 1 },
           privateImage: png(),
+          privateRegions: [[0, 0, 1, 1]],
           data: {
             target: 'window',
             observation: 'obs',
@@ -221,7 +222,7 @@ it('rejects a mismatched window revision before thumbnail reuse or evidence rete
     const withHistory = await run(som)
     expect(withHistory).toMatchObject({ ok: true, image: { ref: 'opaque' } })
     expect(JSON.stringify(withHistory)).not.toMatch(
-      /private-image|historyScreenshots|privateSubmission|privateEditor/,
+      /private-image|historyScreenshots|privateRegions|privateSubmission|privateEditor/,
     )
     expect(captures.slice(1)).toEqual([
       ['ax', 'som', 'readPixels', 'publishModel', 'prepareThumbnail'],
@@ -233,6 +234,15 @@ it('rejects a mismatched window revision before thumbnail reuse or evidence rete
       const shots = await offline.list(owner, lastTool)
       expect(shots).toMatchObject([{ state: 'available', phase: 'observation' }])
       expect(await offline.fetch(owner, shots[0].id, 'thumb', signal)).toEqual(png())
+      const record = offline.index.resolve(owner.session, lastTool)
+      expect(record?.record.operationId).toEqual(shots[0].operationId)
+      const detail = offline.deliver(owner, shots[0].id, 'detail', signal)
+      expect(JSON.parse(Buffer.from(detail.markers!, 'base64url').toString())).toEqual({
+        boxes: [[0, 0, 1, 1]],
+        width: 1,
+        height: 1,
+      })
+      expect(detail.bytes).toEqual(png())
       stale = true
       const oldCount = captures.length
       expect(await run(som)).toMatchObject({ ok: false })
@@ -276,6 +286,7 @@ it('rejects a mismatched window revision before thumbnail reuse or evidence rete
       writeFileSync(join(dir, 'desktop-history-' + profile + '.epoch'), Buffer.alloc(32))
       expect(() => offline.redeem(owner, ticket, signal)).toThrow()
       expect(await offline.list(owner, shots[0].toolUseId)).toMatchObject([{ state: 'revoked' }])
+      expect(withHistory).toMatchObject({ image: { ref: 'opaque' } })
     } finally {
       offline.close()
     }

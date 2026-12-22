@@ -31,17 +31,17 @@ type Row = {
   consent: number
   pixels?: Uint8Array
 }
-type Binding = { step: EvidenceStep; at: number; mask: 'restricted-window-v1' }
+type Binding = { marked?: boolean; step: EvidenceStep; at: number; mask: 'restricted-window-v1' }
 function check(ok: unknown): asserts ok {
   if (!ok) throw new Error('EVIDENCE_UNAVAILABLE')
 }
-function seal(key: Buffer, aad: string, data: Uint8Array) {
+export function seal(key: Buffer, aad: string, data: Uint8Array) {
   const iv = randomBytes(12)
   const cipher = createCipheriv('aes-256-gcm', key, iv)
   cipher.setAAD(Buffer.from(aad))
   return Buffer.concat([iv, cipher.update(data), cipher.final(), cipher.getAuthTag()])
 }
-function unseal(key: Buffer, aad: string, bytes: Uint8Array) {
+export function unseal(key: Buffer, aad: string, bytes: Uint8Array) {
   const cipher = createDecipheriv('aes-256-gcm', key, bytes.subarray(0, 12))
   cipher.setAAD(Buffer.from(aad))
   cipher.setAuthTag(bytes.subarray(-16))
@@ -147,7 +147,9 @@ export function createDesktopEvidence(authority: EvidenceAuthority) {
   ) {
     signal.throwIfAborted()
     const s = scope(input)
-    const step = structuredClone(data)
+    const step: EvidenceStep & { markers?: unknown } = structuredClone(data)
+    const markers = step.markers
+    delete step.markers
     check(
       step.appIdentity &&
         step.targetDigest &&
@@ -165,7 +167,7 @@ export function createDesktopEvidence(authority: EvidenceAuthority) {
       requested ? Date.parse(requested.expiresAt) : Infinity,
     )
     check(expires > at && Number.isSafeInteger(expires))
-    const binding: Binding = { step, at, mask: 'restricted-window-v1' }
+    const binding: Binding = { ...(markers ? { marked: true } : {}), step, at, mask: 'restricted-window-v1' }
     const id = requested?.id ?? randomUUID()
     const consent = g?.revision ?? 0
     const meta = seal(s.secret, JSON.stringify([id, consent, expires]), Buffer.from(JSON.stringify(binding)))
@@ -193,7 +195,11 @@ export function createDesktopEvidence(authority: EvidenceAuthority) {
       const status = state(s, { id, meta, expires, consent, state: 'pending' }, binding)
       if (status !== 'pending') return clear(id, status)
       check(smallPng(pixels))
-      const blob = seal(s.secret, id, pixels)
+      // Geometry is stored alongside the masked PNG, never burned into it.
+      // Clearing the pixel column also clears all marker coordinates.
+      const body = markers ? Buffer.concat([Buffer.from(JSON.stringify(markers) + '\n'), pixels]) : pixels
+      const blob = seal(s.secret, id, body)
+      if (body !== pixels) body.fill(0)
       // Revalidate after asynchronous capture and sealing, immediately before
       // changing pending to available. A rejected frame never becomes readable.
       validate?.()
@@ -242,14 +248,24 @@ export function createDesktopEvidence(authority: EvidenceAuthority) {
     check(t && t.bucket === s.bucket && t.until > now())
     const row = lookup(s, t.id, true)
     check(row.pixels)
-    const bytes = unseal(s.secret, t.id, row.pixels)
+    const plain = unseal(s.secret, t.id, row.pixels)
+    let bytes = plain
+    let markers: string | undefined
     try {
+      if (decode(s, row).marked) {
+        const offset = plain.indexOf(10)
+        check(offset > 0 && offset <= 6144)
+        if (t.variant === 'detail') markers = plain.subarray(0, offset).toString('base64url')
+        bytes = plain.subarray(offset + 1)
+        plain.fill(0, 0, offset + 1)
+      }
       lookup(s, t.id, false)
       signal.throwIfAborted()
       check(t.until > now())
       return {
         bytes,
         variant: t.variant,
+        markers,
         headers: {
           'Cache-Control': 'no-store',
           'Content-Type': 'image/png',
@@ -257,7 +273,7 @@ export function createDesktopEvidence(authority: EvidenceAuthority) {
         },
       }
     } catch (error) {
-      bytes.fill(0)
+      plain.fill(0)
       throw error
     }
   }
@@ -296,6 +312,7 @@ export function createDesktopEvidence(authority: EvidenceAuthority) {
           grantRevision,
           observation,
           state: status,
+          ...(bound.marked && status === 'available' ? { marked: true } : {}),
           expiresAt: new Date(row.expires).toISOString(),
         }
       })
@@ -314,6 +331,26 @@ export function createDesktopEvidence(authority: EvidenceAuthority) {
         WHERE session=? AND consent<=? AND state IN ('available','pending')`).run(session, revision)
     },
   }
+  // Clear withdrawn grants without listing a record or decrypting any pixels.
+  function sweep(owner: Principal, deleted: boolean) {
+    const session = derive('session', owner.actor, owner.profile, owner.session).toString('hex')
+    if (deleted) {
+      db.prepare('DELETE FROM desktop_history WHERE session=?').run(session)
+      return
+    }
+    const rows = db
+      .prepare(
+        "SELECT id,consent,expires,meta,bucket,state FROM desktop_history WHERE session=? AND state IN ('pending','available')",
+      )
+      .all(session) as (Row & { bucket: string })[]
+    for (const row of rows) {
+      const bucket = derive('scope', principal(owner)).toString('hex')
+      if (bucket !== row.bucket) continue
+      const s = { session, bucket, owner, secret: derive('key', principal(owner)) }
+      const status = state(s, row, decode(s, row))
+      if (status !== row.state) clear(row.id, status)
+    }
+  }
   function recordChecked(
     owner: Principal,
     step: EvidenceStep,
@@ -323,5 +360,23 @@ export function createDesktopEvidence(authority: EvidenceAuthority) {
   ) {
     return save(owner, step, take, signal, undefined, validate)
   }
-  return { ...store, record: store.record!, recordChecked, issue, redeem, purge }
+  function deliver(owner: Principal, id: string, variant: Variant, signal: AbortSignal) {
+    return redeem(owner, issue(owner, id, variant), signal)
+  }
+  return {
+    ...store,
+    deliver,
+    record: store.record!,
+    recordChecked,
+    issue,
+    redeem,
+    purge,
+    sweep,
+    dispose: () => {
+      tickets.clear()
+      key.fill(0)
+    },
+  }
 }
+
+export type DesktopStore = ReturnType<typeof createDesktopEvidence>

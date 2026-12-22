@@ -2,8 +2,18 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync } from 'node:fs'
 import { isAbsolute, parse } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { app, BrowserWindow, dialog, ipcMain, Menu, safeStorage, shell, systemPreferences } from 'electron'
-import { computerAccess } from './computer-access.mjs'
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  session as electronSession,
+  ipcMain,
+  Menu,
+  safeStorage,
+  shell,
+  systemPreferences,
+} from 'electron'
+import { bindHistoryRequests, computerAccess } from './computer-access.mjs'
 import { computerTransport } from './computer-transport.mjs'
 import { computerUseController } from './computer-use.mjs'
 import { prepareWorkbench, rememberPort, startWorkbench, workbenchPaths, workbenchPort } from './runtime.mjs'
@@ -415,6 +425,12 @@ async function installComputerAccess(paths, origin, transport) {
     })
   }
   const close = access.listen(controller.enabled, transport, paths.macDevelopment === true)
+  bindHistoryRequests(
+    electronSession.defaultSession.webRequest,
+    origin,
+    () => mainWindow?.webContents,
+    access,
+  )
   app.on('browser-window-created', (_event, window) => {
     window.once('closed', () => {
       if (!mainWindow || mainWindow === window) controller.cancelGuide()

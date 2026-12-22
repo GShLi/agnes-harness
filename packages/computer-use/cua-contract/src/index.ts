@@ -286,6 +286,7 @@ export type ReadResult = {
   data: Data
   rev?: Rev
   privateImage?: Uint8Array
+  privateRegions?: readonly (readonly [number, number, number, number])[]
   // Provider-only AX element reference for the bound observation. Never part of published data.
   privateEditor?: Ref | null
 }

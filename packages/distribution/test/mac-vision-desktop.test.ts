@@ -133,3 +133,65 @@ it.skipIf(process.platform !== 'darwin')(
     }
   },
 )
+
+it.each(['session', 'persistent'])(
+  'never upgrades an old %s accessor after revoke, cancellation, session switch or regrant',
+  async (term) => {
+    const dir = mkdtempSync(join(realpathSync(tmpdir()), 'agn-grant-'))
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
+    let session = 'one'
+    const access = computerAccess(
+      dir,
+      { isEncryptionAvailable: () => true, encryptString: (value: string) => Buffer.from(value) },
+      () => {},
+      async () => ({ term, index: 0, readPixels: true, historyHours: 1 }),
+      (id: string) => id === session,
+    )
+    const authorize = async (signal = new AbortController().signal) => {
+      const choice = await access.authorize(
+        {
+          session: 'one',
+          actor: JSON.stringify(['org', 'tester', 'fixture']),
+          query: 'Lab',
+          history: true,
+          historyOwner: 'b'.repeat(64),
+          offer: JSON.stringify({
+            protocol: 3,
+            apps: [
+              {
+                name: 'Lab',
+                bundle: 'org.example.editor',
+                strong: true,
+                running: true,
+                identity: 'f'.repeat(64),
+              },
+            ],
+            challenge: randomBytes(32).toString('hex'),
+          }),
+        },
+        signal,
+      )
+      choice.commit()
+      return choice
+    }
+    const first = await authorize()
+    const old = first.historyReceipt()
+    expect(old).toBeTruthy()
+    access.revoke(access.snapshot().history[0].id)
+    expect(first.historyReceipt()).toBeUndefined()
+    expect(access.snapshot().grants).toHaveLength(term === 'persistent' ? 1 : 0)
+    const second = await authorize()
+    expect(second.historyReceipt()).toBeTruthy()
+    expect(second.historyReceipt()).not.toBe(old)
+    expect(first.historyReceipt()).toBeUndefined()
+    const controller = new AbortController()
+    const remembered = await authorize(controller.signal)
+    expect(remembered.historyReceipt()).toBe(second.historyReceipt())
+    controller.abort()
+    expect(remembered.historyReceipt()).toBeUndefined()
+    session = 'other'
+    expect(second.historyReceipt()).toBeUndefined()
+    session = 'one'
+    expect(second.historyReceipt()).toBeUndefined()
+  },
+)
