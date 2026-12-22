@@ -175,6 +175,9 @@ struct Observation {
       request["target"] as? String == target
     else { throw Refusal.stale }
     try window.check()
+    if !complete && !["list_actions","get_action_schema"].contains(request["action"] as? String ?? "") {
+      throw Refusal.forbidden
+    }
     let element: ElementState
     if request["action"] as? String == "scroll" {
       element = try scrollArea(ScrollRequest(request))
@@ -187,6 +190,7 @@ struct Observation {
       request["textRef"] != nil
       && ["set_value", "type", "paste", "select_text"].contains(request["action"] as? String ?? "")
     try element.validate(editing: editing)
+    if complete { try checkTreePath(element) }
     if element.catalog.command != nil || element.catalog.setting != nil
       || request["action"] as? String == "scroll"
     {

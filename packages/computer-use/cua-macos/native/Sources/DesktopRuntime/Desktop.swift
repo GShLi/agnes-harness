@@ -166,7 +166,6 @@ final class Desktop {
         invalidateWindows()
       }
     }
-    try identity.check()
     if action == "wait" {
       try r.fields(["action", "target", "after", "timeoutMs"], ["condition"])
       guard scopes.contains("ax"), let obs = observations[target] ?? comparisons[target],
@@ -174,13 +173,15 @@ final class Desktop {
         obs.revision["controlEpoch"] == epoch, obs.revision["grantRevision"] == grant,
         (r["condition"] as? String ?? "tree") == "tree"
       else { throw Refusal.stale }
-      let delta = try obs.treeDelta(timeout: r.number("timeoutMs")) { [access] in
-        try access.check(lease, epoch)
-        try demand(desktopAvailable() && Permissions.probe().ready)
-      }
-      if delta.changed {
-        observations[target] = nil
-        comparisons[target] = nil
+      plans = plans.filter { $0.value.observation.target != target }
+      windowPlans = windowPlans.filter { $0.value.target != target }
+      let delta = try TreeDelta.consume(target, active: &observations, comparisons: &comparisons) {
+        [access] baseline in
+        try identity.check()
+        return try baseline.treeDelta(timeout: r.number("timeoutMs")) {
+          try access.check(lease, epoch)
+          try demand(desktopAvailable() && Permissions.probe().ready)
+        }
       }
       let data: Object = [
         "matched": delta.changed, "changed": delta.changed,
@@ -188,6 +189,7 @@ final class Desktop {
       ]
       return Reply(payload: ["data": data])
     }
+    try identity.check()
     if action != "capture" {
       guard scopes.contains("ax"), let obs = observations[target],
         obs.revision["grantRevision"] == grant
@@ -307,7 +309,11 @@ final class Desktop {
               || control.node.same(kAXWindowAttribute, identity.window.ax))
         )
       }
-      var state = ElementState(control)
+      var bound = control
+      if mode == "som" && bound.identity == nil {
+        bound.identity = try .read(control.node, role: control.role, window: identity.window)
+      }
+      var state = ElementState(bound)
       if mode == "ax", state.text?.selection != nil, let value = state.value {
         if let raw = r["locate"] {
           state.locations = try TextLocations(value, spans: TextLocations.spans(raw))
@@ -394,6 +400,7 @@ final class Desktop {
       }
       if !canAct { for i in rows.indices { rows[i]["actions"] = [String]() } }
       if mode == "ax" {
+        if !complete { for i in rows.indices { rows[i]["edit"] = nil } }
         var application: Object = ["app": app, "instance": instance]
         if let focused = context.window {
           application["windowFocused"] = focused == identity.window.ax
@@ -408,7 +415,7 @@ final class Desktop {
           if context.window == identity.window.ax && context.focus == state.control.node {
             rows[i]["focused"] = true
           }
-          if state.control.depth > 0, let parent = state.control.node.element(kAXParentAttribute),
+          if state.control.depth > 0, let parent = state.control.identity?.parent,
             let owner = nodes.first(where: {
               $0.control.node == parent && $0.control.depth + 1 == state.control.depth
             })

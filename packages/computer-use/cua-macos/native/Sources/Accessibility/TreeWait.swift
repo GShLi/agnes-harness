@@ -19,6 +19,7 @@ private final class TreeWake {
     var active = false
     for name in [
       kAXValueChangedNotification, kAXLayoutChangedNotification,
+      kAXSelectedRowsChangedNotification, kAXSelectedChildrenChangedNotification,
       kAXUIElementDestroyedNotification, kAXCreatedNotification,
     ] {
       if AXObserverAddNotification(observer, app, name as CFString, nil) == .success {
@@ -52,14 +53,35 @@ struct TreeDelta {
     ]
   }
 
+  // Retire before the first interruptible read. A timeout can retain the
+  // comparison reference, never the right to dispatch through that reference.
+  static func consume<Baseline>(
+    _ target: String, active: inout [String: Baseline],
+    comparisons: inout [String: Baseline], sample: (Baseline) throws -> Self
+  ) throws -> Self {
+    let previous = comparisons.removeValue(forKey: target)
+    guard let baseline = active.removeValue(forKey: target) ?? previous else { throw Refusal.stale }
+    let result = try sample(baseline)
+    if !result.changed && !result.partial { comparisons[target] = baseline }
+    return result
+  }
+
   static func compare<Node: Equatable>(
     _ before: [Node], _ after: [Node], completeBefore: Bool, completeAfter: Bool,
     update: (Int, Int) throws -> String?
   ) rethrows -> Self {
-    var result = Self(partial: !completeBefore || !completeAfter)
+    func unique(_ values: [Node], _ node: Node) -> Int? {
+      guard let index = values.firstIndex(of: node), index == values.lastIndex(of: node)
+      else { return nil }
+      return index
+    }
+    let ambiguous =
+      before.contains { unique(before, $0) == nil }
+      || after.contains { unique(after, $0) == nil }
+    var result = Self(partial: !completeBefore || !completeAfter || ambiguous)
     var last = -1
     for (i, old) in before.enumerated() {
-      guard let j = after.firstIndex(of: old) else {
+      guard unique(before, old) != nil, let j = unique(after, old) else {
         if !result.partial { result.removed += 1 }
         continue
       }
@@ -67,7 +89,7 @@ struct TreeDelta {
       if let ref = try update(i, j) { result.updated.append(ref) }
       last = j
     }
-    if !result.partial { result.added = after.filter { !before.contains($0) }.count }
+    if !result.partial { result.added = after.count - (before.count - result.removed) }
     return result
   }
 }
@@ -86,6 +108,8 @@ extension Observation {
       guard expires > .now else { throw Refusal.stale }
       guard ContinuousClock.now < until else { throw TreeTimeout() }
     }
+    let originals = elements.filter { $0.control.identity != nil }
+    let before = originals.compactMap { $0.control.identity }
     var result = TreeDelta(partial: true)
     do {
       repeat {
@@ -94,13 +118,16 @@ extension Observation {
         let latest = try window.window.snapshotResult(depth: depth, limit: limit, check: verify)
         try verify()
         let current = AXContext(window.window)
-        let sample = try TreeDelta.compare(
-          elements.map { $0.control.node }, latest.controls.map(\.node),
-          completeBefore: complete, completeAfter: latest.complete
+        let after = latest.controls.compactMap(\.identity)
+        let controls = latest.controls.filter { $0.identity != nil }
+        let sample = try TreeIdentity.delta(
+          before, after,
+          complete: complete && latest.complete && before.count == elements.count
+            && after.count == latest.controls.count, reference: { originals[$0].id }
         ) { i, j in
           try verify()
-          let old = elements[i]
-          let new = ElementState(latest.controls[j])
+          let old = originals[i]
+          let new = ElementState(controls[j])
           guard new.control.node.belongs(to: window.window.owner.pid),
             try new.control.node.subrole() != kAXSecureTextFieldSubrole
           else { throw Refusal.stale }
@@ -116,6 +143,7 @@ extension Observation {
           }
           return nil
         }
+        try window.check()
         try verify()
         result = sample
         if result.changed || .now + .milliseconds(40) >= until { break }
