@@ -59,6 +59,7 @@ export function createDesktopBindings(options: Authority) {
   const references = new Map<string, string>()
   const strong = new Set<string>()
   const windows = new Map<string, number>()
+  const frames = new Map<string, string>()
   const observations = new Map<string, Observation>()
   const requests = new Map<
     string,
@@ -87,6 +88,17 @@ export function createDesktopBindings(options: Authority) {
     if (pixels) check(options.pixels?.(call) && options.publishImage)
     let basis: Basis | undefined =
       'observation' in r && r.observation ? observations.get(r.observation) : undefined
+    const pointer =
+      'interaction' in r &&
+      r.interaction === 'focus' &&
+      ['mouse_move', 'click', 'drag', 'scroll'].includes(r.action)
+    const frame = pointer && 'frame' in r ? r.frame : undefined
+    if (frame) {
+      const id = frames.get(frame)
+      check(options.vision?.(call) && id && (!('observation' in r) || r.observation === id))
+      basis = observations.get(id)
+      check(basis)
+    }
     if (focus) {
       check('target' in r && identity)
       const geometryRevision = windows.get(r.target)
@@ -128,14 +140,17 @@ export function createDesktopBindings(options: Authority) {
       targetDigest,
       argumentDigest,
       operationId: digest({ owner, toolUseId: call.toolUseId, targetDigest, argumentDigest }),
-      view: pixels || (r.action === 'capabilities' && options.vision?.(call)) ? 'vision' : 'text',
+      view: pixels || frame || (r.action === 'capabilities' && options.vision?.(call)) ? 'vision' : 'text',
       base: 'default_ask',
       enabled: true,
       locked: false,
       maxWay:
         r.action === 'show_window'
           ? 'restore'
-          : focus || r.action === 'capabilities' || (r.action === 'key' && r.interaction === 'focus')
+          : pointer ||
+              focus ||
+              r.action === 'capabilities' ||
+              (r.action === 'key' && r.interaction === 'focus')
             ? 'focus'
             : 'background',
       allowClipboard: false,
@@ -144,7 +159,9 @@ export function createDesktopBindings(options: Authority) {
       capabilityRevision: 1,
       readModes: pixels
         ? [...(r.mode === 'som' ? ['ax'] : []), r.mode, 'readPixels', 'publishModel']
-        : ['ax'],
+        : frame
+          ? ['ax', 'readPixels', 'publishModel']
+          : ['ax'],
       destinations: [options.destination ?? 'model'],
       platform: 'darwin',
       backend: 'macos',
@@ -281,6 +298,11 @@ export function createDesktopBindings(options: Authority) {
         for (const [key, x] of observations)
           if (x.rev.bindingId === data.target || x.validUntilTick <= performance.now())
             observations.delete(key)
+        for (const [frame, id] of frames) if (!observations.has(id)) frames.delete(frame)
+        if (data.mode !== 'ax') {
+          check(!frames.has(data.frame) && !observations.has(data.observation))
+          frames.set(data.frame, data.observation)
+        }
         observations.set(data.observation, {
           kind: 'observation',
           observation: data.observation,
@@ -382,6 +404,9 @@ export function createDesktopBindings(options: Authority) {
         }
       }
       check(receipt.effect === 'confirmed' && receipt.dispatch === 'sent')
+      if (receipt.mechanism === 'CGEventToPid' && r.action !== 'key') {
+        check(receipt.pointer?.systemPointerMoved === false && receipt.pointer.focusChanged === false)
+      }
       observations.delete(f.basis.observation)
       return {
         target: r.target,
@@ -392,14 +417,27 @@ export function createDesktopBindings(options: Authority) {
       }
     },
   }
+  // A new capture retires the previous visual binding even if the user
+  // declines pixel sharing or the next image never reaches publication.
+  function retireFrame(target: string) {
+    for (const [frame, id] of frames) {
+      const basis = observations.get(id)
+      if (!basis || basis.rev.bindingId === target) {
+        frames.delete(frame)
+        observations.delete(id)
+      }
+    }
+  }
   function invalidateWindows() {
     windowEpoch++
     for (const target of windows.keys()) references.delete(target)
     windows.clear()
+    frames.clear()
     observations.clear()
   }
   return {
     invalidateWindows,
+    retireFrame,
     facts,
     ports,
     current,
@@ -442,6 +480,7 @@ export function createDesktopBindings(options: Authority) {
       closed = true
       strong.clear()
       references.clear()
+      frames.clear()
       observations.clear()
       requests.clear()
       permits.clear()

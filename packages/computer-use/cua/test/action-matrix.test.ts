@@ -413,15 +413,24 @@ it.each(['text', 'vision'] as const)(
     await run({ ...field, interaction: 'focus', action: 'key', key: 'ArrowRight', modifiers: [] })
     const from = { element: button.element },
       to = { element: field.element }
-    const drag = { action: 'drag', target, interaction, button: 'left', durationMs: 2000 } as const
+    await run({ ...button, interaction, action: 'click', button: 'left', count: 1 })
+    const drag = { action: 'drag', target, interaction: 'focus', button: 'left', durationMs: 2000 } as const
     await run({ ...drag, observation, from, to }, 'element_element')
     const aims: Extract<Request, { action: 'mouse_move' }>[] = [
-      { action: 'mouse_move', ...button, interaction },
+      { action: 'mouse_move', ...button, interaction: 'focus' },
     ]
     for (const scroll of planes) {
       await run(scroll)
       await run({ ...scroll, deltaLinesX: 10, deltaLinesY: 0 })
-      const { action: _, point, deltaLinesX, deltaLinesY, ...plane } = scroll
+      await run({ ...scroll, interaction: 'focus', deltaLinesX: 1 })
+      await run({ ...scroll, interaction: 'focus', deltaLinesX: 0 })
+      const {
+        action: _,
+        point,
+        deltaLinesX,
+        deltaLinesY,
+        ...plane
+      } = { ...scroll, interaction: 'focus' as const }
       aims.push({ ...plane, action: 'mouse_move', point })
       await run({ ...drag, ...plane, from: [0, 0] as const, to: point, durationMs: 1 }, 'point_point')
       await run({ ...drag, ...plane, observation, from, to: point }, 'element_point')
@@ -441,7 +450,7 @@ it.each(['text', 'vision'] as const)(
       'probe',
     )
     assertCoverage((toolSchema(view) as TSchema).anyOf, passed)
-    const genericOnly = ['launch_app', 'mouse_move', 'drag', 'paste']
+    const genericOnly = ['launch_app', 'paste']
     expect(new Set(mac.map((r) => r.action))).toEqual(
       new Set(Object.keys(routes).filter((a) => !genericOnly.includes(a))),
     )

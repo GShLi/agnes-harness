@@ -9,6 +9,8 @@ export const controls = [
   'key',
   'click',
   'scroll',
+  'mouse_move',
+  'drag',
   'set_value',
   'type',
   'select_text',
@@ -89,6 +91,29 @@ function catalog(vision: boolean): Capability[] {
       continue
     }
     const common = { ...host('capabilities'), mechanism: 'unbound' }
+    if (action === 'mouse_move' || action === 'drag' || action === 'click' || action === 'scroll') {
+      const pointer = {
+        ...common,
+        way: 'focus',
+        mechanism: 'CGEventToPid',
+        limits: { point: 999, relative: 1, pixel: vision ? 1 : 0 },
+      } as const
+      if (action === 'drag') {
+        for (const variant of ['element_element', 'element_point', 'point_element', 'point_point'] as const)
+          rows.push(
+            blocked(
+              { ...pointer, action, variant, limits: { ...pointer.limits, durationMs: 2000, modifiers: 4 } },
+              'TARGET_REQUIRED',
+            ),
+          )
+        continue
+      }
+      const limits: Record<string, number> = { ...pointer.limits }
+      if (action === 'scroll') Object.assign(limits, { axes: 2, deltaLines: 10 })
+      if (action === 'click') Object.assign(limits, { count: 2, holdMs: 1500, modifiers: 4 })
+      rows.push(blocked({ ...pointer, action, limits }, 'TARGET_REQUIRED'))
+      if (action === 'mouse_move') continue
+    }
     if (action === 'capture') {
       for (const variant of ['ax', 'vision', 'som'] as const) {
         if (variant !== 'ax' && !vision) continue
@@ -163,6 +188,13 @@ export function macCapabilities(
   const busy = rows.some((c) => c.reason === 'USER_BUSY')
   const items = rows.map((c): Capability => {
     if (c.action === 'capabilities') return c
+    if (c.mechanism === 'CGEventToPid' && c.action !== 'key') {
+      if (target && !desktop) return blocked(c, 'BLOCKED', false)
+      if (!vision) {
+        c = { ...c, limits: { ...c.limits, pixel: 0 } }
+        if (c.limits.relative === 0) return blocked(c, 'BLOCKED', false)
+      }
+    }
     // Resolve hard denials before any recoverable permission or consent prompt.
     if (!c.canRequest) return { ...c, canExecute: false }
     const pixels = c.action === 'capture' && c.variant !== 'ax'

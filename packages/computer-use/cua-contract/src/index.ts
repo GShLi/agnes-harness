@@ -168,6 +168,7 @@ export type Receipt = {
   mechanism: string
   code: Success | Failure
   evidenceRef?: string
+  pointer?: { systemPointerMoved: boolean | 'unknown'; focusChanged: boolean | 'unknown' }
   // Identifies the original binding, never a replacement input capability.
   window?: {
     target: Ref

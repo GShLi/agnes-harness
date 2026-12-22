@@ -19,7 +19,7 @@ final class CapabilityTests: XCTestCase {
           let mechanism = try action == "key" ? Shortcut(request).mechanism : "fixture"
           let row = MacCapability.row(action, mechanism, variant: request["mode"] as? String)
           XCTAssertEqual(
-            row["limits"] as? [String: Int], vector.count > 2 ? vector[2] as? [String: Int] : [:])
+            PointerRequest.applies(request) ? PointerRequest.limits(action, pixel: true, relative: true) : row["limits"] as? [String: Int], vector.count > 2 ? vector[2] as? [String: Int] : [:])
         } else {
           XCTAssertThrowsError(try MacRequest.validate(request, method: route), action) {
             XCTAssertEqual($0 as? Refusal, .forbidden)

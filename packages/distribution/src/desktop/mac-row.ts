@@ -196,6 +196,7 @@ function createRow(
         check(active.owns(id))
         touch()
         if (r.action === 'handoff' && !active.desktop) return { kind: 'deny', code: 'DEVICE_UNAVAILABLE' }
+        if (r.action === 'capture') active.retireFrame(r.target)
         if (r.action === 'capture' && r.mode !== 'ax') {
           // Even a cancelled recapture retires the previous AX choices.
           active.drafts.clear()
@@ -216,7 +217,8 @@ function createRow(
           !writes.allowed(id.session, source.seq)
         )
           return { kind: 'deny', code: 'VERIFY_REQUIRED' }
-        if (r.action === 'capabilities') active.describe(id, r.target, source.seq)
+        if (r.action === 'capabilities' || ('frame' in r && 'target' in r))
+          active.describe(id, r.target, source.seq, 'frame' in r)
         const launch = r.action === 'get_app' && r.ensureRunning && active.installation(r.app)
         if (launch && !writes.prepare(id.session, source.seq, id.toolUseId))
           return { kind: 'deny', code: 'VERIFY_REQUIRED' }
@@ -365,7 +367,10 @@ async function connect(scope: Scope, signal: AbortSignal) {
   let stopped = false
   const installation = (value: string) => !!desktop && stopped && allowed(value)
   const drafts = macInput()
-  const queries = new Map<string, { target: string | undefined; seq: number; vision: boolean }>()
+  const queries = new Map<
+    string,
+    { target: string | undefined; seq: number; vision: boolean; frame: boolean }
+  >()
   let handoffs: ReturnType<typeof createMacHandoffs> | undefined
   function store() {
     check(desktop && current())
@@ -393,7 +398,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
   }
   const critical = (action: string, toggle: boolean) =>
     (action === 'set_value' && toggle) ||
-    ['invoke', 'perform_action', 'click', 'key', 'show_window', 'focus_app'].includes(action)
+    ['invoke', 'perform_action', 'click', 'drag', 'key', 'show_window', 'focus_app'].includes(action)
   const history = macHistoryPorts(
     scope.home,
     (p) =>
@@ -439,7 +444,10 @@ async function connect(scope: Scope, signal: AbortSignal) {
     ports: {
       async readGrant(call, identity) {
         if (call.session !== owner.session || !allowed(identity)) return { access: 'denied', revision: 0 }
-        const readModes = vision.pixels(call) ? ['ax', 'vision', 'som', 'readPixels', 'publishModel'] : ['ax']
+        const readModes =
+          vision.pixels(call) || (queries.get(call.toolUseId)?.frame && readable())
+            ? ['ax', 'vision', 'som', 'readPixels', 'publishModel']
+            : ['ax']
         return {
           access: 'granted',
           identity,
@@ -702,21 +710,23 @@ async function connect(scope: Scope, signal: AbortSignal) {
           ? outbox.summary(call, r)
           : desktop
             ? 'Mac · ' +
-              (r.plan.mechanism === 'already_satisfied'
-                ? '仅复核当前窗口状态，不执行恢复或激活'
-                : r.subject.effects.includes('get_app')
-                  ? '打开已选择的应用'
-                  : r.subject.effects.includes('show_window')
-                    ? '在后台恢复选中窗口'
-                    : r.subject.effects.includes('focus_app')
-                      ? '将选中窗口切换到前台'
-                      : r.subject.effects.includes('key')
-                        ? r.plan.mechanism === 'AXSelectedTextRange'
-                          ? '全选已聚焦编辑区的文字'
-                          : r.plan.mechanism === 'CGEventToPid'
-                            ? '在前台编辑区移动光标或扩展选区'
-                            : '在选中窗口新建文档'
-                        : '操作选中窗口的控件，可能新建文档或切换选项') +
+              (r.plan.mechanism === 'CGEventToPid' && !r.subject.effects.includes('key')
+                ? '对已聚焦窗口执行一次指针操作，可能改变选区或控件状态'
+                : r.plan.mechanism === 'already_satisfied'
+                  ? '仅复核当前窗口状态，不执行恢复或激活'
+                  : r.subject.effects.includes('get_app')
+                    ? '打开已选择的应用'
+                    : r.subject.effects.includes('show_window')
+                      ? '在后台恢复选中窗口'
+                      : r.subject.effects.includes('focus_app')
+                        ? '将选中窗口切换到前台'
+                        : r.subject.effects.includes('key')
+                          ? r.plan.mechanism === 'AXSelectedTextRange'
+                            ? '全选已聚焦编辑区的文字'
+                            : r.plan.mechanism === 'CGEventToPid'
+                              ? '在前台编辑区移动光标或扩展选区'
+                              : '在选中窗口新建文档'
+                          : '操作选中窗口的控件，可能新建文档或切换选项') +
               '，仅此次操作。'
             : `Mac · ${r.subject.effects.join(' ')} · 仅允许本次操作。请在本机确认目标与内容。`,
     })
@@ -724,11 +734,12 @@ async function connect(scope: Scope, signal: AbortSignal) {
       review,
       outbox,
       summary: scope.summary,
-      describe(call: ActionReviewCall, target: string | undefined, seq: number) {
+      describe(call: ActionReviewCall, target: string | undefined, seq: number, frame: boolean) {
         if (queries.size >= 512) queries.delete(queries.keys().next().value ?? '')
-        queries.set(call.toolUseId, { target, seq, vision: !!call.imageInput })
+        queries.set(call.toolUseId, { target, seq, vision: !!call.imageInput, frame })
       },
       invalidateWindows: bindings.invalidateWindows,
+      retireFrame: bindings.retireFrame,
       installation,
       drafts,
       clearImage: vision.clearImage,

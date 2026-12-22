@@ -31,7 +31,7 @@ node tools/toolchain/run.mjs --filter @agnes/cli build:mac-cua
 | 辅助功能 | 必需。读取窗口和控件，执行确认过的操作。 |
 | 屏幕录制 | 必需。允许获取窗口画面，不启用音频采集。 |
 
-当前版本无需“输入监控”权限。Helper 比较系统活动计数，并在派发前检查真实指针命中和按压状态。Desktop 按步骤审批期间，Helper 只监听鼠标左键按下，用经认证的 Desktop 进程和事件时间核对一次点击。不读取按键内容，不保存鼠标轨迹。拖入应用只完成添加，请以检测结果为准。若系统要求退出重开，关闭引导并重新运行 `status`。引导由 macOS 独立启动。状态页列出配套应用自己的权限，配对前还会检查执行进程能否使用辅助功能和屏幕录制。若应用已获授权但仍提示执行进程不可用，请重启 AGH 并从同一入口重新检查。若设备受管理，请联系管理员。
+后台 AX 路径无需“输入监控”权限。前台定向事件还要求系统允许投递和监听事件，任一预检失败即关闭相应能力。Helper 比较系统活动计数，并在派发前检查真实指针命中和按压状态。Desktop 按步骤审批期间，Helper 只监听鼠标左键按下，用经认证的 Desktop 进程和事件时间核对一次点击。不读取按键内容，不保存鼠标轨迹。拖入应用只完成添加，请以检测结果为准。若系统要求退出重开，关闭引导并重新运行 `status`。引导由 macOS 独立启动。状态页列出配套应用自己的权限，配对前还会检查执行进程能否使用辅助功能和屏幕录制。若应用已获授权但仍提示执行进程不可用，请重启 AGH 并从同一入口重新检查。若设备受管理，请联系管理员。
 
 ### 系统设置中已开启，但仍显示“申请权限”
 
@@ -88,7 +88,7 @@ mise exec -- node tools/toolchain/run.mjs --filter @agnes/cua-macos test:actions
 两个测试入口先验证包，使用临时目录和独立的 AppKit 样例，不替换已安装的应用，不启动模型，也不写入真实备忘录。测试期间保持桌面解锁、停留在当前空间，暂缓键鼠输入。不要并发运行两套窗口测试。
 
 - `test:document` 通过本机运行时和签名 Helper 只按一次新建按钮。核对新增窗口、重新观察、确认唯一的新空白编辑器，再写入随机标记。Helper 逐字读回后才返回成功。测试还会检查另一窗口仍有原草稿。
-- `test:actions` 包含上述专项。通用矩阵通过内存中的模拟 Helper 覆盖全部 24 个动作的文本和视觉请求、审核、传输、撤权和重复许可拒绝。macOS 模型接口只公开其中 20 个动作。下表区分真机样例和其他验证路径。
+- `test:actions` 包含上述专项。通用矩阵通过内存中的模拟 Helper 覆盖全部 24 个动作的文本和视觉请求、审核、传输、撤权和重复许可拒绝。macOS 模型接口公开其中 22 个动作。下表区分真机样例和其他验证路径。
 
 | 动作 | 验证范围 |
 | --- | --- |
@@ -97,7 +97,8 @@ mise exec -- node tools/toolchain/run.mjs --filter @agnes/cua-macos test:actions
 | `invoke`、`perform_action`、`click`、`set_value`、`select_text`、`type`、`key`、`scroll` | 在真实 AppKit 控件上执行，核对原生回执。样例的新建快捷键通过菜单解析，滚动通过 AX 滚动条验证 |
 | `show_window`、`focus_app` | 样例通道应拒绝。Swift 单测另测恢复、激活、提升和歧义分支。实际切换窗口需 Desktop 授权通道 |
 | `handoff` | Host 接管并进入等待用户状态，不向 Helper 发送写指令 |
-| `launch_app`、`mouse_move`、`drag`、`paste` | 通用协议覆盖，macOS 模型接口不提供，样例拒绝执行 |
+| `mouse_move`、`drag` | Desktop 仅对满足前台、单窗和命中条件的目标开放。内置样例不提供此路线 |
+| `launch_app`、`paste` | 通用协议覆盖，macOS 模型接口不提供，样例拒绝执行 |
 
 Desktop 窗口验收从 `list_windows` 返回的 `target` 开始。计划的 `effects` 限定获准动作，实际变化以 Helper 核验后的 `receipt.window` 为准。该字段的 `target` 只标识本次操作的原窗口。
 
@@ -184,8 +185,26 @@ Desktop 的开发环境使用本工作树下的 `.agnes-scratch/desktop-user-dat
 - 先查目标窗口的 `capabilities`，按观察、元素和执行机制匹配。完整观察中，用 `list_actions` 发现已核对的命令，按 `actionRef` 获取 `get_action_schema`，再以同一引用和 `schemaRevision` 执行无参数的 `perform_action`。支持可验证的复选框、未选单选按钮、披露三角形、可展开的组和行。`invoke` 仅用于有核验依据的默认动作。普通按钮、链接、菜单项不能借此触发外发。原有新建文档路径仍单独复核。
 - 在 Desktop 按步骤授权时，目录动作和复选框的布尔写入均需单次审批。用 `invoke`、`click`、`perform_action` 或 `set_value` 切换同一复选框，审批要求一致。按应用授权时沿用已授予的应用许可。Helper 在复核目标和目录后不再重复弹窗。
 - 非文本控件查看 `list_actions` 的 `setter`。只对声明 `scalarOnly` 的控件用 `set_value`。能力行按 `booleanOnly`、`numberOnly` 或 `optionOnly` 分组。旧版混合标量行按可能包含复选框提示审批。复选框用布尔 `value`，滑块和步进器用范围内数值，弹出按钮限系统返回的有序字符串选项，传 `optionRef`。不接受属性名、自由字符串或重复设置当前值。观察中的 `checked`、`expanded` 和设置后的实际读回可供核对。
-- `scroll` 用相对点命中同窗内已观察的滚动区，单轴、每次 1–10 行。派发前核对滚动条和进度，写后核对实际位置。只支持可写的归一化 AX 滚动条，无行增量时按 0.01 进度一步，不投递滚轮事件。
+- 后台 `scroll` 用相对点命中同窗内已观察的滚动区，单轴、每次 1–10 行。派发前核对滚动条和进度，写后核对实际位置。只支持可写的归一化 AX 滚动条，无行增量时按 0.01 进度一步，不投递滚轮事件。
 - 用 `wait` 的 `after` 引用同窗仍有效的树，等待 1–5000 毫秒。普通控件写入后只保留只读比较基线。命中时重取观察。`delta.updated` 指向旧观察中发生变化的元素，不能继续操作。任一侧截断或不可读时，`delta.partial` 为真，只比较共同可见节点，增删计数为零不代表没有变化。等待不能证明提交结果。
+
+### 在已聚焦的单窗内操作指针
+
+普通 `computer_use` 请求沿用原有封装。先查带目标的能力。后台左单击继续使用 AXPress，后台单轴滚动使用 AXValue。需要指针事件时显式指定 `interaction: "focus"`，并核对 `way: "focus"`、`mechanism: "CGEventToPid"`、当前观察和具体变体。Helper 不激活窗口，不调用系统全局输入，不在失败后换路径。
+
+- 限已授权 Desktop、唯一前台标准窗、单块未旋转非镜像显示器。视窗必须完整可见。仅接受可复查的复选框、单选按钮、滑块及普通编辑控件。父链、系统命中、焦点、位置和进程身份必须一致。多窗、遮挡、不可识别的按钮、菜单、敏感或不完整目标会被拒绝。
+- `mouse_move` 与 `click` 接受元素或点。相对点附 `observation` 和 `space: "relative"`，从左上角以 0–999 千分位向下取整。像素点附最近一次发布的 `frame` 和 `space: "pixel"`，必须位于未遮盖且能核对控件的区域。混合像素与元素只用同一份 SOM 的帧和观察。
+- `click` 支持左单击、左双击、右或中单击。仅单击接受 `holdMs` 1–1500。`drag` 按 `element_element`、`element_point`、`point_element`、`point_point` 查询，`durationMs` 1–2000，同窗两端解析后仍须不同。两者可附唯一的 shift、ctrl、alt、meta 事件标志，不按住系统修饰键。按步骤授权时点击和拖动需要审批。
+- 前台 `scroll` 只投递一个滚轮事件，每轴 −10 到 10 行，正值向左或向上。两轴均非零时要求两条滚动条都能单独读回。任一方向无证据时不能认定成功，禁止拆开重发。
+- 同一动作内释放。守护进程只对本次已观察到的按下进行释放，并核对最后送达的位置。停止、接管、断连时停止后续运动。位置、标签或释放不符会保留隔离标记。极短拖动可能来不及送达终点，此时不得补投。
+- 回执 `pointer.systemPointerMoved` 和 `pointer.focusChanged` 记录动作前后的变化，缺失证据时为 `unknown`。仅事件送达无法证明悬停提示、右键菜单或业务效果。收到 `next: "verify"` 后先重新列窗、采集并检查实际结果，不要重试。成功的输入也需重新观察后才能继续。
+
+进程内窗口验证不注入系统事件。仅在已授权的隔离测试桌面运行第二条命令，它会激活临时 EditLab 窗口、验证多窗拒绝、焦点变化和标号，最后对复选框执行一次定向点击并重新观察。运行时保持鼠标在窗口外。
+
+```sh
+AGH_CUA_POINTER_LAB=1 mise exec -- node tools/toolchain/run.mjs exec swift test --package-path packages/computer-use/cua-macos/native --filter PointerTests
+AGH_CUA_POINTER_LIVE=1 mise exec -- node tools/toolchain/run.mjs exec swift test --package-path packages/computer-use/cua-macos/native --filter EditLabTests.testAuthorizedWindowPointer
+```
 
 ### 选择编辑目标
 
@@ -234,7 +253,7 @@ export AGH_HOME="$HOME/.agh-mac-cua"
 - `USER_BUSY` 时停下，等待用户明确重新授权。重新采集不会恢复控制。遇到 `VERIFY_REQUIRED` 应先查证上次结果，不要重发写入。
 - 摘要的 `revision` 标识当前投影视图。目标项的 `revision` 由 Helper 维护，换代会作废旧计划。协议摘要覆盖新增字段，升级或回退时须成套替换 Host、插件和 Helper，重新选择目标并审批。启动仍使用 Desktop v3 的分步确认。
 
-共享样例位于 `test/mac-contract.json`。每行提供调用路径、请求及可选上限。`host` 仅由 Host 处理，`deny` 在模型和直接入口均关闭。当前 24 种通用动作中 Mac 可请求 20 种，尚未开放 `launch_app`、`mouse_move`、`drag` 和 `paste`。
+共享样例位于 `test/mac-contract.json`。每行提供调用路径、请求及可选上限。`host` 仅由 Host 处理，`deny` 在模型和直接入口均关闭。当前 24 种通用动作中 Mac 可请求 22 种，尚未开放 `launch_app` 和 `paste`。
 
 ## 键盘与插入
 
