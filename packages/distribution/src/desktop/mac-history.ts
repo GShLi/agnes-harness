@@ -2,10 +2,21 @@ import { createHash, createHmac, randomBytes } from 'node:crypto'
 import { lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import type { EvidenceStep, EvidenceStore, Principal } from '@agnes/cua-contract'
+import type { ComputerUseService, EvidenceStep, EvidenceStore, Principal } from '@agnes/cua-contract'
 import { createDesktopEvidence } from './evidence.js'
+import { historyIndex } from './history-index.js'
 import { directory, present, requireSafe } from './mac-files.js'
 import { ownerRef } from './mac-registry.js'
+
+export function samePrincipal(p: Principal, owner: Principal) {
+  return (
+    p.actor === owner.actor &&
+    p.session === owner.session &&
+    p.lane === owner.lane &&
+    p.profile === owner.profile &&
+    p.generation === owner.generation
+  )
+}
 
 function privateFile(path: string) {
   const file = lstatSync(path)
@@ -79,6 +90,7 @@ export function openMacHistory(home: string, visible: (owner: Principal) => bool
     store.purge()
     return {
       ...store,
+      index: historyIndex(db, key),
       // Charge the root chat before the native call, including failed attempts.
       // Reconnecting, changing lanes or restarting the helper cannot reset it.
       reserve(owner: Principal, maximum = 120) {
@@ -95,6 +107,7 @@ export function openMacHistory(home: string, visible: (owner: Principal) => bool
         if (!result.changes) throw Error('RESOURCE_BUSY')
       },
       close() {
+        store.dispose()
         key.fill(0)
         db.close()
       },
@@ -141,6 +154,7 @@ export function macHistoryPorts(
       )
       validate?.()
     }
+    open().index.remember(owner)
     await open().recordChecked(
       owner,
       privateStep,
@@ -167,6 +181,24 @@ export function macHistoryPorts(
   }
   return {
     evidence,
+    track(
+      runtime: Pick<ComputerUseService, 'invokeOnce'>,
+      desktop: boolean,
+    ): ComputerUseService['invokeOnce'] {
+      return async (call, commit, signal) => {
+        const result = await runtime.invokeOnce(call, commit, signal)
+        if (!desktop) return result
+        try {
+          if (result.phase === 'write' || result.action === 'capture')
+            open().index.settle(call, commit, result)
+          else if (result.action === 'find_apps' && current(call)) open().index.remember(call)
+        } catch {
+          // A failed optional projection must never turn a dispatched action into a retry.
+          console.warn('Desktop history record unavailable')
+        }
+        return result
+      }
+    },
     current,
     record,
     reserve(owner: Principal, history = false) {

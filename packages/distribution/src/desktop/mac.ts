@@ -12,6 +12,7 @@ import { type MacPayload, macArchitecture, macInstaller } from './mac-install.js
 import { macNativeAction as createNativeAction } from './mac-row.js'
 import { type VerifiedMac, withMacSession } from './mac-session.js'
 
+export { desktopHistoryRoute } from './history-view.js'
 export type { MacPayload }
 
 type Command =

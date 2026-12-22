@@ -126,7 +126,23 @@ export function macVision(
       return until
     }
     live()
+    const boxes = raw.privateRegions
+    if (boxes) {
+      check(
+        data.mode === 'som' &&
+          boxes.length === data.marks?.length &&
+          boxes.every(
+            ([x, y, w, h], i) =>
+              w > 0 &&
+              h > 0 &&
+              x + w <= data.width &&
+              y + h <= data.height &&
+              data.marks?.[i]?.number === i + 1,
+          ),
+      )
+    }
     const step: EvidenceStep = {
+      ...(boxes ? { markers: { boxes, width: data.width, height: data.height } } : {}),
       toolUseId: call.toolUseId,
       appIdentity: app,
       phase: 'observation',

@@ -12,7 +12,7 @@ import { macApproval } from './mac-approval.js'
 import { allowedActions, controls, macCapabilities, summaryConnection } from './mac-capabilities.js'
 import { acquireMacDevice } from './mac-device.js'
 import { createMacHandoffs } from './mac-handoff.js'
-import { macHistoryPorts } from './mac-history.js'
+import { macHistoryPorts, samePrincipal } from './mac-history.js'
 import { macInput, macWriteGuard } from './mac-input.js'
 import { type MacPayload, macArchitecture } from './mac-install.js'
 import { macOutbox } from './mac-outbox.js'
@@ -407,14 +407,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
     ['invoke', 'perform_action', 'click', 'drag', 'key', 'show_window', 'focus_app'].includes(action)
   const history = macHistoryPorts(
     scope.home,
-    (p) =>
-      current() &&
-      !!desktop &&
-      p.actor === owner.actor &&
-      p.session === owner.session &&
-      p.lane === owner.lane &&
-      p.profile === owner.profile &&
-      p.generation === owner.generation,
+    (p) => current() && !!desktop && samePrincipal(p, owner),
     () => desktop?.history?.(),
     allowed,
     () => desktop?.historyApp?.(),
@@ -634,6 +627,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
       ...identity,
       service: {
         ...runtime,
+        invokeOnce: history.track(runtime, !!desktop),
         async recheck(call, reviewId, signal) {
           try {
             return await runtime.recheck(call, reviewId, signal)

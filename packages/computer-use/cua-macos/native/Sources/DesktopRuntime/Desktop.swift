@@ -428,6 +428,13 @@ final class Desktop {
       result["redacted"] = true
     }
     var payload: Object = ["data": result, "rev": obs.rev]
+    // Same order and masked interiors as numberedWindow. Private metadata
+    // belongs only to the authorized history copy, never to the public tree.
+    if mode == "som", authorizedDesktop, let frame, frame.thumbnail != nil {
+      payload["privateRegions"] = frame.regions.map {
+        [Int($0.minX), Int($0.minY), Int($0.width), Int($0.height)]
+      }
+    }
     if let submission = obs.submission { payload["privateSubmission"] = submission.draft }
     if mode == "ax" && needsCreatedEditor {
       payload["privateEditor"] = verified ? candidates[0].id as Any : NSNull()

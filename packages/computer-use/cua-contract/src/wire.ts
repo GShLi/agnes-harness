@@ -475,6 +475,13 @@ const recordReply = shape({
   }),
 })
 
+const regions = array((v) => Array.isArray(v) && v.length === 4 && array(int(0, 1456), 4)(v), 200)
+const regionReply: Rule = (x) =>
+  shape({ data: object, rev, privateRegions: regions })(x) &&
+  object(x) &&
+  object(x.data) &&
+  x.data.mode === 'som'
+
 export function assertReadResult(request: ReadOp, value: unknown): asserts value is ReadResult {
   const image: Rule = (x) => x instanceof Uint8Array && x.length > 0 && x.length <= MAX_IMAGE
   const pixels = request.action === 'capture' && request.mode !== 'ax'
@@ -491,7 +498,16 @@ export function assertReadResult(request: ReadOp, value: unknown): asserts value
   } else if (Object.hasOwn(value, 'privateEditor')) {
     requireWire(request.action === 'capture' && request.mode === 'ax' && editorReply(value))
   } else {
-    requireWire(shape({ data: object }, { rev, ...(pixels ? { privateImage: image } : {}) })(value))
+    requireWire(
+      shape(
+        { data: object },
+        {
+          rev,
+          ...(pixels ? { privateImage: image } : {}),
+          ...(request.action === 'capture' && request.mode === 'som' ? { privateRegions: regions } : {}),
+        },
+      )(value),
+    )
   }
   assertReadPayload(request, value.data)
 }
@@ -611,7 +627,7 @@ const replies: Record<Method, Rule> = {
   open: lease,
   probe: array(capability),
   discover: readReply,
-  observe: either(readReply, editorReply, submissionReply, recordReply, shape({ chunk })),
+  observe: either(readReply, regionReply, editorReply, submissionReply, recordReply, shape({ chunk })),
   prepare: plan,
   execute: receipt,
   cancel: () => false,

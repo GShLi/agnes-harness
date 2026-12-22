@@ -22,7 +22,7 @@ function check(ok: unknown): asserts ok {
 // Resolve from the authenticated Host ledger. The projected card has no read
 // authority. Neither the resolver nor the read closure belongs in a slot fill.
 export async function projectDesktopRecord(
-  history: EvidenceStore,
+  history: EvidenceStore & { deliver?: import('./evidence.js').DesktopStore['deliver'] },
   owner: Principal,
   toolUseId: string,
   resolve: (owner: Principal, toolUseId: string) => DesktopRecord | undefined,
@@ -66,6 +66,7 @@ export async function projectDesktopRecord(
       revision,
       way,
       outcome,
+      markers: shots.some((s) => 'marked' in s && s.marked === true),
       shots: shots.map(({ phase, state, expiresAt }) => ({ phase, state, expiresAt })),
     },
     async read(
@@ -76,11 +77,17 @@ export async function projectDesktopRecord(
       current()
       const shot = phases.get(selection.phase)
       check(shot?.state === 'available')
-      const bytes = await history.fetch(scope, shot.id, selection.variant, signal)
+      const delivery = history.deliver?.(scope, shot.id, selection.variant, signal)
+      const bytes = delivery?.bytes ?? (await history.fetch(scope, shot.id, selection.variant, signal))
       try {
         signal.throwIfAborted()
         current()
-        return { bytes, mime: 'image/png' as const, expiresAt: shot.expiresAt }
+        return {
+          bytes,
+          markers: selection.markers ? delivery?.markers : undefined,
+          mime: 'image/png' as const,
+          expiresAt: shot.expiresAt,
+        }
       } catch (error) {
         bytes.fill(0)
         throw error
