@@ -16,8 +16,10 @@ final class CapabilityTests: XCTestCase {
       for route in ["discover", "prepare", "observe"] {
         if method == route {
           XCTAssertNoThrow(try MacRequest.validate(request, method: route), action)
-          let mechanism = try action == "key" ? Shortcut(request).mechanism : "fixture"
-          let row = MacCapability.row(action, mechanism, variant: request["mode"] as? String)
+          let key = try action == "key" ? Shortcut(request) : nil
+          let row = key?.navigatesDocument == true
+            ? MacCapability.navigation(up: ["e"], down: ["e"], reason: nil, observation: "o")
+            : MacCapability.row(action, key?.mechanism ?? "fixture", variant: request["mode"] as? String)
           XCTAssertEqual(
             PointerRequest.applies(request) ? PointerRequest.limits(action, pixel: true, relative: true) : row["limits"] as? [String: Int], vector.count > 2 ? vector[2] as? [String: Int] : [:])
         } else {
