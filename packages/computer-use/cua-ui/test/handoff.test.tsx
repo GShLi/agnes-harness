@@ -43,22 +43,18 @@ it.each(['pause', 'recheck', 'cancel', 'extend', 'continue'] as const)(
       expect(node.querySelector('button')).toBeNull()
       act(() =>
         root.render(
-          action === 'continue' ? (
-            <Controls revision={2} />
-          ) : (
-            <HandoffCard
-              interactive
-              viewer={viewer}
-              t={(key) => key}
-              handoff={{
-                state: 'waiting_for_user',
-                revision: 2,
-                expiresAt,
-                reason: 'login',
-                appName: 'Editor',
-              }}
-            />
-          ),
+          <HandoffCard
+            interactive
+            viewer={viewer}
+            t={(key) => key}
+            handoff={{
+              state: action === 'continue' ? 'paused' : 'waiting_for_user',
+              revision: 2,
+              expiresAt,
+              reason: 'login',
+              appName: 'Editor',
+            }}
+          />,
         ),
       )
       const button = Array.from(node.querySelectorAll('button')).find((b) => b.textContent === labels[action])

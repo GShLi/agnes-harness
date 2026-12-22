@@ -21,6 +21,7 @@ export type HandoffViewer = (
   scope: Handoff['owner'] & { org: string; toolUseId: string },
   source: {
     revision: number
+    reason: Handoff['reason']
     state: 'waiting_for_user' | 'paused'
     expiresAt: string
     revoked: AbortSignal
@@ -48,6 +49,7 @@ export function viewerChoice(view: HandoffViewer, org: string, toolUseId: string
         { ...h.owner, org, toolUseId },
         {
           revision,
+          reason: h.reason,
           state,
           expiresAt,
           revoked,

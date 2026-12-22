@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { once } from 'node:events'
+import { EventEmitter, once } from 'node:events'
 import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { createConnection } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -10,8 +10,9 @@ import { syntheticDesktop } from '@agnes/cua-testkit'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { computerAccess } from '../../desktop/src/computer-access.mjs'
 import { computerTransport } from '../../desktop/src/computer-transport.mjs'
+import { bindHandoffs } from '../../desktop/src/handoff.mjs'
+import { macNativeAction } from '../src/desktop/mac.js'
 import { chooseHandoff } from '../src/desktop/mac-handoff-control.js'
-import { macNativeAction } from '../src/desktop/mac-row.js'
 import { setup } from './fixtures/desktop.js'
 
 vi.mock('@agnes/cua-macos', async (load) => ({
@@ -23,7 +24,8 @@ vi.mock('../src/desktop/mac-handoff-control.js', async (load) => ({
   ...(await load<typeof import('../src/desktop/mac-handoff-control.js')>()),
   chooseHandoff: vi.fn(),
 }))
-vi.mock('../src/desktop/mac-device.js', () => ({
+vi.mock('../src/desktop/mac-device.js', async (load) => ({
+  ...(await load<typeof import('../src/desktop/mac-device.js')>()),
   acquireMacDevice: async () => ({
     verified: {
       app: '/fixture',
@@ -68,6 +70,13 @@ it
     'late-exit',
     'unexpected-exit',
     'same-session',
+    'card-continue',
+    'card-recheck',
+    'card-cancel',
+    'card-switch',
+    'card-revoke',
+    'card-disabled',
+    'card-stop',
   ])('retires the original turn and exposes no login contents (%s)', async (scenario) => {
   const home = mkdtempSync(join(realpathSync(tmpdir()), 'mac-control-'))
   const { origin, id } = setup()
@@ -78,6 +87,54 @@ it
   const cards: string[] = []
   let visible = true
   let enabled = true
+  const sessionCard = scenario.startsWith('card-')
+  const ipc = new EventEmitter()
+  const shown: Array<{
+    id: string
+    revision: number
+    state: string
+    toolUseId: string
+    appName: string
+    closed?: boolean
+  }> = []
+  const contents = {
+    isDestroyed: () => false,
+    send(channel: string, card: (typeof shown)[number]) {
+      expect(channel).toBe('agh:handoff:card')
+      if (card.closed) return
+      shown.push(card)
+      trace.push(card.state)
+      const respond = (choice: string, source = card) =>
+        ipc.emit(
+          'agh:handoff:answer',
+          { sender: contents },
+          { id: source.id, revision: source.revision, choice },
+        )
+      if (card.revision === 1 && scenario !== 'card-recheck') return respond('pause')
+      if (shown[0] !== card) {
+        respond('cancel', shown[0])
+        respond('cancel', { ...card, revision: card.revision - 1 })
+      }
+      if (scenario === 'card-switch') {
+        access.viewChanged('other')
+        access.viewChanged(id.session)
+      }
+      if (scenario === 'card-revoke') access.stop()
+      if (scenario === 'card-disabled') enabled = false
+      if (scenario === 'card-stop') stamp = { ...stamp, controlEpoch: 8 }
+      if (scenario === 'card-continue' && card.revision === 2) return respond('extend')
+      respond(scenario === 'card-recheck' ? 'recheck' : scenario === 'card-cancel' ? 'cancel' : 'continue')
+      respond('cancel')
+    },
+  }
+  const visibleSession = (session: string) => visible && session === id.session
+  const show = bindHandoffs(
+    ipc,
+    () => ({ webContents: contents, isFocused: () => true }),
+    () => true,
+    visibleSession,
+    '',
+  )
   const access = computerAccess(
     home,
     {},
@@ -86,7 +143,9 @@ it
       cards.push(card.reason ?? 'select')
       return { index: 0, term: card.reason ? (scenario === 'reject' ? 'cancel' : 'once') : 'session' }
     },
-    (session: string) => visible && session === id.session,
+    visibleSession,
+    undefined,
+    show,
   )
   const close = access.listen(async () => {
     if (scenario === 'switch-after-confirm' && cards.at(-1) === 'login') visible = false
@@ -230,6 +289,7 @@ it
       { manifest: '', signature: '', archive: '', publicKey: '', contractSha256: '' },
       'local-dev',
       home,
+      sessionCard ? 'session' : undefined,
     )(origin, { integrity: 'trusted', current: () => enabled })
     if (!row) throw Error('missing row')
     onTestFinished(async () => {
@@ -240,9 +300,14 @@ it
   const row = mount()
   await row.lifecycle.open(signal)
   const source = { seq: 11, text: 'inspect' }
+  const handoffTool = randomUUID()
   async function run(request: Record<string, string | boolean>) {
     const review = row.review
-    const call = { ...id, generation: review.generation, toolUseId: randomUUID() }
+    const call = {
+      ...id,
+      generation: review.generation,
+      toolUseId: request.action === 'handoff' ? handoffTool : randomUUID(),
+    }
     const ready = await review.prepare(call, { request }, signal, source)
     if (ready.kind !== 'read' && ready.kind !== 'handoff') throw Error(JSON.stringify(ready))
     const token = await review.issuePermit(
@@ -269,6 +334,9 @@ it
   const result = await handoff.catch((error) => {
     if (
       ![
+        'card-disabled',
+        'card-switch',
+        'card-revoke',
         'cancel-during-read',
         'desktop-disabled',
         'switch-during-check',
@@ -292,7 +360,28 @@ it
   })
   if (!(result instanceof Error)) expect(result).toMatchObject({ ok: false })
   expect(JSON.stringify(result)).not.toMatch(/OTP-private|Other account|draft|window[12]/)
-  const probing = ['recheck', 'continue', 'changed', 'same-session'].includes(scenario)
+  if (sessionCard) {
+    expect(shown.map((c) => c.revision)).toEqual(
+      scenario === 'card-recheck' ? [1] : scenario === 'card-continue' ? [1, 2, 3] : [1, 2],
+    )
+    for (const card of shown) {
+      expect(card).toMatchObject({
+        appName: 'Editor',
+        session: id.session,
+        reason: 'login',
+        toolUseId: handoffTool,
+      })
+      expect(JSON.stringify(card)).not.toMatch(/nonce|token|signature|continuation|OTP-private|window1/)
+    }
+  }
+  const probing = [
+    'card-recheck',
+    'card-continue',
+    'recheck',
+    'continue',
+    'changed',
+    'same-session',
+  ].includes(scenario)
   const afterApps = [
     'cancel-during-read',
     'desktop-disabled',
@@ -312,7 +401,7 @@ it
   if (probing) {
     expect(result).toMatchObject({ data: { state: 'paused', next: 'reselect' } })
     expect(cards).toEqual(['select', 'login', 'select'])
-  } else if (scenario === 'cancel' || scenario === 'reject')
+  } else if (scenario === 'card-cancel' || scenario === 'cancel' || scenario === 'reject')
     expect(result).toMatchObject({ data: { state: 'cancelled', next: 'stop' } })
   expect(trace).toEqual([
     'find_apps',
@@ -321,6 +410,8 @@ it
     'close',
     'exit',
     ...(scenario === 'unexpected-exit' ? [] : ['waiting_for_user']),
+    ...(sessionCard && scenario !== 'card-recheck' ? ['paused'] : []),
+    ...(scenario === 'card-continue' ? ['paused'] : []),
     ...(scenario === 'continue' ? ['paused', 'paused'] : []),
     ...(probing || afterWindows ? ['list_apps', 'get_app', 'list_windows', 'close', 'exit'] : []),
     ...(afterInstance ? ['list_apps', 'get_app', 'close', 'exit'] : []),

@@ -26,13 +26,22 @@ function Review({
   const expanded = opened === viewer
   if (opened && (!data || !expanded)) set(undefined)
   if (!data) return <p role="status">{t('revoked')}</p>
+  const handoff = data.handoff && (
+    <HandoffCard
+      handoff={data.handoff}
+      viewer={viewer}
+      interactive={interactive && selection.status === 'running' && selection.resultSeq === undefined}
+      t={t}
+    />
+  )
+  if (viewer.live) return handoff ?? null
   return (
     <>
       <p role="status">
         {t(data.way)} · {t('outcome')} · {t(data.outcome)}{' '}
         {['sent', 'local_echo', 'unknown'].includes(data.outcome) && t('uncertain')}
       </p>
-      {data.handoff && <HandoffCard handoff={data.handoff} viewer={viewer} interactive={interactive} t={t} />}
+      {handoff}
       <Button size="small" aria-expanded={expanded} onClick={() => set(expanded ? undefined : viewer)}>
         {t('evidence')}
       </Button>

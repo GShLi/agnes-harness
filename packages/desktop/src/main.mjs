@@ -16,6 +16,7 @@ import {
 import { bindHistoryRequests, computerAccess } from './computer-access.mjs'
 import { computerTransport } from './computer-transport.mjs'
 import { computerUseController } from './computer-use.mjs'
+import { bindHandoffs } from './handoff.mjs'
 import { prepareWorkbench, rememberPort, startWorkbench, workbenchPaths, workbenchPort } from './runtime.mjs'
 
 const APP_NAME = 'Agnes Harness'
@@ -449,6 +450,7 @@ async function installComputerAccess(paths, origin, transport) {
       if (mainWindow && !mainWindow.isDestroyed())
         mainWindow.webContents.send('agh:control:preview-changed', id)
     },
+    bindHandoffs(ipcMain, () => mainWindow, local, visible, css),
   )
   const controller = computerUseController(paths, dialog, app.getLocale().startsWith('zh'), access)
   await controller.defaults().catch(() => console.warn('Could not stage Computer Use. Retry from Plugins.'))

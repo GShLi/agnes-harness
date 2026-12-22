@@ -59,6 +59,33 @@ async function packagedHome(): Promise<{ home: string; profile: ResolvedProfile;
 }
 
 describe('packaged host wiring', () => {
+  it('passes the session-bound Mac action into the packaged Host', async () => {
+    const { home, profile, entryFile } = await packagedHome()
+    const payload = { manifest: '', signature: '', archive: '', publicKey: '', contractSha256: '' }
+    vi.stubGlobal('__AGH_LOCAL_MAC_CUA__', true)
+    vi.stubGlobal('__AGH_MAC_PAYLOAD__', payload)
+    vi.resetModules()
+    const mac = await import('@agnes/distribution/desktop/mac')
+    const action = vi.spyOn(mac, 'macNativeAction')
+    try {
+      const { createPackagedHost } = await import('./packaged-host.js')
+      const local = {
+        ...profile,
+        computerUse: {
+          ...profile.computerUse,
+          enabled: false,
+          appAccess: 'allowlist' as const,
+          appAllowlist: [],
+        },
+      }
+      await createPackagedHost(local, prompter, { home, cwd: home, entryFile })
+      expect(action).toHaveBeenCalledWith(payload, 'local-dev', home, 'session')
+      expect(createHost.mock.calls[0]?.[1].nativeAction).toBe(action.mock.results[0]?.value)
+    } finally {
+      action.mockRestore()
+      vi.resetModules()
+    }
+  })
   it('keeps package directories compatible with the Host assembly contract', () => {
     type PackageDirectories = ReturnType<typeof packagedPackages>['packageDirs']
 

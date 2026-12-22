@@ -49,11 +49,12 @@ import { ReadAloudButton } from './voice/read-button.js'
 import { ApplicationAttribution, ApplicationWorkChip } from './workbench/application-actions.js'
 import { workflowStepRecord } from './workflow-step.js'
 
+const DesktopHandoff = lazy(() => import('./desktop-handoff.js'))
 const DesktopHistory = lazy(() => import('./desktop-history.js'))
-const localHistory = (node: UINode) =>
+const localDesktopTool = (node: UINode) =>
   node.kind === 'tool' &&
   node.name === 'computer_use' &&
-  !!node.resultSeq &&
+  (!!node.resultSeq || node.status === 'running') &&
   typeof window !== 'undefined' &&
   'aghComputerUse' in window
 
@@ -447,7 +448,7 @@ function ScopedConversationMessages({
     (node: UINode) => {
       // A catalog revision may change a native card's visibility without changing its node.
       void cardVersion
-      return localHistory(node) || keepConversationCardVisible(node) || echoTexts.has(node.id)
+      return localDesktopTool(node) || keepConversationCardVisible(node) || echoTexts.has(node.id)
     },
     [cardVersion, echoTexts],
   )
@@ -480,42 +481,49 @@ function ScopedConversationMessages({
         <SelectedContribution
           select={(current) => current.echoTexts.get(node.id)?.join('\n\n')}
           render={(appendix) => (
-            <RegisteredConversationCard
-              card={{
-                kind: conversationToolCardKind(node) ?? 'tool',
-                data: node,
-              }}
-              context={{
-                t: translate,
-                data: (
-                  <>
-                    {session && sessionScope && localHistory(node) && (
-                      <Suspense fallback={null}>
-                        <DesktopHistory key={node.id} session={session} node={node} t={translate} />
-                      </Suspense>
-                    )}
-                    <DefaultToolCards
-                      node={node}
-                      {...(locale ? { t: (key: string) => locale.t(key) } : {})}
-                      {...(session ? { session } : {})}
-                      {...(resources ? { resources } : {})}
-                    />
-                    <ConversationToolCard
-                      key={node.id}
-                      node={node}
-                      turnStatus={turnStatus}
-                      resultAppendix={appendix}
-                      icon={toolIconReact(node.name)}
-                      presentation={interactionToolPresentation(
-                        node,
-                        (key, vars) => locale?.t(key, vars) ?? key,
+            <>
+              {session && sessionScope && localDesktopTool(node) && !node.resultSeq && (
+                <Suspense fallback={null}>
+                  <DesktopHandoff key={node.id} session={session} node={node} t={translate} />
+                </Suspense>
+              )}
+              <RegisteredConversationCard
+                card={{
+                  kind: conversationToolCardKind(node) ?? 'tool',
+                  data: node,
+                }}
+                context={{
+                  t: translate,
+                  data: (
+                    <>
+                      {session && sessionScope && localDesktopTool(node) && !!node.resultSeq && (
+                        <Suspense fallback={null}>
+                          <DesktopHistory key={node.id} session={session} node={node} t={translate} />
+                        </Suspense>
                       )}
-                      t={translate}
-                    />
-                  </>
-                ),
-              }}
-            />
+                      <DefaultToolCards
+                        node={node}
+                        {...(locale ? { t: (key: string) => locale.t(key) } : {})}
+                        {...(session ? { session } : {})}
+                        {...(resources ? { resources } : {})}
+                      />
+                      <ConversationToolCard
+                        key={node.id}
+                        node={node}
+                        turnStatus={turnStatus}
+                        resultAppendix={appendix}
+                        icon={toolIconReact(node.name)}
+                        presentation={interactionToolPresentation(
+                          node,
+                          (key, vars) => locale?.t(key, vars) ?? key,
+                        )}
+                        t={translate}
+                      />
+                    </>
+                  ),
+                }}
+              />
+            </>
           )}
         />
       ),
