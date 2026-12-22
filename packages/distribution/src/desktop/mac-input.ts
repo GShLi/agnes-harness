@@ -1,23 +1,28 @@
-import { randomUUID } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import type { ActionReviewPort } from '@agnes/core'
 import type { CaptureResult, Request } from '@agnes/cua-contract'
 
 type Input = Parameters<ActionReviewPort['prepare']>[3]
-type Draft = {
+type Source = {
   seq: number
+  sourceSeq: number
   value: string
   instruction: string
   target: string
-  observation: string
-  element: string
-  ref: string
   expires: number
 }
+type Offer = {
+  element: string
+  textRef: string
+  purpose: 'set_value' | 'type'
+  sourceSeq: number
+  validForMs: number
+}
+const secret = /密码|验证码|密钥|口令|password|passcode|secret|token|api.?key/i
 
 // Accept a quoted value or one short word at the end of the instruction. Never derive content
 // from a tool argument, AX label, retrieved context or an earlier turn.
 function body(input: Input) {
-  const secret = /密码|验证码|密钥|口令|password|secret|token|api.?key/i
   if (!input || secret.test(input.text)) return
   const m =
     /(?:输入|填入|写入|\btype\s+)\s*(?:「([^「」]+)」|“([^“”]+)”|"([^"]+)"|([\p{L}\p{N}]{1,32}))[。.]?\s*$/iu.exec(
@@ -25,19 +30,25 @@ function body(input: Input) {
     )
   const quoted = m?.slice(1).find(Boolean)
   const draft = input.draft
-  const value = quoted ?? (draft && draft.seq > input.seq ? draft.text : undefined)
+  const source = quoted
+    ? { text: quoted, seq: input.seq }
+    : draft && draft.seq > input.seq
+      ? draft
+      : undefined
+  if (!source) return
+  const value = source.text
   if (
     value?.trim() &&
     Buffer.byteLength(value) <= 4096 &&
     !secret.test(value) &&
     !/[\p{C}\p{Zl}\p{Zp}]/u.test(value.replace(/[\n\u200d]/gu, ''))
   )
-    return value
+    return { value, sourceSeq: source.seq }
 }
 
 export function macInput() {
-  let draft: Draft | undefined
-  let pending: { id: string; seq: number; value: string; instruction: string } | undefined
+  let draft: (Source & { observation: string; offers: Offer[] }) | undefined
+  let pending: (Source & { id: string }) | undefined
   let editor: { target: string; observation: string; element: string | null } | undefined
   let write: { id: string; ref: string; value: string; expires: number } | undefined
   let timer: NodeJS.Timeout | undefined
@@ -53,10 +64,17 @@ export function macInput() {
     prepare(id: string, r: Request, input: Input) {
       const previous = draft
       clear()
-      if (r.action === 'capture' && input) {
+      if (r.action === 'capture' && r.mode === 'ax' && input) {
         const value = body(input)
         if (value) {
-          pending = { id, seq: input.seq, value, instruction: input.text }
+          pending = {
+            id,
+            seq: input.seq,
+            ...value,
+            instruction: input.text,
+            target: r.target,
+            expires: performance.now() + 15000,
+          }
           timer = setTimeout(clear, 15000)
           timer.unref()
         }
@@ -65,14 +83,19 @@ export function macInput() {
       if (
         !previous ||
         previous.instruction !== input?.text ||
-        (r.action === 'type' && previous.value.includes('\n')) ||
+        // Core only supplies the visible draft on its capture call. A new
+        // visible version on the write call invalidates the stored one.
+        (previous.sourceSeq !== previous.seq &&
+          input.draft &&
+          (input.draft.seq !== previous.sourceSeq || input.draft.text !== previous.value)) ||
         previous.seq !== input?.seq ||
         !('textRef' in r) ||
         !('element' in r) ||
-        r.textRef !== previous.ref ||
         previous.target !== r.target ||
         previous.observation !== r.observation ||
-        previous.element !== r.element ||
+        !previous.offers.some(
+          (o) => o.element === r.element && o.textRef === r.textRef && o.purpose === r.action,
+        ) ||
         performance.now() >= previous.expires
       )
         throw new Error('NO_DRAFT')
@@ -87,44 +110,49 @@ export function macInput() {
     },
     offer(id: string, data: CaptureResult) {
       if (!pending || pending.id !== id || data.mode !== 'ax') return
+      const source = pending
+      pending = undefined
       const verified = editor
       editor = undefined
+      if (source.target !== data.target || performance.now() >= source.expires) return
       if (verified) {
-        if (verified.target !== data.target || verified.observation !== data.observation) return
-      } else if (data.truncated || data.integrity !== 'complete') return
-      const fields = data.elements.filter(
-        (e) =>
-          e.enabled &&
-          !e.textRef &&
-          (verified
-            ? e.role === 'AXTextArea' && e.element === verified.element
-            : e.role === 'AXTextArea' || (e.role === 'AXTextField' && !pending?.value.includes('\n'))),
-      )
-      const field = fields[0]
-      if (fields.length !== 1 || !field) return
-      const ref = randomUUID()
-      const ttl = Math.min(data.validForMs, 15000)
-      draft = {
-        seq: pending.seq,
-        instruction: pending.instruction,
-        value: pending.value,
-        target: data.target,
-        observation: data.observation,
-        element: field.element,
-        ref,
-        expires: performance.now() + ttl,
+        if (!verified.element || verified.target !== data.target || verified.observation !== data.observation)
+          return
+      } else if (data.truncated || data.integrity !== 'complete' || data.hasUnreadableElements) return
+      if (new Set(data.elements.map((e) => e.element)).size !== data.elements.length) return
+
+      // A reference identifies a field, but duplicate or missing labels do
+      // not tell the model which of several fields the user meant.
+      const fields = data.elements.filter((e) => e.role === 'AXTextArea' || e.role === 'AXTextField')
+      const labels = fields.map((e) => e.label.normalize('NFKC').trim().toLowerCase())
+      const expires = Math.min(source.expires, performance.now() + data.validForMs)
+      const validForMs = Math.floor(expires - performance.now())
+      if (!(validForMs > 0)) return
+      const offers: Offer[] = []
+      for (const [i, e] of fields.entries()) {
+        if (!e.enabled || !e.edit || secret.test(e.label)) continue
+        if (verified) {
+          if (e.element !== verified.element || e.role !== 'AXTextArea' || e.edit !== 'set_value') continue
+        } else if (fields.length > 1) {
+          const label = labels[i]
+          if (!label || labels.indexOf(label) !== labels.lastIndexOf(label)) continue
+        }
+        if ((e.edit === 'type') !== !!e.textRef || (e.edit === 'type' && e.role !== 'AXTextArea')) continue
+        if (source.value.includes('\n') && (e.role === 'AXTextField' || e.edit === 'type')) continue
+        offers.push({
+          element: e.element,
+          textRef: randomBytes(16).toString('hex'),
+          purpose: e.edit,
+          sourceSeq: source.sourceSeq,
+          validForMs,
+        })
       }
-      pending = undefined
+      if (!offers.length) return
+      draft = { ...source, observation: data.observation, offers, expires }
       clearTimeout(timer)
-      timer = setTimeout(clear, ttl)
+      timer = setTimeout(clear, validForMs)
       timer.unref()
-      return {
-        textRef: ref,
-        element: field.element,
-        purpose: 'set_value',
-        sourceSeq: draft.seq,
-        validForMs: ttl,
-      }
+      return offers.map((o) => ({ ...o }))
     },
     content(id: string, ref: string) {
       if (write?.id !== id || write.ref !== ref || performance.now() >= write.expires)

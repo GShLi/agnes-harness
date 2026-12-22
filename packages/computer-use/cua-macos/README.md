@@ -103,6 +103,12 @@ Desktop 窗口验收从 `list_windows` 返回的 `target` 开始。计划的 `ef
 AGH_CUA_WINDOW_LAB=1 mise exec -- node tools/toolchain/run.mjs exec swift test --package-path packages/computer-use/cua-macos/native --filter WindowDiscoveryTests.testAppKitWindowRestoresOnceAfterMinimization
 ```
 
+双窗编辑专项在临时 AppKit 进程中创建两个窗口，每个窗口有同名的标题和正文控件。测试覆盖错窗、焦点变更、填入空框、重新观察后定位光标并插入、用户改字和另一窗草稿保护。它直接调用原生观察、准备和执行路径，不经过模型、Desktop 授权卡或签名 IPC。请仅在测试进程已有辅助功能与屏幕录制权限的空闲图形会话中运行。权限不足时跳过。
+
+```sh
+AGH_CUA_EDIT_LAB=1 mise exec -- node tools/toolchain/run.mjs exec swift test --package-path packages/computer-use/cua-macos/native --filter EditLabTests
+```
+
 仅检查通用协议时无需 GUI 或调试包。
 
 ```sh
@@ -151,6 +157,14 @@ node tools/toolchain/run.mjs --filter @agnes/desktop start
 
 Desktop 的开发环境使用本工作树下的 `.agnes-scratch/desktop-user-data/harness`，与命令行示例中的配置、模型账号和插件启用状态分开。两者共用当前用户安装的原生应用。此设置页仅用于本机开发构建，调试构建不能用于 Desktop 正式打包。
 
+### 选择编辑目标
+
+先用 `capture(mode=ax)` 核实窗口和字段。Helper 的 `edit` 表示当前控件支持的写法。旧观察缺少此证据时不签发正文引用，请配套更新 Host 与 Helper。普通多字段窗口要求完整观察、明确且不重名的字段标签。新建文档仍限已核验的新空白编辑器。
+
+- 有一个可用选项时读取 `data.input`，多个时从 `data.inputs` 中匹配用户指定的 `element`，无法确定就停下。下一次调用须使用同一 `target`、`observation`、`element` 和正文 `textRef`，动作与 `purpose` 一致。`sourceSeq` 对应本轮明确指令或已提交可见草稿的版本。引用最长有效 15 秒，选用一个即作废其余选项。
+- `set_value` 只填空框，多行正文限多行框。已有内容的多行框只允许 `type` 在核验过的单一光标处插入单行文字，不覆盖选区。正文上限为 4096 个 UTF-8 字节。
+- 控件行的 `textRef` 只供 `select_text` 选择整段或定位两端。每次操作后重新观察。Helper 按 UTF-16 逐单元核对完整内容或选区。焦点、光标、文档或内容发生变化时停止，结果不明时不重放。
+
 ## 在 AGH 命令行对话中使用
 
 使用同一份本机构建和单独的 `local-dev` 环境。下面的示例使用新目录，便于保留已有环境。若已在此目录安装并信任了插件，只需设置相同的 `AGH_HOME` 并启动 AGH。添加时请核对来源和申请的能力，再决定是否信任。若安装后仍显示未信任，核对无误后再运行 `./packages/cli/bin/agh plugins trust @agnes/computer-use`。
@@ -165,7 +179,7 @@ export AGH_HOME="$HOME/.agh-mac-cua"
 1. 首次启动按引导配置支持工具调用的模型。演示模型只能按确定的命令运行。不要使用无人值守的 `-p`、跳过插件的临时环境或旧版 daemon。已有显式 Computer Use 配置的环境会阻止新版入口，工作区的禁用设置同样有效。
 2. 发送“请使用 computer_use 打开文本编辑，新建一个临时文档并输入「你好」”。模型应先调用 `list_apps`。只在自己刚发起请求时，核对 Mac 上的客户端进程，选择“用‘文本编辑’新建临时空白文档”并允许本次连接。程序会启动新的文本编辑进程，核对新文件路径。需要保留时请另存。
 3. 也可以选择已运行的测试应用。所选进程的窗口标题、控件标签和状态会送到当前模型，可能由外部服务处理。请先关闭所有含敏感信息的窗口。模型无法指定进程号或自行选择应用。
-4. 写入要先在 AGH 允许一次，再在 Mac 弹窗核对应用、窗口、控件和文字。取消或超时后不要盲目重试。只允许向唯一可用的空白多行文本框填入本轮用户指定的单行文字，建议以“输入「正文」”结束消息。可选中已有文本或切换复选框。当前对话入口不支持截图、任意点击、粘贴、发消息或支付。
+4. 写入要先在 AGH 允许一次，再在 Mac 弹窗核对应用、窗口、控件和文字。取消或超时后不要盲目重试。请明确窗口和字段，建议以“输入「正文」”结束消息。可选中已有文本或切换复选框。当前对话入口不支持截图、任意点击、粘贴、发消息或支付。
 5. 点菜单栏“停止控制”断开。空闲两分钟后也会断开。要切换应用，先停止连接，再发起新请求。使用后可运行 `./packages/cli/bin/agh daemon stop` 关闭这个独立环境的服务。
 
 若没有出现配对窗口，先执行 `./packages/cli/bin/agh doctor computer-use` 检查安装和权限，再运行 `./packages/cli/bin/agh tools --json` 确认包含 `computer_use`。请先关闭终端配对和权限引导。若异常退出后无法重新配对，先核对上一操作的实际结果，再停止该独立环境的 daemon 并重开 AGH。换过构建后，检查 daemon、插件和应用是否都来自同一份构建。

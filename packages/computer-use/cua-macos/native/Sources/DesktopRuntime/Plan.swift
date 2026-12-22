@@ -97,7 +97,8 @@ extension Desktop {
       try demand(el.insertionPoint != nil && el.control.insertionPoint == el.insertionPoint)
     case "select_text":
       try r.fields(common.union(["textRef", "selection"]))
-      try demand(r["textRef"] as? String == el.id)
+      try demand(!obs.restrictedWrite && r["textRef"] as? String == el.location)
+      try demand(["text", "cursor_before", "cursor_after"].contains(try r.string("selection")))
     default: throw Refusal.forbidden
     }
     if ["invoke", "click", "perform_action"].contains(action) {
@@ -109,6 +110,8 @@ extension Desktop {
       }
     } else if ["type", "set_value", "select_text"].contains(action) {
       guard el.enabled, let value = el.value,
+        !PixelControl.sensitive(obs.window.title),
+        action == "select_text" || el.text?.purpose == action,
         TextWrite.allowed(
           role: el.control.role, subrole: try el.control.node.subrole(),
           value: value, action: action)
@@ -156,7 +159,9 @@ extension Desktop {
       p, connection, lease, id, plan.version, plan.operation, effect, actionID, plan.epoch, content)
     if plan.action == "type" || plan.action == "set_value" {
       guard let content else { throw Refusal.forbidden }
-      try TextWrite.validate(content)
+      let field = plan.observation.elements.first { $0.id == plan.request["element"] as? String }
+      try TextWrite.validate(
+        content, multiline: plan.action == "set_value" && field?.control.role == kAXTextAreaRole)
     } else {
       try demand(p["content"] == nil)
     }
@@ -171,7 +176,10 @@ extension Desktop {
 
     // Only return not_sent before entering the dispatch closure. An ambiguous
     // AX response or a lost IPC response must still be verified, never replayed.
-    var activity = ownedSample ? plan.activity : access.activity
+    // Desktop edits have no local approval click. Preserve evidence of any
+    // intervening user activity even if the caret and text were restored.
+    let editing = ["set_value", "type", "select_text"].contains(plan.action)
+    var activity = ownedSample || (authorizedDesktop && editing) ? plan.activity : access.activity
     let el: ElementState
     var clicked = false
     do {
