@@ -6,6 +6,7 @@ import {
   type Action,
   type Basis,
   type Call,
+  type Data,
   type Execute,
   type HostPorts,
   type Lease,
@@ -25,6 +26,7 @@ type Authority = {
   current(call: Call): boolean
   revision(identity: string): number
   content(call: Call, ref: string): string
+  recordDiscovery?(data: Data): void
   installation?(app: string): boolean
   critical?(request: Request): boolean
   clipboard?(): boolean
@@ -364,6 +366,7 @@ export function createDesktopBindings(options: Authority) {
           validUntilTick: Math.floor(until),
         })
       }
+      if ('apps' in data || 'instance' in data || 'windows' in data) options.recordDiscovery?.(data)
       check(references.size <= 4096)
       return data
     },
