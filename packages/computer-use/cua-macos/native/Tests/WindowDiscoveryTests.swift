@@ -4,6 +4,17 @@ import XCTest
 @testable import DesktopRuntime
 
 final class WindowDiscoveryTests: XCTestCase {
+  func testFilteredOrReplacedWindowSnapshotCannotAttestMembership() {
+    let snapshot = WindowSnapshot(id: "fresh", instance: "instance", rows: [:])
+    let empty: Object = ["snapshot": "fresh", "windows": [Object]()]
+    let single: Object = ["snapshot": "fresh", "windows": [["target": "only"]]]
+    let stale: Object = ["snapshot": "old", "windows": [Object]()]
+    XCTAssertEqual(WindowDiscovery.reply(empty, snapshot: snapshot)["privateWindowSnapshot"] as? String, "fresh")
+    XCTAssertNil(WindowDiscovery.reply(single, snapshot: nil)["privateWindowSnapshot"])
+    XCTAssertNil(WindowDiscovery.reply(single, snapshot: snapshot)["privateWindowSnapshot"])
+    XCTAssertNil(WindowDiscovery.reply(stale, snapshot: snapshot)["privateWindowSnapshot"])
+  }
+
   func testMinimizedDialogRequiresKnownStandardWindowAndNonModalEvidence() {
     func allowed(_ role: String, minimized: Bool = true, known: Bool = true, modal: Bool? = false)
       -> Bool
@@ -389,6 +400,8 @@ final class WindowDiscoveryTests: XCTestCase {
           let reply = try desktop.discover(["action": "list_windows", "instance": desktop.instance])
           let rows = try XCTUnwrap(reply["windows"] as? [Object])
           XCTAssertEqual(rows.count, 1)
+          let payload = WindowDiscovery.reply(reply, snapshot: desktop.windowSnapshot)
+          XCTAssertEqual(try payload.string("privateWindowSnapshot"), try reply.string("snapshot"))
           return try XCTUnwrap(rows.first)
         }
         func execute(_ action: String, _ target: String) throws -> Object {

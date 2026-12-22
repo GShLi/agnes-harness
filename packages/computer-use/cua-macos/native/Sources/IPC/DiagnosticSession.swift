@@ -366,7 +366,9 @@
                     let data = try desktop.discover(r, deadline: deadline) {
                       try fence.check(id, epoch)
                     }
-                    result["payload"] = ["data": data]
+                    result["payload"] = WindowDiscovery.reply(
+                      data, snapshot: desktop.authorizedDesktop && name == "list_windows"
+                        ? desktop.windowSnapshot : nil)
                   case "observe":
                     let output: Reply
                     if name == "list_actions", scopes == ["ax"],
