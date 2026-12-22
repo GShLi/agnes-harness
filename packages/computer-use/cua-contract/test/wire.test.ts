@@ -233,3 +233,82 @@ describe('native IPC v1', () => {
     }
   })
 })
+
+it('binds a bounded AX projection, menu and text locations to the requested scope', () => {
+  const request = {
+    action: 'capture',
+    target: 'w',
+    mode: 'ax',
+    limit: 3,
+    depth: 1,
+    includeMenu: true,
+  } as const
+  const root = { element: 'root', role: 'AXWindow', enabled: true, label: '', actions: [], depth: 0 }
+  const field = {
+    ...root,
+    element: 'field',
+    role: 'AXTextArea',
+    depth: 1,
+    parent: 'root',
+    focused: true,
+    textRef: 'all',
+    locations: [{ textRef: 'part', offset: 1, length: 3 }],
+  }
+  const data = {
+    mode: 'ax',
+    target: 'w',
+    observation: 'o',
+    validForMs: 1000,
+    truncated: false,
+    integrity: 'complete',
+    elements: [root, field],
+    application: {
+      app: 'a',
+      instance: 'i',
+      windowFocused: true,
+      menu: { headings: ['Test'], truncated: false },
+    },
+  }
+  assertReadPayload(request, data)
+  for (const patch of [{ limit: 2 }, { includeMenu: false }])
+    expect(() => assertReadPayload({ ...request, ...patch }, data)).toThrow('INVALID_REQUEST')
+  for (const patch of [
+    { depth: 2 },
+    { parent: 'away' },
+    { element: 'root' },
+    { role: 'AXButton' },
+    { locations: [{ textRef: 'all', offset: 1, length: 3 }] },
+    { locations: [{ textRef: 'x', offset: 65535, length: 2 }] },
+  ])
+    expect(() => assertReadPayload(request, { ...data, elements: [root, { ...field, ...patch }] })).toThrow(
+      'INVALID_REQUEST',
+    )
+})
+
+it('rejects open-ended setters and deletion claims from incomplete trees', () => {
+  const list = { action: 'list_actions', target: 'w', observation: 'o', element: 'e' } as const
+  const options = [
+    { optionRef: 'a', label: 'Red' },
+    { optionRef: 'b', label: 'Blue' },
+  ]
+  const choice = { type: 'enum', optionRef: 'a', options }
+  const slider = { type: 'number', minimum: 0, maximum: 1, value: 0.5 }
+  for (const setter of [choice, slider, { type: 'boolean', value: true }])
+    assertReadPayload(list, { actions: [], setter })
+  for (const setter of [
+    { ...choice, options: [...options, ...options] },
+    { ...choice, optionRef: 'unbound' },
+    { ...slider, value: 2 },
+    { ...slider, attribute: 'AXTitle' },
+    { type: 'object' },
+  ])
+    expect(() => assertReadPayload(list, { actions: [], setter })).toThrow('INVALID_REQUEST')
+  const request = { action: 'wait', target: 'w', after: 'o', timeoutMs: 100 } as const
+  const delta = { added: 0, removed: 0, reordered: false, partial: true, updated: ['e'] }
+  const result = { matched: true, timedOut: false, changed: true, delta }
+  assertReadPayload(request, result)
+  for (const patch of [{ removed: 1 }, { reordered: true }, { updated: [] }])
+    expect(() => assertReadPayload(request, { ...result, delta: { ...delta, ...patch } })).toThrow(
+      'INVALID_REQUEST',
+    )
+})

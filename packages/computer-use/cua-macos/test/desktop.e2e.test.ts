@@ -351,7 +351,7 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
           [{ action: 'key', ...input, key: 'a', modifiers: ['meta'] }, 'DENIED'],
           [{ action: 'click', ...input, button: 'right', count: 1 }, 'DENIED'],
           [{ action: 'click', ...input, button: 'left', count: 2 }, 'DENIED'],
-          [{ action: 'set_value', ...ref, value: true }, 'DENIED'],
+          [{ action: 'set_value', ...ref, value: 0.5 }, 'DENIED'],
         ]
         for (const [request, code] of refusals) {
           await expect(prepare(request, basisFor(observed)), request.action).rejects.toThrow(code)
