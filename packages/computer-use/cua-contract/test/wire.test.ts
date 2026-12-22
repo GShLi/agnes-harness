@@ -115,6 +115,25 @@ describe('native IPC v1', () => {
       ),
     ).toThrow()
   })
+  it('binds private window membership evidence to one discovery snapshot', () => {
+    const request = { action: 'list_windows', instance: 'i' } as const
+    const data = { snapshot: 'fresh', windows: [] }
+    const payload = { data, privateWindowSnapshot: data.snapshot }
+    const frame = { kind: 'response', seq: 1, requestId: 'r', ok: true, payload }
+    assertReadResult(request, { data })
+    assertReadResult(request, payload)
+    assertWireFrame(frame, 'discover')
+    expect(() => assertWireFrame(frame, 'observe')).toThrow()
+    expect(() => assertReadResult({ action: 'list_apps' }, payload)).toThrow()
+    for (const bad of [
+      { ...payload, privateWindowSnapshot: 'stale' },
+      { ...payload, privateImage: new Uint8Array(1) },
+      { data: { ...data, privateWindowSnapshot: 'fresh' } },
+    ]) {
+      expect(() => assertReadResult(request, bad)).toThrow()
+      expect(() => assertWireFrame({ ...frame, payload: bad }, 'discover')).toThrow()
+    }
+  })
   it('limits private submission fields to one complete AX observation and its own control', () => {
     const request = { action: 'capture', mode: 'ax', target: 'w' } as const
     const rev = {

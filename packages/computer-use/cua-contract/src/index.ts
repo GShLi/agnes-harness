@@ -283,6 +283,8 @@ export type SubmissionRecord = SubmissionDraft & {
   mayStillSend: boolean
 }
 export type ReadResult = {
+  // Authenticated list_windows reply only. Never project membership evidence to the model.
+  privateWindowSnapshot?: Ref
   privateSubmission?: SubmissionDraft
   privateRecord?: SubmissionRecord
   data: Data

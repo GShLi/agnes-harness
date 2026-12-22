@@ -13,6 +13,7 @@ import { allowedActions, controls, macCapabilities, summaryConnection } from './
 import { acquireMacDevice } from './mac-device.js'
 import { afterHandoff, createMacHandoffs } from './mac-handoff.js'
 import { chooseHandoff, type HandoffViewer, parkMacSession, waitForMacExit } from './mac-handoff-control.js'
+import { handoffReferences } from './mac-handoff-probe.js'
 import { macHistoryPorts, samePrincipal } from './mac-history.js'
 import { macInput, macWriteGuard } from './mac-input.js'
 import { type MacPayload, macArchitecture } from './mac-install.js'
@@ -454,7 +455,9 @@ async function connect(scope: Scope, signal: AbortSignal) {
     return state.accessibility && state.screen && !state.locked
   }
   const vision = macVision(owner, desktop, history, current, readable, () => app)
+  const discovery = handoffReferences()
   const bindings = createDesktopBindings({
+    recordDiscovery: discovery.record,
     pixels: vision.pixels,
     clipboard,
     vision: (call) => queries.get(call.toolUseId)?.vision === true,
@@ -751,7 +754,9 @@ async function connect(scope: Scope, signal: AbortSignal) {
       takeImage: vision.takeImage,
       parked: () => !!parking,
       async handoff(key: string, toolUseId: string, signal: AbortSignal) {
-        check(desktop)
+        const target = queries.get(toolUseId)?.target
+        check(desktop && lane && app && target)
+        const retired = { lease: lane, has: discovery.has }
         const db = store()
         bindings.close()
         outbox.clear()
@@ -760,6 +765,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
         queries.clear()
         vision.clearImage()
         parking = parkMacSession(db, owner, key, AbortSignal.any([signal, parked.signal]), {
+          retired,
           exited,
           viewer: scope.viewer === 'session' ? desktop.handoffViewer : scope.viewer,
           toolUseId,
