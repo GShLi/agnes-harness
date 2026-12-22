@@ -480,3 +480,41 @@ it.each(['too many bytes', 'control input', 'partial delivery'] as const)(
     }
   },
 )
+
+it.each(['focus_app', 'show_window'] as const)(
+  'accepts %s no-op only with matching window evidence',
+  async (action) => {
+    const world = workspace()
+    for (const wrong of [false, true]) {
+      const request = { action, target: world.target }
+      const { runtime, call, options } = await scenario(world, 'text', request, undefined, true)
+      try {
+        const ready = await runtime.prepare(call, request, signal)
+        ok(ready.kind === 'write')
+        if (wrong) options.evidence = 'sibling'
+        const permit = proof(ready, call)
+        const result = await runtime.invokeOnce(call, permit, signal)
+        if (wrong) expect(result).toMatchObject({ ok: false, code: 'UNKNOWN_OUTCOME', next: 'verify' })
+        else
+          expect(result).toMatchObject({
+            ok: true,
+            receipt: {
+              way: 'background',
+              dispatch: 'not_sent',
+              effect: 'not_attempted',
+              evidenceRef: world.target,
+            },
+            data: {
+              verification: 'already_satisfied',
+              changed: false,
+              actualEffects: [],
+              observationInvalidated: false,
+            },
+          })
+        await expect(runtime.invokeOnce(call, permit, signal)).rejects.toThrow('STALE_REVIEW')
+      } finally {
+        await runtime.close()
+      }
+    }
+  },
+)

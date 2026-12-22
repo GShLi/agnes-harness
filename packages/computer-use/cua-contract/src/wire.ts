@@ -183,6 +183,7 @@ const plan = shape({
   argumentDigest: ref,
   expiresInMs: int(1, 30000),
 })
+const flag = either(bool, one('unknown'))
 const receipt: Rule = (x) => {
   if (
     !object(x) ||
@@ -216,7 +217,13 @@ const receipt: Rule = (x) => {
           'replan',
         ),
       },
-      { evidenceRef: ref },
+      {
+        evidenceRef: ref,
+        window: shape(
+          { target: ref, focusChanged: flag, onCurrentSpace: flag },
+          { actualEffects: array(one('focus_app', 'show_window'), 1) },
+        ),
+      },
     )(x)
   )
     return false
@@ -441,7 +448,6 @@ const permission = either(
   ),
 )
 const label: Rule = (x) => typeof x === 'string' && [...x].length <= 120
-const flag = either(bool, one('unknown'))
 const application = shape({ app: ref, label, running: flag, identityStrength: one('strong', 'weak') })
 const windowRow = shape({
   target: ref,
