@@ -21,6 +21,7 @@ final class ParentAXTests: XCTestCase {
         case kAXWindowAttribute: return (.success, node == foreign ? 99 : 0)
         case kAXRoleAttribute: return (.success, node == 0 ? kAXWindowRole : kAXGroupRole)
         case kAXSubroleAttribute: return (.attributeUnsupported, nil)
+        case kAXParentAttribute: return (.success, children.first { $0.value.contains(node) }?.key)
         case kAXChildrenAttribute:
           if node == 1 && fallback { return (.cannotComplete, nil) }
           return (.success, children[node] ?? [])

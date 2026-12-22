@@ -160,15 +160,15 @@ struct WindowRef {
   func snapshotResult(depth: Int, limit: Int, check: @escaping () throws -> Void = {}) throws
     -> AXSnapshot<Control>
   {
-    guard (0...12).contains(depth), (1...500).contains(limit) else { throw Refusal.forbidden }
+    guard (0...12).contains(depth), (1...200).contains(limit) else { throw Refusal.forbidden }
     let budget = AXReadBudget(check: check)
     let initial = budget.calls
     try validate(budget: budget)
     // Leave room for the same mandatory window checks after traversal.
     budget.reserved = initial - budget.calls
     let path = try focusPath(budget: budget)
-    let result = try reader.snapshot(depth: depth, limit: limit, budget: budget, focusPath: path) {
-      Control(window: self, node: $0, role: $1, depth: $2)
+    let result = try reader.project(depth: depth, limit: limit, budget: budget, focusPath: path) {
+      Control(window: self, node: $0.node, role: $0.role, depth: $1, identity: $0)
     }
     budget.reserved = 0
     try validate(budget: budget)
@@ -181,6 +181,7 @@ struct Control {
   let node: AXUIElement
   let role: String
   let depth: Int
+  var identity: TreeIdentity<AXUIElement>?
   private func validate() throws {
     try window.validate()
     guard node.belongs(to: window.owner.pid), node.same(kAXWindowAttribute, window.ax),
