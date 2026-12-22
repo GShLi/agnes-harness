@@ -150,7 +150,9 @@ node tools/toolchain/run.mjs --filter @agnes/desktop start
 3. 配置支持工具调用的模型，新建本机对话，保持桌面解锁。先打开目标应用并关闭含敏感信息的窗口。例如，发送“请用 computer_use 查找正在运行的文本编辑并列出窗口”。窗口标题和控件内容会交给当前模型。
 4. 在对话卡片中核对目标应用。选择“允许”仅在本次对话中有效。“始终允许”只对可核验签名身份的应用开放，可在“已保存的应用权限”中选择“再次询问”。选择“取消”会拒绝请求。Desktop 会在后台验证本机连接。无需核对 Desktop 标识或为原生组件的配对记录授权访问钥匙串。
 
-`find_apps` 只查找应用，不会打开应用或读取窗口内容。对于唯一匹配、签名可核验的未运行应用，先用 `{"request":{"action":"get_app","app":"<返回的引用>","ensureRunning":false,"interaction":"background"}}` 选择。收到 `NOT_RUNNING` 且需要打开时，使用同一引用将 `ensureRunning` 改为 `true`。即使已选择“始终允许”，也需单独点击“仅打开一次”。Helper 会再次核验安装与签名。已运行时只返回实例和 `started: false`。仅在启动已确认且实例读回成功后才返回 `started: true`。超时或断连后只重新查找并核对状态，不重发启动。需要独立新实例的 `launch_app` 尚未开放。
+`find_apps` 只查找应用，不会打开应用或读取窗口内容。查询须包含非空白字符，最多 128 个 UTF-16 代码单元。禁止路径分隔符、冒号、控制字符、格式字符（含零宽连接符 U+200D）和行段分隔符。应用名含这类字符时，可用不含它们的部分名称查找。
+
+对于唯一匹配、签名可核验的未运行应用，先用 `{"request":{"action":"get_app","app":"<返回的引用>","ensureRunning":false,"interaction":"background"}}` 选择。收到 `NOT_RUNNING` 且需要打开时，使用同一引用将 `ensureRunning` 改为 `true`。即使已选择“始终允许”，也需单独点击“仅打开一次”。Helper 会再次核验安装与签名。已运行时只返回实例和 `started: false`。仅在启动已确认且实例读回成功后才返回 `started: true`。超时或断连后只重新查找并核对状态，不重发启动。需要独立新实例的 `launch_app` 尚未开放。
 
 Desktop、Host 与 Helper 的私有应用授权协议为 v3，须成套升级或回退。已保存的应用权限格式不变。
 
@@ -177,7 +179,7 @@ Desktop 的开发环境使用本工作树下的 `.agnes-scratch/desktop-user-dat
 
 先用 `capture(mode=ax)` 核实窗口和字段。Helper 的 `edit` 表示当前控件支持的写法。旧观察缺少此证据时不签发正文引用，请配套更新 Host 与 Helper。普通多字段窗口要求完整观察、明确且不重名的字段标签。新建文档仍限已核验的新空白编辑器。
 
-- 有一个可用选项时读取 `data.input`，多个时从 `data.inputs` 中匹配用户指定的 `element`，无法确定就停下。下一次调用须使用同一 `target`、`observation`、`element` 和正文 `textRef`，动作与 `purpose` 一致。`sourceSeq` 对应本轮明确指令或已提交可见草稿的版本。引用最长有效 15 秒，选用一个即作废其余选项。
+- 有一个可用选项时读取 `data.input`，多个时从 `data.inputs` 中匹配用户指定的 `element`，无法确定就停下。仅对原窗口成功查询能力可以保留引用，不会延长有效期。改查其他窗口、无目标查询或目标失效后，需要重新采集。写入须使用同一 `target`、`observation`、`element` 和正文 `textRef`，动作与 `purpose` 一致。`sourceSeq` 对应本轮明确指令或已提交可见草稿的版本。引用最长有效 15 秒，选用一个即作废其余选项。
 - `set_value` 只填空框，多行正文限多行框。已有内容的多行框只允许 `type` 在核验过的单一光标处插入单行文字，不覆盖选区。正文上限为 4096 个 UTF-8 字节。
 - 控件行的 `textRef` 只供 `select_text` 选择整段或定位两端。每次操作后重新观察。Helper 按 UTF-16 逐单元核对完整内容或选区。焦点、光标、文档或内容发生变化时停止，结果不明时不重放。
 
@@ -216,7 +218,7 @@ export AGH_HOME="$HOME/.agh-mac-cua"
 
 取得窗口引用后调用 `{"request":{"action":"capabilities","target":"w"}}`，将示例中的 `w` 换成当前目标。先采集 AX 树，再按 `observation` 和 `elements` 核对控件。查询本身不会生成输入内容或申请像素权限。只有 `status=supported` 且 `canExecute=true` 才表示当前满足执行条件。具体参数、控制权和许可在派发前仍会复查。
 
-- `canRequest` 表示是否可请求。查看 `reason` 和 `limits`，例如 `APPROVAL_REQUIRED` 需要单次审批，`NO_DRAFT` 需要与当前字段匹配的有效内容，`PIXEL_CONSENT_REQUIRED` 需要单次图像许可。
+- `canRequest` 表示是否可请求。系统权限不足不会使被模型、控制权或控件条件禁止的动作变为可请求。查看 `reason` 和 `limits`，例如 `APPROVAL_REQUIRED` 需要单次审批，`NO_DRAFT` 需要与当前字段匹配的有效内容，`PIXEL_CONSENT_REQUIRED` 需要单次图像许可。
 - `USER_BUSY` 时停下，等待用户明确重新授权。重新采集不会恢复控制。遇到 `VERIFY_REQUIRED` 应先查证上次结果，不要重发写入。
 - 摘要的 `revision` 标识当前投影视图。目标项的 `revision` 由 Helper 维护，换代会作废旧计划。协议摘要覆盖新增字段，升级或回退时须成套替换 Host、插件和 Helper，重新选择目标并审批。启动仍使用 Desktop v3 的分步确认。
 

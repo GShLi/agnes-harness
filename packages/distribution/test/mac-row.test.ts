@@ -8,11 +8,11 @@ vi.mock('@agnes/cua-macos', async (load) => ({
   ...(await load<typeof import('@agnes/cua-macos')>()),
   macDevelopmentDial: vi.fn(),
 }))
-const fake = vi.hoisted(() => ({ release: vi.fn(), consume: vi.fn() }))
+const fake = vi.hoisted(() => ({ screen: false, release: vi.fn(), consume: vi.fn() }))
 vi.mock('../src/desktop/mac-device.js', () => ({
   acquireMacDevice: async () => ({
     verified: { helperBuild: 'fixture', manifestDigest: 'a'.repeat(64) },
-    inspect: () => ({ locked: false, screen: false, accessibility: true, helperBuild: 'fixture' }),
+    inspect: () => ({ locked: false, screen: fake.screen, accessibility: true, helperBuild: 'fixture' }),
     release: fake.release,
   }),
 }))
@@ -177,6 +177,159 @@ it('reviews a global summary without pairing, selecting an app, launching or reu
     expect(macDevelopmentDial).not.toHaveBeenCalled()
     expect(lifecycle.snapshot()).toMatchObject({ paired: false, cleanup: 'clear' })
   } finally {
+    await lifecycle.close('exit')
+  }
+})
+
+it('retires AX offers before switching windows and after a stale capability probe', async () => {
+  const { origin, id } = setup()
+  const { helper, state } = syntheticDesktop()
+  const basis = state.facts.basis
+  if (basis?.kind !== 'observation') throw Error('missing observation')
+  const base = {
+    backend: 'macos',
+    way: 'background',
+    mechanism: 'AX',
+    status: 'supported',
+    canRequest: true,
+    canExecute: true,
+    limits: {},
+  } as const
+  let stale = false
+  helper.probe = async (_, target) => {
+    if (stale && target === 'window') throw Error('STALE_TARGET')
+    return [
+      { ...base, action: 'find_apps' },
+      { ...base, action: 'get_app', ensureRunning: false },
+      { ...base, action: 'list_windows' },
+      { ...base, action: 'capture', variant: 'ax' },
+      { ...base, action: 'set_value', elements: ['e'], observation: 'obs' },
+    ]
+  }
+  helper.read = async ({ request }) => {
+    switch (request.action) {
+      case 'find_apps':
+        return { data: { apps: [{ app: 'a', label: 'Editor', running: true, identityStrength: 'weak' }] } }
+      case 'get_app':
+        return { data: { instance: 'i', started: false, needsWindow: false } }
+      case 'list_windows':
+        return {
+          data: {
+            snapshot: 's',
+            windows: ['window', 'other'].map((target) => ({
+              target,
+              label: target,
+              visibility: 'visible',
+              onCurrentSpace: true,
+              focused: false,
+              geometryRevision: 1,
+            })),
+          },
+        }
+      case 'capture':
+        return {
+          rev: basis.rev,
+          data: {
+            target: 'window',
+            observation: 'obs',
+            mode: 'ax',
+            validForMs: 15000,
+            integrity: 'complete',
+            truncated: false,
+            elements: [
+              {
+                element: 'e',
+                role: 'AXTextArea',
+                label: 'Title',
+                enabled: true,
+                edit: 'set_value',
+                actions: [],
+              },
+            ],
+          },
+        }
+      default:
+        throw Error('unexpected read')
+    }
+  }
+  vi.mocked(macDevelopmentDial).mockImplementation((_, target) => async () => {
+    helper.dispose = async () => target?.onExit()
+    return helper
+  })
+  const mount = macNativeAction(
+    { manifest: '', signature: '', archive: '', publicKey: '', contractSha256: '' },
+    'local-dev',
+    '/unused',
+  )
+  const row = mount(origin, { integrity: 'trusted', current: () => true })
+  if (!row) throw Error('Missing row')
+  const { lifecycle, review } = row
+  const signal = AbortSignal.timeout(5000)
+  const run = async (request: Record<string, string | boolean>) => {
+    const call = { ...id, generation: review.generation, toolUseId: crypto.randomUUID() }
+    const ready = await review.prepare(call, { request }, signal, { seq: 1, text: '输入「sample」' })
+    if (ready.kind !== 'read') return ready
+    const handle = await review.issuePermit(
+      call,
+      {
+        ...ready,
+        generation: call.generation,
+        attempt: 1,
+        authorizationId: crypto.randomUUID(),
+        effectId: crypto.randomUUID(),
+        intentSeq: '1',
+      },
+      signal,
+    )
+    return review.invocation(handle).invoke(call.toolUseId, { request }, signal)
+  }
+  await lifecycle.open(signal)
+  try {
+    for (const request of [
+      { action: 'find_apps', query: 'AGH Computer Use' },
+      { action: 'get_app', app: 'a', ensureRunning: false, interaction: 'background' },
+      { action: 'list_windows', instance: 'i' },
+    ] as const)
+      expect(await run(request)).toMatchObject({ ok: true })
+    fake.screen = true
+    for (const target of ['other', 'unknown', 'window', 'recheck']) {
+      const result = await run({ action: 'capture', mode: 'ax', target: 'window' })
+      expect(result).toMatchObject({ ok: true, data: { input: { textRef: expect.any(String) } } })
+      const { textRef } = (result as { data: { input: { textRef: string } } }).data.input
+      const same = { action: 'capabilities', target: 'window' }
+      expect(await run(same)).toMatchObject({
+        ok: true,
+        data: {
+          items: expect.arrayContaining([
+            expect.objectContaining({
+              action: 'set_value',
+              canRequest: true,
+              reason: 'APPROVAL_REQUIRED',
+              elements: ['e'],
+            }),
+          ]),
+        },
+      })
+      if (target === 'recheck') {
+        const call = { ...id, generation: review.generation, toolUseId: crypto.randomUUID() }
+        const ready = await review.prepare(call, same, signal, { seq: 1, text: '输入「sample」' })
+        if (ready.kind !== 'read') throw Error('missing review')
+        stale = true
+        await expect(review.recheck(call, ready.reviewId, signal)).rejects.toThrow('STALE_TARGET')
+      } else {
+        stale = target === 'window'
+        const query = await run({ action: 'capabilities', target })
+        expect(query).toMatchObject(
+          target === 'other' ? { ok: true } : { kind: 'deny', code: 'STALE_TARGET' },
+        )
+      }
+      stale = false
+      expect(
+        await run({ action: 'set_value', target: 'window', observation: 'obs', element: 'e', textRef }),
+      ).toEqual({ kind: 'deny', code: 'NO_DRAFT' })
+    }
+  } finally {
+    fake.screen = false
     await lifecycle.close('exit')
   }
 })

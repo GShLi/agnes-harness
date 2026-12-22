@@ -149,6 +149,14 @@ export function requestSchema(view: View): TSchema {
   })
 }
 
+// TypeBox compiles JSON Schema patterns without the Unicode flag. Spell out
+// Cc/Cf (including surrogate pairs) to match Foundation's controlCharacters.
+const queryControls = [
+  String.raw`[\x00-\x1f\x7f-\x9f\u00ad\u0600-\u0605\u061c\u06dd\u070f\u0890\u0891\u08e2\u180e]`,
+  String.raw`[\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb]`,
+  String.raw`\ud804[\udcbd\udccd]|\ud80d[\udc30-\udc3f]|\ud82f[\udca0-\udca3]|\ud834[\udd73-\udd7a]|\udb40[\udc01\udc20-\udc7f]`,
+].join('|')
+
 // Providers require an object at the root. Keep the discriminated union one
 // level below it so unrelated action fields never share a property list.
 export function macActions(view: View = 'text') {
@@ -178,7 +186,7 @@ export function macActions(view: View = 'text') {
       query: Type.String({
         minLength: 1,
         maxLength: 128,
-        pattern: '^(?=.*\\S)[^/:\\\\\\x00-\\x1f\\x7f-\\x9f]+$',
+        pattern: String.raw`^(?=.*\S)(?![\s\S]*(?:${queryControls}))[^/:\\]+$`,
       }),
     }),
     closed({

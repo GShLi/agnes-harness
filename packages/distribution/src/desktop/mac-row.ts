@@ -212,6 +212,8 @@ function createRow(
         if (launch && !writes.prepare(id.session, source.seq, id.toolUseId))
           return { kind: 'deny', code: 'VERIFY_REQUIRED' }
         const decision = await active.review.prepare(id, input, signal)
+        // A same-window query can still discover a stale binding at the native probe.
+        if (r.action === 'capabilities' && decision.kind === 'deny') active?.drafts.clear()
         if (launch && decision.kind === 'deny') await drain()
         if (decision.kind === 'write' && !launch && !writes.prepare(id.session, source.seq, id.toolUseId))
           return { kind: 'deny', code: 'VERIFY_REQUIRED' }
@@ -252,6 +254,7 @@ function createRow(
                 : undefined
             const value = await invocation.invoke(toolUseId, input, signal)
             const result = value as Result
+            if (request.action === 'capabilities' && !result.ok) drafts.clear()
             if (
               (request.action === 'show_window' || request.action === 'focus_app') &&
               result.phase === 'write' &&
@@ -562,6 +565,14 @@ async function connect(scope: Scope, signal: AbortSignal) {
       ...identity,
       service: {
         ...runtime,
+        async recheck(call, reviewId, signal) {
+          try {
+            return await runtime.recheck(call, reviewId, signal)
+          } catch (error) {
+            if (queries.delete(call.toolUseId)) drafts.clear()
+            throw error
+          }
+        },
         async prepare(call, request, signal) {
           if (request.action !== 'get_app' || !request.ensureRunning)
             return runtime.prepare(call, request, signal)

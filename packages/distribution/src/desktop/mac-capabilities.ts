@@ -145,17 +145,18 @@ export function macCapabilities(
   const busy = rows.some((c) => c.reason === 'USER_BUSY')
   const items = rows.map((c): Capability => {
     if (c.action === 'capabilities') return c
-    if (!available) return blocked(c, locked ? 'LOCKED' : 'PERMISSION_REQUIRED', !locked)
-    if (!target) return c
-    if (c.action === 'capture' && c.variant !== 'ax') {
-      if (!vision || !desktop) return blocked(c, 'BLOCKED', false)
-      if (c.canExecute) return blocked(c, 'PIXEL_CONSENT_REQUIRED')
-    }
-    if (!c.canExecute || c.status !== 'supported' || !c.canRequest) return { ...c, canExecute: false }
-    if (controls.some((action) => action === c.action)) {
+    // Resolve hard denials before any recoverable permission or consent prompt.
+    if (!c.canRequest) return { ...c, canExecute: false }
+    const pixels = c.action === 'capture' && c.variant !== 'ax'
+    if (target && pixels && (!vision || !desktop)) return blocked(c, 'BLOCKED', false)
+    if (target && controls.some((action) => action === c.action)) {
       if (busy) return blocked(c, 'USER_BUSY', false)
       if (!writesAllowed) return blocked(c, 'VERIFY_REQUIRED', false)
     }
+    if (!available) return blocked(c, locked ? 'LOCKED' : 'PERMISSION_REQUIRED', !locked)
+    if (!target) return c
+    if (!c.canExecute || c.status !== 'supported') return { ...c, canExecute: false }
+    if (pixels) return blocked(c, 'PIXEL_CONSENT_REQUIRED')
     if (c.action === 'type' || c.action === 'set_value') {
       const elements = drafts.available(target, c.observation, c.action, c.elements ?? [])
       if (!elements.length) return blocked({ ...c, elements }, 'NO_DRAFT')
