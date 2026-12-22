@@ -1,7 +1,9 @@
 import { randomBytes } from 'node:crypto'
 import { isDeepStrictEqual as equal } from 'node:util'
-import type { Basis, Connection, Lease, ReadResult, SubmissionDraft } from '@agnes/cua-contract'
+import type { ActionReviewPort } from '@agnes/core'
+import type { Basis, Call, Connection, Lease, ReadResult, SubmissionDraft } from '@agnes/cua-contract'
 import { assertReadResult } from '@agnes/cua-contract/wire'
+import type { desktopApproval } from './desktop-approval.js'
 import { submissionIntent } from './mac-input.js'
 import { createMacSubmission } from './mac-submission.js'
 
@@ -90,12 +92,35 @@ export function macOutbox(
       return [{ ...draft, actionId, effectId, operationId, seq, proof, mayStillSend }]
     },
   })
+  let presented: { id: string; reviewId: string } | undefined
+  function presenter(
+    owner: Call,
+    route: ReturnType<typeof desktopApproval> | undefined,
+    review: ActionReviewPort,
+  ): NonNullable<ActionReviewPort['present']> {
+    return async (next, ready, decision, signal) => {
+      if (!route || !readable() || ready.kind !== 'write' || ready.approval !== 'outward_once')
+        throw Error('STALE_REVIEW')
+      const preview = gate.preview({ ...owner, toolUseId: next.toolUseId }, ready, decision)
+      await route.presentSample(preview, signal)
+      presented = { id: decision.id, reviewId: ready.reviewId }
+      return async () =>
+        presented?.id === decision.id &&
+        readable() &&
+        review.commitCheck(next, ready) &&
+        (await route.takeSampleClick(decision.id, signal, true)) &&
+        readable()
+    }
+  }
   function clear() {
+    presented = undefined
     intent = undefined
     snapshots.clear()
   }
   return {
     ...gate,
+    presenter,
+    matches: (id: string, reviewId: string) => presented?.id === id && presented.reviewId === reviewId,
     prepare(id: string, source: Parameters<typeof submissionIntent>[0]) {
       intent = { id, value: submissionIntent(source) }
     },

@@ -8,9 +8,18 @@ import { createMacSubmission, type MacDraft, type MacInboxEntry } from './mac-su
 
 const signal = new AbortController().signal
 const request = { action: 'invoke', target: 'window', observation: 'obs', element: 'submit' } as const
-function fixture(permissionMode: Call['permissionMode'] = 'step') {
+function fixture(permissionMode: Call['permissionMode'] = 'step', content = 'Hello, world!') {
   const call = { ...syntheticCall, permissionMode }
   const { state, ports, helper, clock } = syntheticDesktop(call)
+  const probe = helper.probe
+  helper.probe = async (...args) =>
+    (await probe(...args)).map((c) => (c.action === 'invoke' ? { ...c, mechanism: 'AXPress' } : c))
+  const plan = helper.prepare
+  helper.prepare = async (...args) => {
+    const result = await plan(...args)
+    Object.assign(result, { mechanism: 'AXPress' })
+    return result
+  }
   const draft: MacDraft = {
     kind: 'outward',
     nonce: 'synthetic',
@@ -20,7 +29,7 @@ function fixture(permissionMode: Call['permissionMode'] = 'step') {
     recipient: 'recipient-42',
     recipientKind: 'person',
     unique: true,
-    content: 'Hello, world!',
+    content,
     contentRevision: 2,
     baseline: 25,
     submit: 'submit',
@@ -44,7 +53,7 @@ function fixture(permissionMode: Call['permissionMode'] = 'step') {
       account: 'sender',
       recipient: 'recipient-42',
       recipientKind: 'person',
-      content: 'Hello, world!',
+      content,
       contentRevision: 2,
     }),
     inspect: async () => host.draft,
@@ -83,20 +92,66 @@ function fixture(permissionMode: Call['permissionMode'] = 'step') {
     if (state.lost) await expect(service.close()).rejects.toThrow('CLEANUP_FAILED')
     else await service.close()
   })
-  async function prepare() {
+  async function prepare(show = true) {
     const r = await service.prepare(call, request, signal)
     if (r.kind !== 'write') throw Error(r.kind)
     const summary = gate.summary(call, r)
     const { decisionId, ...commit } = proof(r, call)
+    if (show && permissionMode === 'step')
+      gate.preview(
+        call,
+        { ...r, summary, planRevision: r.plan.planRevision },
+        {
+          id: decisionId!,
+          revision: 1,
+          expires: Date.parse(r.expiresAt),
+        },
+      )
     return {
       r,
       summary,
       commit: permissionMode === 'app' ? commit : { ...commit, decisionId: decisionId ?? '' },
     }
   }
-  return { call, host, state, service, prepare, clock, wrapped }
+  return { call, host, state, service, prepare, clock, wrapped, gate }
 }
 
+it('keeps long plain text private and binds the exact preview once', async () => {
+  const content = '<script>fake()</script>[allow](https://example.invalid)' + '文'.repeat(640)
+  const { gate, call, prepare } = fixture('step', content)
+  const { r, summary } = await prepare(false)
+  expect(summary).not.toContain('script')
+  const ready = { ...r, summary, planRevision: r.plan.planRevision }
+  const ticket = { id: 'decision', revision: 1, expires: Date.parse(r.expiresAt) }
+  expect(() => gate.preview({ ...call, session: 'other' }, ready, ticket)).toThrow()
+  expect(() => gate.preview({ ...call, actor: 'other' }, ready, ticket)).toThrow()
+  expect(() => gate.preview(call, { ...ready, summary: 'changed' }, ticket)).toThrow()
+  expect(() => gate.preview(call, ready, { ...ticket, revision: 2 })).toThrow()
+  expect(() => gate.preview(call, ready, { ...ticket, expires: Date.now() - 1 })).toThrow()
+  expect(gate.preview(call, ready, ticket).fields).toEqual({
+    content,
+    kind: 'person',
+    recipient: 'recipient-42',
+    account: 'sender',
+    version: 2,
+    action: 'invoke',
+    attachments: 0,
+    app: 'signed-editor',
+  })
+  expect(() => gate.preview(call, ready, ticket)).toThrow()
+})
+it.each(['absent', 'substituted'])('refuses a step permit with %s preview binding', async (scenario) => {
+  const { call, prepare, service, state } = fixture()
+  const { commit } = await prepare(scenario !== 'absent')
+  expect(
+    await service.invokeOnce(
+      call,
+      scenario === 'absent' ? commit : { ...commit, decisionId: 'other' },
+      signal,
+    ),
+  ).toMatchObject({ ok: false })
+  expect(state.accepted).toEqual([])
+})
 const accepted: MacInboxEntry = {
   account: 'sender',
   recipient: 'recipient-42',
@@ -120,7 +175,7 @@ it.each(['app', 'step'] as const)(
     expect(r.approval).toBe(mode === 'app' ? 'covered' : 'outward_once')
     expect(r.subject.risk).toBe('outward')
     for (const value of ['sender', 'recipient-42', 'Hello, world!']) {
-      expect(summary).toContain(value)
+      expect(summary).not.toContain(value)
       expect(JSON.stringify(r.subject)).not.toContain(value)
     }
     host.deliver = true

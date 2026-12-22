@@ -231,6 +231,11 @@ function createRow(
         busy = false
       }
     },
+    async present(id, ready, decision, signal) {
+      const session = active
+      check(session && session.owns(id) && session.review.commitCheck(id, ready))
+      return session.present(id, ready, decision, signal)
+    },
     recheck(...args) {
       check(active && current() && !retiring)
       return active.review.recheck(...args)
@@ -638,7 +643,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
         async prepare(call, request, signal) {
           if (request.action !== 'get_app' || !request.ensureRunning) {
             const ready = await runtime.prepare(call, request, signal)
-            if (scope.sample && !sampleReview && ready.kind === 'write' && ready.approval === 'outward_once')
+            if (!sampleReview && ready.kind === 'write' && ready.approval === 'outward_once')
               return { kind: 'deny', code: 'PAIRING_REQUIRED' }
             return ready
           }
@@ -689,8 +694,14 @@ async function connect(scope: Scope, signal: AbortSignal) {
       },
       current: bindings.current,
       async issue(call, proof, signal) {
-        if (scope.sample && proof.kind === 'write' && proof.approval === 'outward_once') {
-          check(sampleReview && route && proof.decisionId && current())
+        if (proof.kind === 'write' && proof.approval === 'outward_once') {
+          check(
+            sampleReview &&
+              route &&
+              proof.decisionId &&
+              readable() &&
+              outbox.matches(proof.decisionId, proof.reviewId),
+          )
           check(await route.takeSampleClick(proof.decisionId, signal))
           check(current())
         }
@@ -722,6 +733,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
     })
     return {
       review,
+      present: outbox.presenter(owner, sampleReview ? route : undefined, review),
       outbox,
       summary: scope.summary,
       describe(call: ActionReviewCall, target: string | undefined, seq: number) {

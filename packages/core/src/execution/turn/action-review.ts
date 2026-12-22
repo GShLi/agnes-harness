@@ -69,6 +69,17 @@ export interface ActionReviewPort {
   ): Promise<ActionReview>
   requestAccess?(call: ActionReviewCall, access: ActionAccess, signal: AbortSignal): Promise<boolean>
   recheck(call: ActionReviewCall, reviewId: string, signal: AbortSignal): Promise<ActionReady>
+  /** Private presentation of an existing decision. The returned check cannot answer it. */
+  present?(
+    call: ActionReviewCall,
+    ready: ActionReady,
+    decision: {
+      id: string
+      revision: number
+      expires: number
+    },
+    signal: AbortSignal,
+  ): Promise<() => Promise<boolean>>
   commitCheck(call: ActionReviewCall, ready: ActionReady): boolean
   issuePermit(call: ActionReviewCall, proof: ActionPermitProof, signal: AbortSignal): Promise<string>
   invocation(permit: string): {
@@ -287,6 +298,13 @@ export async function prepareAction(s: SessionImpl, call: PlannedCall, signal: A
   }
   return {
     digest,
+    present:
+      ready.kind === 'write' && ready.approval === 'outward_once' && port.present
+        ? (decision: { id: string; revision: number; expires: number }) => {
+            commitCheck()
+            return port.present!(identity, ready, decision, signal)
+          }
+        : undefined,
     summary: ready.kind === 'write' ? ready.summary : undefined,
     expiresAt: Date.parse(ready.expiresAt),
     constrain(base: ToolPolicyDecision, defaultPolicy: boolean, mandatory: boolean): ToolPolicyDecision {
