@@ -19,8 +19,8 @@ enum WindowDiscovery {
     _ selected: Window, in peers: [Window], activating: Bool,
     nonModalDocument: (Window) throws -> Bool
   ) throws {
-    guard (1...128).contains(peers.count), !activating || peers.count == 1,
-      peers.filter({ $0 == selected }).count == 1,
+    _ = try WindowSnapshot.membership(peers)
+    guard !activating || peers.count == 1, peers.contains(selected),
       try peers.allSatisfy(nonModalDocument)
     else { throw Refusal.ambiguous }
   }
@@ -91,14 +91,19 @@ extension Desktop {
       instance: instance, requested: r.string("instance"), deadline: deadline,
       check: validate, invalidate: invalidateWindows
     ) {
-      // ProcessRef.windows filters invalid roles. Only an empty AXWindows
-      // array proves the process currently has no windows.
+      // ProcessRef.windows filters unsupported roles. Read raw membership
+      // and cross-check an empty result before issuing a reopen baseline.
       guard let list = try root.checkedRead(kAXWindowsAttribute) as? [AXUIElement] else {
         throw Refusal.unavailable
       }
       return list
     }
     if found.isEmpty {
+      if authorizedDesktop {
+        let layers = try WindowLayer.current(includingOffscreenFor: process.pid)
+        guard !WindowLayer.hasDocument(layers, pid: process.pid) else { throw Refusal.ambiguous }
+        try validate()
+      }
       remember(WindowSnapshot(id: snapshot, instance: instance, rows: [:]))
       return ["snapshot": snapshot, "windows": [Object]()]
     }
@@ -108,37 +113,50 @@ extension Desktop {
     var next = [String: WindowIdentity]()
     var rows = [Object]()
     var minimized = Set<String>()
-    let layers = authorizedDesktop ? try? WindowLayer.current() : nil
+    let membership = try WindowSnapshot.membership(found)
     let focused = root.element(kAXFocusedWindowAttribute)
     let app = try process.validate()
     let active = app.isActive
-    let hidden = app.isHidden
-    guard found.count <= 128 else { throw Refusal.ambiguous }
-    let peers = try found.map { peer -> CGRect? in
-      try validate()
-      return peer.belongs(to: process.pid) ? peer.bounds : nil
+    let front = NSWorkspace.shared.frontmostApplication
+    guard !authorizedDesktop || (front != nil && active == (app == front)) else {
+      throw Refusal.unavailable
     }
+    let hidden = app.isHidden
+    var candidates = [(Int, WindowIdentity, Bool)]()
     for (index, ax) in found.enumerated() {
       try validate()
       let w = WindowRef(owner: process, ax: ax)
       guard ax.belongs(to: process.pid), ax.read(kAXRoleAttribute) as? String == kAXWindowRole,
+        !authorizedDesktop || ax.read(kAXModalAttribute) as? Bool == false,
         let isMinimized = w.ax.read(kAXMinimizedAttribute) as? Bool,
         !isMinimized || authorizedDesktop,
-        var identity = try? WindowIdentity(w, previous: isMinimized ? windows : [:])
+        let identity = try? WindowIdentity(w, previous: isMinimized || hidden ? windows : [:])
       else { continue }
       do {
         try identity.checkState(minimized: isMinimized)
       } catch Refusal.stale {
         continue
       }
+      candidates.append((index, identity, isMinimized))
+    }
+    let peers = try found.map { peer -> CGRect? in
+      try validate()
+      return peer.belongs(to: process.pid) ? peer.bounds : nil
+    }
+    let layers = authorizedDesktop ? try? WindowLayer.current(includingOffscreenFor: process.pid) : nil
+    for (index, candidate, isMinimized) in candidates {
+      var identity = candidate
+      let w = identity.window
+      guard peers[index] == identity.rect else { throw Refusal.stale }
       let placement = WindowPlacement(
         hidden: hidden, minimized: isMinimized, pid: process.pid, bounds: identity.rect,
-        index: index, peers: peers, layers: layers)
-      identity.screenID = placement.id
+        index: index, peers: peers, layers: layers, singleDisplay: identity.pointerDisplay != nil)
+      identity.placement = placement
       let token =
         windows.first(where: {
           minimizedTargets.contains($0.key) == isMinimized && CFEqual($0.value.window.ax, w.ax)
-            && $0.value.screenID == identity.screenID && $0.value.rect == identity.rect
+            && $0.value.placement == placement && $0.value.rect == identity.rect
+            && $0.value.pointerDisplay == identity.pointerDisplay
             && $0.value.title == identity.title
         })?.key ?? ref()
       next[token] = identity
@@ -148,7 +166,7 @@ extension Desktop {
       if placement.id != nil { onSpace = true }
       var hasFocus: Any = "unknown"
       var focus: WindowSnapshot.Focus?
-      if let focused, found.contains(focused) {
+      if let focused, focused.belongs(to: process.pid), found.contains(focused) {
         focus = .init(active: active, receiver: focused == w.ax)
         hasFocus = active && CFEqual(focused, w.ax)
       }
@@ -163,7 +181,12 @@ extension Desktop {
       ])
     }
     try validate()
-    guard app.isHidden == hidden, app.isActive == active else { throw Refusal.stale }
+    guard let final = try root.checkedRead(kAXWindowsAttribute) as? [AXUIElement],
+      try WindowSnapshot.membership(final) == membership,
+      focused == root.element(kAXFocusedWindowAttribute),
+      !authorizedDesktop || front == NSWorkspace.shared.frontmostApplication,
+      app.isHidden == hidden, app.isActive == active else { throw Refusal.stale }
+    try validate()
     guard !rows.isEmpty else { throw Refusal.unavailable }
     minimizedTargets = minimized
     windows = next
@@ -194,7 +217,8 @@ extension WindowIdentity {
       // by WindowRef.validate. Never extend the exception to an unknown peer.
       if CFEqual(peer, window.ax) { return true }
       if matchingScreen {
-        guard let other = peer.bounds, other != rect else { throw Refusal.ambiguous }
+        guard let other = peer.bounds, other.isFiniteRect, !other.isEmpty, other != rect
+        else { throw Refusal.ambiguous }
       }
       return try peer.checkedRead(kAXRoleAttribute, budget: budget) as? String == kAXWindowRole
         && peer.checkedRead(kAXSubroleAttribute, budget: budget) as? String

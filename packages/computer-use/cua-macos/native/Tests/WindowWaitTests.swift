@@ -93,6 +93,13 @@ final class WindowWaitTests: XCTestCase {
     XCTAssertTrue(windows.isEmpty)
     XCTAssertThrowsError(try WindowSnapshot.membership(["a", "a"]))
     XCTAssertThrowsError(try WindowSnapshot.membership(Array(0...128)))
+    let rect = CGRect(x: 0, y: 0, width: 300, height: 180)
+    let parked = WindowLayer(id: 7, pid: 1, bounds: rect, layer: 0, alpha: 1, onScreen: false)
+    XCTAssertThrowsError(try WindowSnapshot.checkRemoval([parked], pid: 1, id: nil, bounds: rect))
+    XCTAssertThrowsError(try WindowSnapshot.checkRemoval([parked], pid: 1, id: 7,
+      bounds: rect.offsetBy(dx: 500, dy: 0)))
+    XCTAssertNoThrow(try WindowSnapshot.checkRemoval([parked], pid: 2, id: nil, bounds: rect))
+    XCTAssertNoThrow(try WindowSnapshot.checkRemoval([], pid: 1, id: 7, bounds: rect))
   }
 
   func testRejectsMixedTargetsSourcesAndInvalidBudgets() {
@@ -105,6 +112,38 @@ final class WindowWaitTests: XCTestCase {
         "action": "wait", "condition": condition, "instance": "i", "target": "a",
         "after": "base", "timeoutMs": 100,
       ]))
+    }
+  }
+
+  func testStateWaitNeedsPositiveEvidenceOnTheSameWindow() throws {
+    let request = try WindowWait([
+      "action": "wait", "target": "w", "after": "s", "timeoutMs": 160, "condition": "state",
+    ])
+    let rect = CGRect(x: 12, y: 20, width: 260, height: 130)
+    let window = WindowLayer(id: 7, pid: 1, bounds: rect, layer: 0, alpha: 1)
+    let cover = WindowLayer(id: 9, pid: 2, bounds: rect, layer: 0, alpha: 1)
+    func place(_ layers: [WindowLayer], minimized: Bool = false) -> WindowPlacement {
+      WindowPlacement(hidden: false, minimized: minimized, pid: 1, bounds: rect,
+        index: 0, peers: [rect], layers: layers)
+    }
+    for state in ["unknown", "visible"] {
+      let before = WindowSnapshot.State(bounds: rect, visibility: state)
+      let start = ContinuousClock.now
+      var now = start
+      for returns in [false, true] {
+        now = start
+        let result = try request.run(baseline: before, check: {}, now: { now },
+          pause: { now += .milliseconds($0) }) { _ in
+          let layers = returns && now >= start + .milliseconds(80) ? [cover, window] : []
+          return try before.sample(place(layers), bounds: rect, expected: 7)
+        }
+        XCTAssertEqual(result["matched"] as? Bool, returns)
+        XCTAssertEqual(result["timedOut"] as? Bool, !returns)
+        XCTAssertEqual(now, start + .milliseconds(returns ? 80 : 160))
+      }
+      XCTAssertThrowsError(try before.sample(place([window]), bounds: rect, expected: 8))
+      XCTAssertEqual(try before.sample(place([], minimized: true), bounds: rect,
+        expected: 7).visibility, "minimized")
     }
   }
 
