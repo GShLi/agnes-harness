@@ -117,6 +117,13 @@ final class ActivityTracker {
     return lastHover.map { $0 + .milliseconds(500) <= now } ?? true
   }
 
+  static func checkAppAction() throws {
+    guard !CGEventSource.buttonState(.combinedSessionState, button: .left),
+      !CGEventSource.buttonState(.combinedSessionState, button: .right),
+      !CGEventSource.buttonState(.combinedSessionState, button: .center), idle
+    else { throw UserBusy() }
+  }
+
   static var idle: Bool {
     (types + [.mouseMoved, .leftMouseUp, .rightMouseUp, .otherMouseUp, .keyUp]).allSatisfy {
       let age = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0)
@@ -180,6 +187,8 @@ extension Desktop {
           try arbiter.check()
           if let plan {
             try arbiter.tracker.check(plan.observation.window, focusing: plan.way == "focus")
+          } else if let window, window.mechanism == .reopen, window.target == self.instance {
+            try ActivityTracker.checkAppAction()
           } else if let window, let identity = self.windows[window.target] {
             try arbiter.tracker.check(identity, focusing: true)
           } else {

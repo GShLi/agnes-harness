@@ -14,10 +14,15 @@ struct WindowPlan {
     let request = try p.object("request")
     let action = try request.string("action")
     guard ["show_window", "focus_app"].contains(action) else { return nil }
-    try request.fields(["action", "target"])
-    let target = try request.string("target")
+    let reopen = action == "show_window" && request["instance"] != nil
+    let key = reopen ? "instance" : "target"
+    try request.fields(["action", key])
+    let target = try request.string(key)
     let basis = try p.object("basis")
-    let expected: Object = [
+    // The instance token is minted once for this exact kernel start.
+    let expected: Object = reopen ? [
+      "kind": "instance", "instance": target, "startedAt": target, "desktopEpoch": 1,
+    ] : [
       "kind": "window",
       "rev": [
         "bindingId": target, "desktopEpoch": 1, "controlEpoch": epoch, "grantRevision": grant,
@@ -27,6 +32,7 @@ struct WindowPlan {
     ]
     try demand((basis as NSDictionary).isEqual(to: expected))
     let mechanism = try resolve(action, target)
+    guard reopen == (mechanism == .reopen) else { throw Refusal.forbidden }
     let id = ref()
     let version = ref()
     let plan = WindowPlan(
@@ -55,6 +61,7 @@ extension Desktop {
     windowPlans = windowPlans.filter { $0.value.deadline > .now }
     try demand(windowPlans.count < 32)
     windowPlans[prepared.id] = prepared.plan
+    if prepared.plan.mechanism == .reopen { return prepared.reply }
     return prepared.reply.merging(["capabilityRevision": capabilityEpoch.revision]) { _, next in next }
   }
 
@@ -89,6 +96,7 @@ extension Desktop {
 final class WindowAttempt {
   enum Dispatch { case notSent, pending, sent }
   var dispatch = Dispatch.notSent
+  var receiver: Bool?
   var focusChanged: Bool?
   var onCurrentSpace: Bool?
 }
@@ -104,6 +112,9 @@ extension WindowPlan {
         "target": target, "focusChanged": (attempt.focusChanged as Any?) ?? "unknown",
         "onCurrentSpace": (attempt.onCurrentSpace as Any?) ?? "unknown",
       ]
+      if mechanism.way == "restore" || mechanism.way == "focus" {
+        window["receiverFocused"] = (attempt.receiver as Any?) ?? "unknown"
+      }
       if next == "continue" {
         window["actualEffects"] = attempt.dispatch == .sent ? [action] : [String]()
       }
@@ -136,7 +147,7 @@ extension WindowPlan {
       try access.dispatch(lease, epoch: epoch, action: actionID, activity: activity) {
         try send(activity, attempt)
         guard attempt.dispatch == .sent, attempt.onCurrentSpace == true,
-          attempt.focusChanged == (mechanism != .restore)
+          attempt.focusChanged == (mechanism.way == "focus")
         else { throw Refusal.unconfirmed }
       }
       return receipt("OK", "sent", "confirmed", "continue")

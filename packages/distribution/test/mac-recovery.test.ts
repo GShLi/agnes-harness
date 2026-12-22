@@ -71,6 +71,48 @@ it('requires new handoff targets and observations after restoring the background
     })
 })
 
+it('binds reopen to one instance and refuses an unknown landing or a sibling receipt', async () => {
+  const { ports, resolve, close, signal, instance, call } = await twinWindows()
+  onTestFinished(close)
+  const request = { action: 'show_window', instance } as const
+  await expect(resolve({ ...request, instance: 'front' })).rejects.toThrow('STALE_TARGET')
+  const ctx = call()
+  const { basis, operationId, maxWay } = await ports.resolveTarget(ctx, request, signal)
+  expect(basis).toEqual({ kind: 'instance', instance, startedAt: instance, desktopEpoch: 1 })
+  expect(maxWay).toBe('restore')
+  const window = {
+    target: instance,
+    focusChanged: false,
+    receiverFocused: true,
+    onCurrentSpace: true,
+    actualEffects: ['show_window'],
+  } as const
+  const receipt = {
+    operationId,
+    actionId: 'reopen',
+    effectId: 'effect',
+    way: 'restore',
+    mechanism: 'kAEReopenApplication',
+    code: 'OK',
+    dispatch: 'sent',
+    effect: 'confirmed',
+    business: 'not_applicable',
+    cleanup: 'clear',
+    next: 'continue',
+    window,
+  } as const
+  for (const patch of [{ target: 'back' }, { focusChanged: true }, { onCurrentSpace: 'unknown' }] as const)
+    await expect(
+      ports.readback(ctx, request, { ...receipt, window: { ...window, ...patch } }, signal),
+    ).rejects.toThrow('STALE_REVIEW')
+  await expect(ports.readback(ctx, request, receipt, signal)).resolves.toMatchObject({
+    observationInvalidated: true,
+    focusChanged: false,
+    onCurrentSpace: true,
+  })
+  await expect(resolve(handoff('front'))).rejects.toThrow('STALE_TARGET')
+})
+
 vi.mock('@agnes/cua-macos', async (load) => ({
   ...(await load<typeof import('@agnes/cua-macos')>()),
   macDevelopmentDial: vi.fn(),

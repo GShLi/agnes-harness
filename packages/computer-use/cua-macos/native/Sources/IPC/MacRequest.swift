@@ -38,6 +38,10 @@ enum MacRequest {
       guard let value = r["ensureRunning"] as? NSNumber, CFGetTypeID(value) == CFBooleanGetTypeID(),
         value.boolValue == (method == "prepare")
       else { throw Refusal.forbidden }
+    case ("prepare", "launch_app"):
+      try fields(["action", "app", "newInstance", "interaction"])
+      guard let flag = r["newInstance"] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID(),
+        flag.boolValue else { throw Refusal.forbidden }
     case ("discover", "list_windows"): try fields(["action", "instance"])
     case ("observe", "capture"):
       let mode = try r.string("mode")
@@ -59,11 +63,12 @@ enum MacRequest {
         try demand(range.contains(try r.number(key)))
       }
     case ("observe", "wait"):
-      try fields(["action", "target", "after", "timeoutMs"], ["condition"])
-      try demand((1...5000).contains(try r.number("timeoutMs")))
-      if r["condition"] != nil { try demand(r["condition"] as? String == "tree") }
+      _ = try WindowWait(r)
+      try fields(Set(r.keys))
     case ("observe", "list_actions"), ("prepare", "invoke"): try fields(anchor)
     case ("observe", "get_action_schema"): try fields(anchor.union(["actionRef"]))
+    case ("prepare", "show_window") where r["instance"] != nil:
+      try fields(["action", "instance"])
     case ("prepare", "show_window"), ("prepare", "focus_app"): try fields(["action", "target"])
     case ("prepare", "perform_action"): try fields(anchor.union(["actionRef", "schemaRevision"]))
     case ("prepare", "set_value"):

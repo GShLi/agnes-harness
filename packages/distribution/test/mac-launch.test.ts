@@ -29,22 +29,39 @@ const hash = (value: string | Buffer) => createHash('sha256').update(value).dige
 
 // Real Desktop socket, signing, admission, grant and permit. The native peer
 // and OS effects are synthetic so these cases never touch another application.
-it
-  .skipIf(process.platform !== 'darwin')
-  .each(['running', 'launch', 'resume', 'cancel', 'lost', 'readback', 'stale'])(
-  'binds get_app to one approved selection (%s)',
+const scenarios = [
+  'running',
+  'launch',
+  'resume',
+  'cancel',
+  'cancelInstance',
+  'lost',
+  'readback',
+  'stale',
+  'instance',
+  'singleton',
+  'cold',
+  'declinedInstance',
+  'lostInstance',
+  'unsupported',
+]
+it.skipIf(process.platform !== 'darwin').each(scenarios)(
+  'binds launch to one approved selection (%s)',
   async (scenario) => {
     const home = mkdtempSync(join(tmpdir(), 'agh-launch-'))
     const { origin, id } = setup()
     const cards: string[] = []
+    const cancelling = scenario === 'cancel' || scenario === 'cancelInstance'
+    let launchCard: unknown
     const access = computerAccess(
       home,
       {},
       () => {},
       async (card: { reason?: string }) => {
         cards.push(card.reason ?? 'select')
+        if (card.reason === 'launch') launchCard = card
         expect(card).toMatchObject({ choices: [{ publisher: 'Fixture Signer' }] })
-        return { index: 0, term: card.reason ? (scenario === 'cancel' ? 'cancel' : 'once') : 'session' }
+        return { index: 0, term: card.reason ? (cancelling ? 'cancel' : 'once') : 'session' }
       },
       (session: string) => session === id.session,
     )
@@ -54,7 +71,16 @@ it
       rmSync(home, { recursive: true, force: true })
     })
     await expect.poll(() => existsSync(join(home, 'desktop-access.json'))).toBe(true)
-    let running = scenario === 'running'
+    const explicit = [
+      'instance',
+      'cancelInstance',
+      'singleton',
+      'cold',
+      'declinedInstance',
+      'lostInstance',
+      'unsupported',
+    ].includes(scenario)
+    let running = scenario === 'running' || (explicit && scenario !== 'cold')
     let launches = 0
     let app = ''
     vi.mocked(macDevelopmentDial).mockImplementation((install, target) => async (_, signal) => {
@@ -62,6 +88,7 @@ it
       const [pipe, peer] = duplexPair()
       const offer = JSON.stringify({
         protocol: 3,
+        newInstance: true,
         resume: scenario === 'resume' || undefined,
         challenge: hash(randomUUID()),
         apps: [
@@ -108,7 +135,7 @@ it
       )
       await (await pending)()
       app = randomUUID()
-      const approval = running ? undefined : once(peer, 'data')
+      const approval = running && (!explicit || scenario === 'unsupported') ? undefined : once(peer, 'data')
       const { helper } = syntheticDesktop()
       let signedPlan = false
       helper.probe = async () => {
@@ -123,6 +150,24 @@ it
         } as const
         return [
           { ...common, action: 'find_apps' },
+          {
+            ...common,
+            action: 'launch_app',
+            ...(scenario === 'unsupported'
+              ? {
+                  canRequest: false,
+                  canExecute: false,
+                  status: 'unavailable' as const,
+                  reason: 'UNAVAILABLE',
+                }
+              : signedPlan
+                ? {}
+                : {
+                    canExecute: false,
+                    status: 'requires_user' as const,
+                    reason: 'LAUNCH_APPROVAL_REQUIRED',
+                  }),
+          },
           { ...common, action: 'get_app', ensureRunning: false },
           {
             ...common,
@@ -140,14 +185,26 @@ it
         expect(request).toEqual({ action: 'get_app', app, ensureRunning: false, interaction: 'background' })
         if (scenario === 'stale' || (launches && scenario === 'readback')) throw Error('STALE_TARGET')
         if (!running) throw Error('NOT_RUNNING')
-        return { data: { instance: 'instance', started: false, needsWindow: true } }
+        return {
+          data: {
+            instance: scenario === 'instance' && !launches ? 'previous' : 'instance',
+            started: false,
+            needsWindow: true,
+          },
+        }
       }
       helper.prepare = async (op) => {
         expect(op.basis).toEqual({ kind: 'installation', identity: app, catalogRevision: 1 })
         if (!approval) throw Error('No launch approval expected')
         const signed = JSON.parse(String((await approval)[0]))
         expect(signed).toMatchObject({ launch: true, operation: op.operationId })
-        await redeem('agh-desktop-launch-v3|' + selection.signature + '|' + op.operationId, signed.signature)
+        await redeem(
+          (explicit ? 'agh-desktop-instance-v1|' : 'agh-desktop-launch-v3|') +
+            selection.signature +
+            '|' +
+            op.operationId,
+          signed.signature,
+        )
         signedPlan = true
         return {
           planId: randomUUID(),
@@ -157,7 +214,7 @@ it
           way: 'background',
           mechanism: 'NSWorkspace',
           capabilityRevision: 1,
-          effects: ['get_app'],
+          effects: [explicit ? 'launch_app' : 'get_app'],
           targetDigest: op.targetDigest,
           argumentDigest: op.argumentDigest,
           expiresInMs: 10000,
@@ -167,15 +224,15 @@ it
         expect(install.consume(lease, op)).toBe(true)
         expect(install.consume(lease, op)).toBe(false)
         launches++
-        if (scenario === 'lost') throw Error('CONTROL_LOST')
+        if (scenario === 'lost' || scenario === 'lostInstance') throw Error('CONTROL_LOST')
         running = true
         return {
-          code: 'OK',
-          dispatch: 'sent',
-          effect: 'confirmed',
+          code: scenario === 'declinedInstance' ? 'UNSUPPORTED' : 'OK',
+          dispatch: scenario === 'declinedInstance' ? 'may_have_sent' : 'sent',
+          effect: scenario === 'declinedInstance' ? 'unknown' : 'confirmed',
           cleanup: 'clear',
           business: 'not_applicable',
-          next: 'continue',
+          next: scenario === 'declinedInstance' ? 'verify' : 'continue',
           actionId: op.actionId,
           effectId: op.effectId,
           operationId: op.operationId,
@@ -231,18 +288,32 @@ it
       expect(await run({ ...get, ensureRunning: false })).toMatchObject({ ok: false, code: 'NOT_RUNNING' })
     expect(launches).toBe(0)
     expect(cards).toEqual(['select'])
-    const result = await run(get)
-    if (scenario === 'stale' || scenario === 'cancel') {
-      expect(result).toMatchObject({ kind: 'deny', code: scenario === 'cancel' ? 'DENIED' : 'STALE_TARGET' })
+    const result = await run(
+      explicit ? { action: 'launch_app', app, interaction: 'background', newInstance: true } : get,
+    )
+    if (scenario === 'unsupported') {
+      expect(result).toMatchObject({ kind: 'deny', code: 'UNSUPPORTED' })
       expect(launches).toBe(0)
-    } else if (scenario === 'lost' || scenario === 'readback') {
+    } else if (scenario === 'stale' || cancelling) {
+      expect(result).toMatchObject({ kind: 'deny', code: cancelling ? 'DENIED' : 'STALE_TARGET' })
+      expect(launches).toBe(0)
+    } else if (['lost', 'lostInstance', 'readback', 'singleton', 'declinedInstance'].includes(scenario)) {
       expect(result).toMatchObject({
         ok: false,
         phase: 'write',
-        code: scenario === 'lost' ? 'UNKNOWN_OUTCOME' : 'READBACK_FAILED',
+        code:
+          scenario === 'declinedInstance'
+            ? 'UNSUPPORTED'
+            : scenario.startsWith('lost')
+              ? 'UNKNOWN_OUTCOME'
+              : 'READBACK_FAILED',
         next: 'verify',
       })
       expect(await run(find)).toMatchObject({ ok: true, phase: 'read' })
+      if (explicit)
+        expect(
+          await run({ action: 'launch_app', app, interaction: 'background', newInstance: true }),
+        ).toMatchObject({ kind: 'deny', code: 'VERIFY_REQUIRED' })
       if (scenario === 'lost')
         expect(await run({ ...get, app })).toMatchObject({ kind: 'deny', code: 'VERIFY_REQUIRED' })
       expect(launches).toBe(1)
@@ -252,15 +323,19 @@ it
         phase: scenario === 'running' ? 'read' : 'write',
         data: {
           instance: 'instance',
-          started: scenario === 'launch' || scenario === 'resume',
+          started: explicit || scenario === 'launch' || scenario === 'resume',
           needsWindow: true,
         },
       })
       expect(await run(get)).toMatchObject({ phase: 'read', data: { started: false } })
       expect(launches).toBe(scenario === 'running' ? 0 : 1)
     }
+    if (launchCard) {
+      if (explicit) expect(launchCard).toMatchObject({ newInstance: true })
+      else expect(launchCard).not.toHaveProperty('newInstance')
+    }
     expect(cards.filter((reason) => reason === 'launch')).toHaveLength(
-      ['running', 'stale'].includes(scenario) ? 0 : 1,
+      ['running', 'stale', 'unsupported'].includes(scenario) ? 0 : 1,
     )
   },
 )

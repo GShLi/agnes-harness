@@ -163,6 +163,7 @@ struct Observation {
   let complete: Bool
   var submission: Submission?
   var visual: FrameBinding?
+  var windowBaseline: WindowSnapshot?
   var allowsPaste = false
   var rev: Object {
     var result: Object = revision
