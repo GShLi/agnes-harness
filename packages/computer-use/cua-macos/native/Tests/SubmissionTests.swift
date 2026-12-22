@@ -1,10 +1,49 @@
-#if DEBUG
-  import AppKit
-  import XCTest
+import AppKit
+import XCTest
 
-  @testable import DesktopRuntime
+@testable import DesktopRuntime
 
-  final class SubmissionTests: XCTestCase {
+final class SubmissionTests: XCTestCase {
+  func testUnboundFieldsAndDuplicateKeysCannotDisappearDuringDecode() throws {
+    let message = ReceiverState.Message(
+      nonce: UUID().uuidString, account: "actor", recipient: "id", recipientKind: "person",
+      content: "hello", contentRevision: 3, attachments: 0)
+    let state = ReceiverState(message: message, sequence: 1, status: "accepted")
+    let bytes = try JSONEncoder().encode(state)
+    XCTAssertEqual(ReceiverState.read(bytes.base64EncodedString()), state)
+    var row = try Wire.object(bytes)
+    for extra in ["quote", "mentions", "recipients", "preedit"] {
+      var fields = try row.object("message")
+      fields[extra] = ["other"]
+      row["message"] = fields
+      XCTAssertNil(
+        ReceiverState.read(try JSONSerialization.data(withJSONObject: row).base64EncodedString()))
+    }
+    let duplicate = Data("{\"status\":\"accepted\",".utf8) + bytes.dropFirst()
+    XCTAssertNil(ReceiverState.read(duplicate.base64EncodedString()))
+  }
+
+  func testByteExactReadbackAndMonotonicRevision() throws {
+    func state(_ content: String, _ version: Int, _ sequence: Int, _ status: String)
+      -> ReceiverState
+    {
+      let message = ReceiverState.Message(
+        nonce: "one", account: "actor", recipient: "id", recipientKind: "group",
+        content: content, contentRevision: version, attachments: 0)
+      return ReceiverState(message: message, sequence: sequence, status: status)
+    }
+    let draft = state("é", 2, 10, "draft")
+    XCTAssertEqual(try state("é", 2, 11, "accepted").proof(after: draft), "accepted")
+    XCTAssertEqual(try state("é", 2, 11, "local_echo").proof(after: draft), "local_echo")
+    for other in [
+      state("e\u{301}", 2, 11, "accepted"), state("é", 4, 11, "accepted"),
+      state("é", 2, 10, "accepted"), state("é", 2, 12, "accepted"),
+      state("é", 2, 11, "pending"),
+    ] {
+      XCTAssertThrowsError(try other.proof(after: draft))
+    }
+  }
+  #if DEBUG
     func testIsolatedButtonDeliversOnceAndDistinguishesLocalEcho() throws {
       XCTAssertTrue(Thread.isMainThread)
       _ = NSApplication.shared
@@ -29,5 +68,5 @@
         XCTAssertEqual(receiver.deliveries, 1)
       }
     }
-  }
-#endif
+  #endif
+}

@@ -1,10 +1,18 @@
 import { randomBytes } from 'node:crypto'
 import { isDeepStrictEqual as equal } from 'node:util'
 import type { ActionReviewPort } from '@agnes/core'
-import type { Basis, Call, Connection, Lease, ReadResult, SubmissionDraft } from '@agnes/cua-contract'
+import type {
+  Basis,
+  Call,
+  Connection,
+  Lease,
+  ReadResult,
+  Request,
+  SubmissionDraft,
+} from '@agnes/cua-contract'
 import { assertReadResult } from '@agnes/cua-contract/wire'
 import type { desktopApproval } from './desktop-approval.js'
-import { submissionIntent } from './mac-input.js'
+import { submissionIntent, submissionRequest } from './mac-input.js'
 import { createMacSubmission } from './mac-submission.js'
 
 // A private attachment to a complete authenticated AX observation. Neither
@@ -15,14 +23,25 @@ export function macOutbox(
   identity: () => string | undefined,
   current: () => boolean,
   readable: () => boolean,
+  ownedSample: boolean,
 ) {
-  type Snapshot = { observation: string; draft: SubmissionDraft; app: string }
+  type Snapshot = { observation: string; draft: SubmissionDraft; app: string; seq: number; lease: Lease }
   const snapshots = new Map<string, Snapshot>()
-  let intent: { id: string; value: ReturnType<typeof submissionIntent> } | undefined
+  let intent: { id: string; seq: number; value: ReturnType<typeof submissionIntent> } | undefined
   function find(basis: Basis) {
     if (basis.kind !== 'observation') return
     const row = snapshots.get(basis.rev.bindingId)
-    if (row?.observation === basis.observation) return row
+    if (row?.observation === basis.observation && equal(row.lease, lane())) return row
+  }
+  function sampleDraft(row: Snapshot) {
+    return {
+      ...row.draft,
+      kind: 'outward' as const,
+      appIdentity: row.app,
+      unique: true,
+      plainTextOnly: true,
+      complete: true,
+    }
   }
   const gate = createMacSubmission({
     key: randomBytes(32),
@@ -38,24 +57,20 @@ export function macOutbox(
       // Other actions still need an exact match to the native plan effects.
       return !(
         intent?.id === call.toolUseId &&
-        intent.value &&
         ['invoke', 'click', 'drag', 'perform_action', 'key', 'paste', 'type', 'set_value'].includes(
           request.action,
         )
       )
     },
     expected: (call) => (intent?.id === call.toolUseId ? intent.value : undefined),
-    async inspect(_, basis) {
+    async inspect(call, basis) {
       const row = find(basis)
-      if (row?.draft.attachments !== 0 || !row.draft.nonce) return { kind: 'unknown' }
-      return {
-        ...row.draft,
-        kind: 'outward',
-        appIdentity: row.app,
-        unique: true,
-        plainTextOnly: true,
-        complete: true,
-      }
+      if (!row || intent?.id !== call.toolUseId || row.seq !== intent.seq || !readable())
+        return { kind: 'unknown' }
+      // Only the owned, immutable sample has these invariants by construction.
+      // A production observer must establish each fact independently.
+      if (!ownedSample || row.draft.attachments !== 0 || !row.draft.nonce) return { kind: 'unknown' }
+      return sampleDraft(row)
     },
     async readInbox(call, basis, signal, commit) {
       const row = find(basis)
@@ -94,7 +109,7 @@ export function macOutbox(
       if (!raw.privateRecord || find(basis) !== row || !current() || !readable()) return []
       const { actionId, effectId, operationId, seq, proof, mayStillSend, ...draft } = raw.privateRecord
       if (!equal(draft, row.draft)) return []
-      return [{ ...draft, actionId, effectId, operationId, seq, proof, mayStillSend }]
+      return [{ ...sampleDraft(row), actionId, effectId, operationId, seq, proof, mayStillSend }]
     },
   })
   let presented: { id: string; reviewId: string } | undefined
@@ -126,19 +141,39 @@ export function macOutbox(
     ...gate,
     presenter,
     matches: (id: string, reviewId: string) => presented?.id === id && presented.reviewId === reviewId,
-    prepare(id: string, source: Parameters<typeof submissionIntent>[0]) {
-      intent = { id, value: submissionIntent(source) }
+    prepare(id: string, source: Parameters<typeof submissionIntent>[0], request: Request) {
+      intent = undefined
+      if (!source || !submissionRequest(source)) return true
+      // Discovery and handoff can continue. Reselecting an application does
+      // not prove login. Do not collect a tree or pixels for an unverified send.
+      if (
+        !ownedSample &&
+        !(request.action === 'get_app' && !request.ensureRunning) &&
+        !['list_apps', 'find_apps', 'list_windows', 'handoff', 'capabilities'].includes(request.action)
+      )
+        return false
+      if (!Number.isSafeInteger(source.seq) || source.seq <= 0) return false
+      intent = { id, seq: source.seq, value: submissionIntent(source) }
+      return true
     },
-    observe(raw: ReadResult) {
+    validate(raw: ReadResult) {
+      // privateSubmission is a sample-only format. Reject it before bindings
+      // can publish the tree or retain a usable observation on other routes.
+      if (raw.privateRecord || (raw.privateSubmission && !ownedSample)) throw Error('UNVERIFIED')
+    },
+    observe(id: string, raw: ReadResult) {
       const data = raw.data
       if ('windows' in data) snapshots.clear()
       if (!('mode' in data)) return
       snapshots.delete(data.target)
       if (!raw.privateSubmission) return
       const app = identity()
-      if (!app || data.mode !== 'ax') throw Error('STALE_TARGET')
+      const lease = lane()
+      if (!ownedSample || !app || !lease || data.mode !== 'ax') throw Error('STALE_TARGET')
       snapshots.set(data.target, {
         app,
+        lease: structuredClone(lease),
+        seq: intent?.id === id && intent.value ? intent.seq : 0,
         observation: data.observation,
         draft: structuredClone(raw.privateSubmission),
       })
