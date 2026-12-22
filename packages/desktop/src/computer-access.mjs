@@ -63,6 +63,9 @@ export function computerAccess(home, storage, settings, ask, visible, changed = 
   }
   const cancelled = new Set()
   const connections = new Set()
+  // Main-process navigation events retire a view even if the URL switches
+  // back between two Host requests. Ordinary application grants are separate.
+  const handoffViews = new Map()
   // One active debug sample only. No persistent grant or permission change.
   let sample
   function read() {
@@ -91,6 +94,7 @@ export function computerAccess(home, storage, settings, ask, visible, changed = 
   function stop() {
     generation++
     views.clear()
+    handoffViews.clear()
     retiredChats.clear()
     sample?.preview.clear()
     sample = undefined
@@ -370,6 +374,7 @@ export function computerAccess(home, storage, settings, ask, visible, changed = 
       const lifetime = new AbortController()
       client.on('error', () => client.destroy())
       client.on('close', () => {
+        handoffViews.delete(client)
         connections.delete(client)
         lifetime.abort()
       })
@@ -426,6 +431,27 @@ export function computerAccess(home, storage, settings, ask, visible, changed = 
               return
             }
             if (phase === 'live') {
+              if (Object.hasOwn(req, 'handoffCheck')) {
+                const view = handoffViews.get(client)
+                const nonce = req.handoffCheck
+                check(
+                  view &&
+                    Object.keys(req).length === 1 &&
+                    typeof nonce === 'string' &&
+                    /^[a-f0-9]{32}$/.test(nonce),
+                )
+                phase = 'checking'
+                view.watching = true
+                const current = () =>
+                  !client.destroyed &&
+                  view.generation === generation &&
+                  handoffViews.get(client) === view &&
+                  visible(view.session, true)
+                check(current() && (await enabled()) && current())
+                phase = 'live'
+                client.write(`${JSON.stringify({ handoffCheck: nonce })}\n`)
+                return
+              }
               if (req.reason === 'launch') {
                 phase = 'launch'
                 const result = await openOnce(req.operation)
@@ -529,6 +555,7 @@ export function computerAccess(home, storage, settings, ask, visible, changed = 
             client.write(JSON.stringify({ challenge }) + '\n')
             return
           }
+          handoffViews.set(client, { session: req.session, generation, watching: false })
           const result = await authorize(req, lifetime.signal)
           if (result.error) {
             client.end(JSON.stringify(result) + '\n')
@@ -576,6 +603,13 @@ export function computerAccess(home, storage, settings, ask, visible, changed = 
     settings,
     authorize,
     listen,
+    viewChanged(session) {
+      for (const [client, view] of handoffViews) {
+        if (session && view.session === session) continue
+        handoffViews.delete(client)
+        if (view.watching) client.destroy()
+      }
+    },
     // Sent by Electron on the wire only. The page cannot choose the chat or read this proof.
     viewerProof(session, selection) {
       check(

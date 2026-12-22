@@ -5,6 +5,7 @@ import { createRuntime } from '@agnes/cua'
 import { syntheticCall as call, proof, syntheticDesktop } from '@agnes/cua-testkit'
 import { expect, it, onTestFinished } from 'vitest'
 import { createMacHandoffs } from './mac-handoff.js'
+import { controlHandoff, type HandoffViewer, viewerChoice } from './mac-handoff-control.js'
 
 const signal = new AbortController().signal
 async function fixture() {
@@ -95,4 +96,121 @@ it('rejects injected login data, stale grants and aborted parks', async () => {
   grant.revision = 0
   await expect(store.park(call, h, signal)).rejects.toThrow()
   await expect(store.loadHandoff(call, h.id)).rejects.toThrow()
+})
+
+it('extends only the live snapshot, fences the old deadline and cannot revive expiry', async () => {
+  const { id, grant, store, open } = await fixture()
+  const h = await store.loadHandoff(call, id)
+  expect(() => store.extend(call, { ...h, expiresAt: new Date(grant.now).toISOString() })).toThrow()
+  const updated = store.extend(call, h)
+  expect(updated.revision).toBe(2)
+  expect(Date.parse(updated.expiresAt) - Date.parse(h.expiresAt)).toBe(1800000)
+  expect(() => open().extend(call, h)).toThrow()
+  grant.now = Date.parse(h.expiresAt)
+  expect((await open().loadHandoff(call, id)).state).toBe('waiting_for_user')
+  grant.now = Date.parse(updated.expiresAt)
+  expect(store.extend(call, updated)).toMatchObject({ state: 'expired', revision: 3, cancelEpoch: 1 })
+  expect((await open().loadHandoff(call, id)).state).toBe('expired')
+})
+
+it('stops a claimed read on concurrent pause and rejects the old control epoch', async () => {
+  const { id, store, open } = await fixture()
+  const other = open()
+  const resolve = store.resolver(call, async (h, abort, current) => {
+    await other.advance(call, id, h.revision, h.cancelEpoch, 'paused')
+    expect(abort.aborted).toBe(true)
+    expect(await current()).toBe(false)
+  })
+  expect(await resolve(id, 1, 'continue', signal)).toEqual({ revision: 3, state: 'paused' })
+  expect(await resolve(id, 3, 'continue', signal)).toEqual({ revision: 3, state: 'paused' })
+})
+
+it('scopes a live viewer to one tool and allows exactly one response per revision', async () => {
+  const { store, id } = await fixture()
+  type Source = Parameters<HandoffViewer>[1]
+  const shown: Source[] = []
+  let active = true
+  const choose = viewerChoice(
+    (scope, source) => {
+      expect(scope).toMatchObject({ actor: call.actor, session: call.session, toolUseId: 'tool', org: 'org' })
+      shown.push(source)
+      return { lifetime: signal, current: () => active, dispose() {} }
+    },
+    'org',
+    'tool',
+  )
+  let checks = 0
+  const control = {
+    choose,
+    confirm: async () => true,
+    recheck: async () => {
+      checks++
+      return 'reselect' as const
+    },
+  }
+  const done = controlHandoff(store, call, id, control, signal)
+  async function shownAt(index: number) {
+    await expect.poll(() => shown.length).toBe(index + 1)
+    const source = shown[index]
+    if (!source) throw Error('missing viewer')
+    return source
+  }
+  const first = await shownAt(0)
+  await expect(first.request(2, 'cancel')).rejects.toThrow()
+  await expect(first.request(1, 'continue')).rejects.toThrow()
+  active = false
+  await expect(first.request(1, 'recheck')).rejects.toThrow()
+  active = true
+  await first.request(1, 'pause')
+  const second = await shownAt(1)
+  expect(first.revoked.aborted).toBe(true)
+  await expect(first.request(1, 'cancel')).rejects.toThrow()
+  await second.request(2, 'continue')
+  await expect(second.request(2, 'continue')).rejects.toThrow()
+  expect(await done).toEqual({ state: 'paused', next: 'reselect' })
+  expect(await controlHandoff(store, call, id, control, signal)).toEqual({ state: 'paused', next: 'stop' })
+  expect(checks).toBe(1)
+})
+
+it('never probes after a cancellation commits while Desktop confirmation is pending', async () => {
+  const { store, id, open } = await fixture()
+  let observed = false
+  const result = await controlHandoff(
+    store,
+    call,
+    id,
+    {
+      choose: async () => 'recheck',
+      confirm: async () => {
+        await open().advance(call, id, 2, call.cancelEpoch, 'cancelled')
+        return true
+      },
+      recheck: async () => {
+        observed = true
+        return 'reselect'
+      },
+    },
+    signal,
+  )
+  expect(result).toEqual({ state: 'cancelled', next: 'stop' })
+  expect(observed).toBe(false)
+})
+
+it('discards a late notification when a viewer leaves the session', async () => {
+  const { store, id } = await fixture()
+  const life = new AbortController()
+  const h = await store.loadHandoff(call, id)
+  let response: Parameters<HandoffViewer>[1] | undefined
+  const choose = viewerChoice(
+    (_, source) => {
+      response = source
+      return { lifetime: life.signal, current: () => true, dispose() {} }
+    },
+    'org',
+    'tool',
+  )
+  const waiting = choose(h, signal)
+  life.abort()
+  expect(await waiting).toBe('cancel')
+  await expect(response?.request(1, 'recheck')).rejects.toThrow()
 })

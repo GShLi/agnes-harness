@@ -68,6 +68,26 @@ it('keeps an application decision inactive until native readiness and revokes on
   expect(approval.current()).toBe(false)
 })
 
+it.each(['legacy', 'replay'])(
+  'rejects a %s handoff acknowledgement on the original channel',
+  async (kind) => {
+    const { approval, desktop, offer } = bridge()
+    const ready = await offer(3)
+    desktop.once('data', () => desktop.write('{"live":true}\n'))
+    await ready()
+    const signal = AbortSignal.timeout(2000)
+    let prior = ''
+    desktop.once('data', (request) => {
+      prior = String(request)
+      desktop.write(prior)
+    })
+    expect(await approval.handoffCurrent(signal)).toBe(true)
+    desktop.once('data', () => desktop.write(kind === 'legacy' ? '{"live":true}\n' : prior))
+    expect(await approval.handoffCurrent(signal)).toBe(false)
+    expect(approval.current()).toBe(false)
+  },
+)
+
 it('rejects outdated helpers and decisions for a different endpoint', async () => {
   const { approval, offer } = bridge()
   await expect(offer(2)).rejects.toThrow('DESKTOP_UPDATE_REQUIRED')
