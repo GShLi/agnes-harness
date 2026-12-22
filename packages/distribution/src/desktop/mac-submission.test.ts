@@ -3,7 +3,7 @@ import { createRuntime } from '@agnes/cua'
 import { parseMacRequest } from '@agnes/cua/tool'
 import type { Call } from '@agnes/cua-contract'
 import { proof, syntheticCall, syntheticDesktop } from '@agnes/cua-testkit'
-import { expect, it, onTestFinished } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
 import { createMacSubmission, type MacDraft, type MacInboxEntry } from './mac-submission.js'
 
 const signal = new AbortController().signal
@@ -46,6 +46,7 @@ function fixture(
     draft,
     active: true,
     reads: 0,
+    onRead: undefined as ((abort: AbortSignal) => Promise<void>) | undefined,
     inbox: [] as MacInboxEntry[],
     revokeDuringRead: false,
     deliver: false,
@@ -63,8 +64,9 @@ function fixture(
       contentRevision: 2,
     }),
     inspect: async () => host.draft,
-    readInbox: async () => {
+    readInbox: async (_, __, abort) => {
       host.reads++
+      await host.onRead?.(abort)
       if (host.revokeDuringRead) host.active = false
       if (host.narrowDuringRead && state.grant.access === 'granted')
         state.grant = { ...state.grant, scope: { ...state.grant.scope, readModes: [] } }
@@ -285,8 +287,19 @@ it.each([
   expect(state.accepted).toEqual([])
 })
 
+const other = { ...accepted, actionId: 'a2', operationId: 'o2', effectId: 'e2' }
 it.each([
   ['absent', [], 'unverified'],
+  ['same text in history', [{ ...other, nonce: 'prior', seq: 23 }], 'unverified'],
+  ['independent history', [{ ...other, nonce: 'prior', seq: 23 }, accepted], 'confirmed'],
+  ['before baseline', [{ ...accepted, seq: 24 }], 'unverified'],
+  ['duplicate', [accepted, accepted], 'unverified'],
+  ['conflicting status', [accepted, { ...accepted, proof: 'final_rejection' }], 'unverified'],
+  ['reused nonce', [accepted, other], 'unverified'],
+  ['other action', [{ ...accepted, actionId: 'other' }], 'unverified'],
+  ['other effect', [{ ...accepted, effectId: 'other' }], 'unverified'],
+  ['other recipient kind', [{ ...accepted, recipientKind: 'group' }], 'unverified'],
+  ['other app', [{ ...accepted, appIdentity: 'other' }], 'unverified'],
   ['historical', [{ ...accepted, seq: 25 }], 'unverified'],
   ['ambiguous', [accepted, { ...accepted, seq: 27 }], 'unverified'],
   ['other operation', [{ ...accepted, operationId: 'other' }], 'unverified'],
@@ -306,8 +319,71 @@ it.each([
   const { commit } = await prepare()
   host.inbox = [...inbox]
   expect(await service.invokeOnce(call, commit, signal)).toMatchObject({ receipt: { business } })
+  expect(host.reads).toBe(1)
   expect(state.accepted).toEqual(['operation'])
 })
+
+it('does not start a lookup when execution has exhausted the original budget', async () => {
+  vi.useFakeTimers()
+  onTestFinished(() => {
+    vi.useRealTimers()
+  })
+  const { host, helper, service, prepare, state, call } = fixture()
+  const { commit } = await prepare()
+  const execute = helper.execute
+  helper.execute = async (...args) => {
+    const receipt = await execute(...args)
+    vi.advanceTimersByTime(5001)
+    return { ...receipt, business: 'confirmed' }
+  }
+  host.inbox = [accepted]
+  expect(await service.invokeOnce(call, commit, signal)).toMatchObject({
+    receipt: { business: 'unverified', next: 'verify' },
+  })
+  expect(host.reads).toBe(0)
+  expect(state.accepted).toEqual(['operation'])
+})
+
+it.each(['within budget', 'expired', 'cancelled'] as const)(
+  'isolates delayed original-action evidence (%s)',
+  async (scenario) => {
+    vi.useFakeTimers()
+    onTestFinished(() => {
+      vi.useRealTimers()
+    })
+    const { host, call, service, prepare, state } = fixture()
+    const { commit } = await prepare()
+    const controller = new AbortController()
+    let respond!: () => void
+    const started = new Promise<AbortSignal>((resolve) => {
+      host.onRead = (abort) => {
+        resolve(abort)
+        return new Promise<void>((finish) => {
+          respond = finish
+        })
+      }
+    })
+    const result = service.invokeOnce(call, commit, controller.signal)
+    const readSignal = await started
+    if (scenario === 'cancelled') controller.abort()
+    await vi.advanceTimersByTimeAsync(scenario === 'expired' ? 5001 : 100)
+    const valid = scenario === 'within budget'
+    // A non-cooperative observer has not finished when the call times out.
+    if (!valid)
+      expect(await Promise.race([result, Promise.resolve(null)])).toMatchObject({
+        receipt: { business: 'unverified' },
+      })
+    host.inbox = [accepted]
+    respond()
+    expect(await result).toMatchObject({
+      receipt: { actionId: commit.actionId, business: valid ? 'confirmed' : 'unverified' },
+    })
+    expect(readSignal.aborted).toBe(!valid)
+    await expect(service.invokeOnce(call, commit, signal)).rejects.toThrow()
+    expect(host.reads).toBe(1)
+    expect(state.accepted).toEqual(['operation'])
+  },
+)
 
 it.each(['lost', 'revoked', 'narrowed'] as const)(
   'never resubmits on %s receipt even with another prepared plan',
@@ -323,6 +399,7 @@ it.each(['lost', 'revoked', 'narrowed'] as const)(
       ok: false,
       receipt: { business: 'unverified' },
     })
+    expect(host.reads).toBe(state.lost ? 0 : 1)
     host.active = true
     const retry = service.invokeOnce(call, other.commit, signal)
     if (state.lost) await expect(retry).rejects.toThrow('STALE_REVIEW')
