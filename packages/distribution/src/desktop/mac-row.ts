@@ -742,7 +742,9 @@ async function connect(scope: Scope, signal: AbortSignal) {
       takeImage: vision.takeImage,
       parked: () => !!parking,
       async handoff(key: string, toolUseId: string, signal: AbortSignal) {
-        check(desktop)
+        const target = queries.get(toolUseId)?.target
+        check(desktop && lane && app && target)
+        const retired = { lease: lane, app, target }
         const db = store()
         bindings.close()
         outbox.clear()
@@ -751,6 +753,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
         queries.clear()
         vision.clearImage()
         parking = parkMacSession(db, owner, key, AbortSignal.any([signal, parked.signal]), {
+          retired,
           exited,
           viewer: scope.viewer === 'session' ? desktop.handoffViewer : scope.viewer,
           toolUseId,

@@ -50,6 +50,25 @@ it
     'continue',
     'recheck',
     'changed',
+    'namesakes',
+    'namesakes-group',
+    'same-label-group',
+    'off-space',
+    'geometry-change',
+    'unknown-running',
+    'account-switch',
+    'untrusted-login',
+    'old-lease',
+    'old-connection',
+    'old-epoch',
+    'expired-lease',
+    'old-app',
+    'old-window',
+    'weak-app',
+    'hidden-window',
+    'replayed-snapshot',
+    'replaced-window',
+    'revoke-on-recheck',
     'disable',
     'revoke',
     'stop-after-discovery',
@@ -193,6 +212,13 @@ it
     channel.destroy()
     await (await paired)()
     const { helper } = syntheticDesktop()
+    helper.open = async (call) => ({
+      id: `lease${scenario === 'old-lease' ? 1 : n}`,
+      connection: `connection${scenario === 'old-connection' ? 1 : n}`,
+      epoch: n === 2 && scenario === 'old-epoch' ? call.cancelEpoch - 1 : call.cancelEpoch,
+      ttlMs: n === 2 && scenario === 'expired-lease' ? 0 : 15000,
+    })
+    let snapshots = 0
     helper.probe = async () => {
       const base = {
         backend: 'macos',
@@ -209,7 +235,7 @@ it
         { ...base, action: 'list_windows' },
       ]
     }
-    const app = `app${n}`,
+    const app = `app${scenario === 'old-app' ? 1 : n}`,
       instance = `instance${n}`
     function duringRead(action: string) {
       if (n === 2 && action === 'list_apps') {
@@ -229,30 +255,64 @@ it
       if (n === 2 && scenario === 'switch-after-instance' && action === 'get_app') visible = false
       if (n === 2 && scenario === 'switch-after-windows' && action === 'list_windows') visible = false
     }
-    helper.read = async ({ request }) => {
+    helper.read = async ({ request, lease, grantRevision }) => {
       trace.push(request.action)
+      if (n === 2) {
+        expect(install.allowedActions).toEqual(['list_apps', 'get_app', 'list_windows'])
+        expect(install.grantCurrent(lease, grantRevision)).toBe(true)
+        expect(install.grantCurrent({ ...lease, id: 'lease1' }, grantRevision)).toBe(false)
+      }
       duringRead(request.action)
       if (scenario === 'stop-after-discovery' && n === 2) enabled = false
       if (request.action === 'find_apps' || request.action === 'list_apps')
-        return { data: { apps: [{ app, label: 'Editor', running: true, identityStrength: 'strong' }] } }
-      if (request.action === 'get_app' && request.app === app && !request.ensureRunning)
-        return { data: { instance, started: false, needsWindow: false } }
-      if (request.action === 'list_windows' && request.instance === instance)
         return {
           data: {
-            snapshot: `s${n}`,
-            windows: [
+            apps: [
               {
-                target: `window${n}`,
-                label: scenario === 'changed' && n === 2 ? 'Other account, edited draft' : 'OTP-private',
-                visibility: 'visible',
-                onCurrentSpace: true,
-                focused: true,
-                geometryRevision: 1,
+                app,
+                label: 'Editor',
+                running: n === 2 && scenario === 'unknown-running' ? 'unknown' : true,
+                identityStrength: n === 2 && scenario === 'weak-app' ? 'weak' : 'strong',
               },
             ],
           },
         }
+      if (request.action === 'get_app' && request.app === app && !request.ensureRunning)
+        return { data: { instance, started: false, needsWindow: false } }
+      if (request.action === 'list_windows' && request.instance === instance) {
+        snapshots++
+        const repeat = snapshots === 2
+        if (repeat && scenario === 'revoke-on-recheck') access.stop()
+        const window = {
+          target:
+            scenario === 'old-window'
+              ? 'window1'
+              : repeat && scenario === 'replaced-window'
+                ? 'replacement'
+                : `window${n}`,
+          label: scenario === 'changed' && n === 2 ? 'Other account, edited draft' : 'OTP-private',
+          visibility: n === 2 && scenario === 'hidden-window' ? 'hidden' : 'visible',
+          onCurrentSpace: !(n === 2 && scenario === 'off-space'),
+          focused: true,
+          geometryRevision: repeat && scenario === 'geometry-change' ? 2 : 1,
+        }
+        if (scenario === 'account-switch') window.label = n === 1 ? 'Account A' : 'Account B'
+        // Native discovery exposes neither account nor contact kind. The same
+        // title is compatible with a person, a group or an entirely different account.
+        if (scenario.startsWith('namesakes') || scenario === 'same-label-group') window.label = '小林'
+        const windows = [window]
+        if (n === 2 && scenario.startsWith('namesakes'))
+          windows.push({ ...window, target: 'group', focused: false })
+        return {
+          data: {
+            snapshot: `s${n}-${scenario === 'replayed-snapshot' ? 1 : snapshots}`,
+            windows,
+            ...(n === 2 && scenario === 'untrusted-login'
+              ? { loggedIn: true, account: 'Account A', recipient: '小林', recipientKind: 'person' }
+              : {}),
+          },
+        }
+      }
       throw Error('unexpected read')
     }
     if (n === 2) expect(install.consume({} as never, {} as never)).toBe(false)
@@ -260,7 +320,8 @@ it
       trace.push('write')
       throw Error('unexpected write')
     }
-    helper.close = async () => {
+    helper.close = async (closing) => {
+      if (n === 2 && install.grantCurrent(closing, 1)) trace.push('grant-survived')
       trace.push('close')
       if (n === 2 && scenario === 'switch-on-close') visible = false
       if (n === 1 && scenario === 'unexpected-exit') target.onExit()
@@ -299,7 +360,15 @@ it
   }
   const row = mount()
   await row.lifecycle.open(signal)
-  const source = { seq: 11, text: 'inspect' }
+  const source = {
+    seq: 11,
+    text:
+      scenario === 'namesakes-group' || scenario === 'same-label-group'
+        ? '账号「Account A」向群聊「小林」发送「Hello」版本1'
+        : ['namesakes', 'account-switch', 'untrusted-login'].includes(scenario)
+          ? '账号「Account A」向个人「小林」发送「Hello」版本1'
+          : 'inspect',
+  }
   const handoffTool = randomUUID()
   async function run(request: Record<string, string | boolean>) {
     const review = row.review
@@ -334,6 +403,7 @@ it
   const result = await handoff.catch((error) => {
     if (
       ![
+        'revoke-on-recheck',
         'card-disabled',
         'card-switch',
         'card-revoke',
@@ -359,7 +429,9 @@ it
     return error
   })
   if (!(result instanceof Error)) expect(result).toMatchObject({ ok: false })
-  expect(JSON.stringify(result)).not.toMatch(/OTP-private|Other account|draft|window[12]/)
+  expect(JSON.stringify(result)).not.toMatch(
+    /OTP-private|Other account|draft|window[12]|小林|Account [AB]|loggedIn|instance[12]|lease[12]/,
+  )
   if (sessionCard) {
     expect(shown.map((c) => c.revision)).toEqual(
       scenario === 'card-recheck' ? [1] : scenario === 'card-continue' ? [1, 2, 3] : [1, 2],
@@ -380,6 +452,8 @@ it
     'recheck',
     'continue',
     'changed',
+    'account-switch',
+    'same-label-group',
     'same-session',
   ].includes(scenario)
   const afterApps = [
@@ -394,14 +468,39 @@ it
     'stop-all-after-discovery',
     'late-exit',
   ].includes(scenario)
+  const stale = ['old-lease', 'old-connection', 'old-epoch', 'expired-lease'].includes(scenario)
+  const badApp = ['old-app', 'weak-app', 'unknown-running'].includes(scenario)
+  const badWindow = ['namesakes', 'namesakes-group', 'old-window', 'hidden-window', 'off-space'].includes(
+    scenario,
+  )
+  const changedWindow = ['replayed-snapshot', 'replaced-window', 'geometry-change'].includes(scenario)
+  const twice = probing || changedWindow || scenario === 'revoke-on-recheck' || scenario === 'switch-on-close'
+  const singleSnapshot = badWindow || scenario === 'untrusted-login' || scenario === 'switch-after-windows'
   const afterInstance = scenario === 'switch-after-instance'
-  const afterWindows = scenario === 'switch-after-windows' || scenario === 'switch-on-close'
-  if (!probing) expect(result).not.toMatchObject({ data: { state: 'paused' } })
+  if (badApp || badWindow || changedWindow)
+    expect(result).toMatchObject({
+      data: { state: 'paused', next: 'reselect' },
+    })
+  else if (!probing) expect(result).not.toMatchObject({ data: { state: 'paused' } })
   if (scenario === 'switch-after-confirm') expect(cards).toEqual(['select', 'login'])
   if (probing) {
-    expect(result).toMatchObject({ data: { state: 'paused', next: 'reselect' } })
+    expect(result).toMatchObject({
+      data: {
+        state: 'paused',
+        next: 'manual',
+        verification: {
+          target: 'rebound',
+          page: 'unknown',
+          login: 'unknown',
+          account: 'unknown',
+          conversation: 'unknown',
+          recipientKind: 'unknown',
+          canSend: false,
+        },
+      },
+    })
     expect(cards).toEqual(['select', 'login', 'select'])
-  } else if (scenario === 'card-cancel' || scenario === 'cancel' || scenario === 'reject')
+  } else if (stale || ['card-cancel', 'cancel', 'reject', 'untrusted-login'].includes(scenario))
     expect(result).toMatchObject({ data: { state: 'cancelled', next: 'stop' } })
   expect(trace).toEqual([
     'find_apps',
@@ -413,9 +512,11 @@ it
     ...(sessionCard && scenario !== 'card-recheck' ? ['paused'] : []),
     ...(scenario === 'card-continue' ? ['paused'] : []),
     ...(scenario === 'continue' ? ['paused', 'paused'] : []),
-    ...(probing || afterWindows ? ['list_apps', 'get_app', 'list_windows', 'close', 'exit'] : []),
+    ...(twice ? ['list_apps', 'get_app', 'list_windows', 'list_windows', 'close', 'exit'] : []),
+    ...(singleSnapshot ? ['list_apps', 'get_app', 'list_windows', 'close', 'exit'] : []),
+    ...(stale ? ['close', 'exit'] : []),
     ...(afterInstance ? ['list_apps', 'get_app', 'close', 'exit'] : []),
-    ...(afterApps ? ['list_apps', 'close', 'exit'] : []),
+    ...(afterApps || badApp ? ['list_apps', 'close', 'exit'] : []),
   ])
   await row.lifecycle.close()
   enabled = visible = true
@@ -429,5 +530,5 @@ it
       source,
     ),
   ).toEqual({ kind: 'deny', code: 'DIRECT_INPUT_REQUIRED' })
-  expect(connection).toBe(probing || afterApps || afterInstance || afterWindows ? 2 : 1)
+  expect(connection).toBe(twice || singleSnapshot || stale || badApp || afterApps || afterInstance ? 2 : 1)
 })

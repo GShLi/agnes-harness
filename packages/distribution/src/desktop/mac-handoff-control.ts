@@ -4,15 +4,14 @@ import { promisify } from 'node:util'
 import type { Call, Handoff } from '@agnes/cua-contract'
 import { executable } from './mac-files.js'
 import type { createMacHandoffs } from './mac-handoff.js'
-import { handoffProbe, requireHandoffView } from './mac-handoff-probe.js'
+import { type HandoffCheck, handoffProbe, requireHandoffView } from './mac-handoff-probe.js'
 
 type Store = ReturnType<typeof createMacHandoffs>
 type Choice = 'continue' | 'pause' | 'cancel' | 'extend' | 'recheck'
-type Check = 'reselect' | 'unverified' | 'cancelled'
 type Control = {
   choose(record: Handoff, signal: AbortSignal): Promise<Choice>
   confirm(reason: Handoff['reason'], signal: AbortSignal): Promise<boolean>
-  recheck(call: Call, signal: AbortSignal, current: () => Promise<boolean>): Promise<Check>
+  recheck(call: Call, signal: AbortSignal, current: () => Promise<boolean>): Promise<HandoffCheck>
 }
 
 // Host only. Supply the source to a trusted viewer for this exact tool
@@ -116,6 +115,20 @@ export async function chooseHandoff(
   throw Error('CONTROL_LOST')
 }
 
+// The temporary lease is already closed. This reports only the outcome for
+// the newly selected target, never continuity with the previous application.
+// No provider payload or transferable handle belongs in the tool response.
+const manualVerification = Object.freeze({
+  target: 'rebound',
+  page: 'unknown',
+  login: 'unknown',
+  account: 'unknown',
+  conversation: 'unknown',
+  recipientKind: 'unknown',
+  canSend: false,
+} as const)
+export type HandoffVerification = typeof manualVerification
+
 // One live invocation only. A persisted row never reconstructs this closure.
 export async function controlHandoff(
   db: Store,
@@ -129,8 +142,7 @@ export async function controlHandoff(
     return { state: h.state, next: 'stop' }
   const context = () => ({ ...owner, cancelEpoch: h.cancelEpoch })
   const move = (to: Handoff['state']) => db.advance(context(), id, h.revision, h.cancelEpoch, to)
-  let checked = false
-  let outcome: Check = 'unverified'
+  let checked: HandoffCheck | undefined
   try {
     while (h.state === 'waiting_for_user' || h.state === 'paused') {
       const remaining = Date.parse(h.expiresAt) - Date.now()
@@ -164,10 +176,10 @@ export async function controlHandoff(
           return
         }
         if (!(await current()) || abort.aborted) return
-        outcome = await control.recheck(call, abort, current)
+        const outcome = await control.recheck(call, abort, current)
         if ((await current()) && !abort.aborted) {
           h = await move(outcome === 'cancelled' ? 'cancelled' : 'paused')
-          checked = true
+          checked = outcome
         }
       })
       await claim(id, h.revision, 'continue', timed)
@@ -194,9 +206,13 @@ export async function controlHandoff(
         (latest.state === 'paused' && (signal.aborted || !checked)))
     ) {
       h = await move('cancelled')
-    } else h = latest
+    } else {
+      if (latest.revision !== h.revision || latest.cancelEpoch !== h.cancelEpoch) checked = undefined
+      h = latest
+    }
   }
-  return { state: h.state, next: checked && h.state === 'paused' ? outcome : 'stop' }
+  const next = checked && h.state === 'paused' ? checked : 'stop'
+  return { state: h.state, next, ...(next === 'manual' ? { verification: manualVerification } : {}) }
 }
 
 export function waitForMacExit(exited: Promise<void>, timeout: number, error: Error) {

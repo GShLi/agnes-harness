@@ -172,6 +172,32 @@ it('scopes a live viewer to one tool and allows exactly one response per revisio
   expect(checks).toBe(1)
 })
 
+it('does not attach a finding to a newer paused revision or replay the closed check', async () => {
+  const { store, id, open } = await fixture()
+  const peer = open()
+  let probes = 0
+  const control = {
+    choose: async () => 'recheck' as const,
+    confirm: async () => true,
+    recheck: async () => {
+      probes++
+      return 'manual' as const
+    },
+  }
+  const racing = {
+    ...store,
+    async advance(...args: Parameters<typeof store.advance>) {
+      const row = await store.advance(...args)
+      if (row.state === 'paused') peer.extend({ ...call, cancelEpoch: row.cancelEpoch }, row)
+      return row
+    },
+  }
+  const stopped = { state: 'paused', next: 'stop' }
+  expect(await controlHandoff(racing, call, id, control, signal)).toEqual(stopped)
+  expect(await controlHandoff(peer, call, id, control, signal)).toEqual(stopped)
+  expect(probes).toBe(1)
+})
+
 it('never probes after a cancellation commits while Desktop confirmation is pending', async () => {
   const { store, id, open } = await fixture()
   let observed = false
