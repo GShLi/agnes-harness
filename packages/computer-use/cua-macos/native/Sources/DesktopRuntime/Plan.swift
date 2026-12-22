@@ -183,7 +183,8 @@ extension Desktop {
           verifiedCreation: plan.creation != nil)
         {
           try access.check(lease, plan.epoch)
-          try demand(access.activity == activity && plan.deadline > .now)
+          try access.checkInput(activity)
+          try demand(plan.deadline > .now)
           let review =
             plan.creation.map {
               "即将按下 \($0.role)「\($0.label)」，在此应用中新建空白文稿或备忘录。应用可能自动保存并同步。"
@@ -191,7 +192,11 @@ extension Desktop {
           let decision = LocalPairing.approve(plan, content: review)
           if decision == .cancelled { return stopped("CANCELLED", "stop") }
           clicked = decision == .clicked
-          activity = access.activity
+          if clicked {
+            let after = access.activity
+            try access.confirmLocalClick(before: activity, after: after)
+            activity = after
+          }
         }
       #else
         throw Refusal.unavailable
