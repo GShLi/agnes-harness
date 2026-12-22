@@ -13,6 +13,7 @@ const device = vi.hoisted(() => ({
   live: true,
   locked: false,
   clicks: [] as string[],
+  releasePreview: vi.fn(),
   witness: true,
   offline: false,
 }))
@@ -35,6 +36,7 @@ vi.mock('../src/desktop/mac-approval.js', () => ({
           mode: device.mode,
           current: () => device.live,
           close() {},
+          releasePresenter: () => device.releasePreview,
           async watchSample() {
             return { socket: '/tmp/agh-control-abcdef/owner.sock', challenge: 'fixture' }
           },
@@ -116,6 +118,7 @@ it.each([
     device.live = true
     device.locked = false
     device.clicks = []
+    device.releasePreview.mockClear()
     device.witness = scenario !== 'unrelated'
     device.offline = scenario === 'offline'
     const release = scenario === 'releaseMarker' || scenario === 'releaseIntent'
@@ -339,6 +342,7 @@ it.each([
             })
           }
           expect(checks).toBe(0)
+          expect(device.releasePreview).not.toHaveBeenCalled()
           expect(captures).toBe(0)
           expect(state.accepted).toHaveLength(0)
           return
@@ -352,6 +356,7 @@ it.each([
         const result = await review.invocation(token).invoke(next.toolUseId, { request }, signal)
         if (scenario === 'releaseMarker' && request.action === 'capture') {
           expect(checks).toBe(0)
+          expect(device.releasePreview).not.toHaveBeenCalled()
           expect(captures).toBe(1)
           expect(result).toMatchObject({ ok: false })
           expect(state.accepted).toHaveLength(0)
