@@ -129,7 +129,7 @@ export function desktopApproval(
     close,
     clipboard: () => clipboard && live && !!client && !client.destroyed,
     current: () => live && !!client && !client.destroyed,
-    async launch(operation: string, signal: AbortSignal) {
+    async launch(operation: string, signal: AbortSignal, newInstance = false) {
       const channel = client
       const pipe = launchPipe
       launchPipe = undefined
@@ -137,7 +137,9 @@ export function desktopApproval(
       const timed = AbortSignal.any([signal, AbortSignal.timeout(90000)])
       timed.throwIfAborted()
       try {
-        channel.write(JSON.stringify({ reason: 'launch', operation }) + '\n')
+        channel.write(
+          JSON.stringify({ reason: 'launch', operation, ...(newInstance ? { newInstance } : {}) }) + '\n',
+        )
         const reply = JSON.parse(await line(channel, timed))
         if (reply.error === 'ACCESS_CANCELLED') return false
         if (
@@ -145,6 +147,7 @@ export function desktopApproval(
           reply.endpoint?.kind !== endpoint.kind ||
           reply.endpoint.address !== endpoint.address ||
           reply.launch !== true ||
+          reply.newInstance !== (newInstance ? true : undefined) ||
           reply.operation !== operation ||
           !reply.signature
         )
@@ -205,7 +208,13 @@ export function desktopApproval(
       )
         throw Error('PAIRING_INCOMPLETE')
       const { endpoint: _endpoint, ...signed } = reply
-      if (reply.launch === false) launchPipe = pipe
+      if (
+        reply.launch === false ||
+        (endpoint.kind === 'macos-unix' &&
+          catalog.newInstance === true &&
+          catalog.apps?.[reply.index]?.strong === true)
+      )
+        launchPipe = pipe
       pipe.write(JSON.stringify({ ...signed, ...route.nativeAddress() }) + '\n')
       if (!launchPipe) pipe.end()
       return async () => {

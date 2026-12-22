@@ -3,7 +3,7 @@
   import Foundation
 
   // The exact bytes, including the fresh challenge and running state, are signed.
-  // Only the dedicated launch subject can authorize a stopped installation.
+  // Stopped and independent launches require distinct, single-use signatures.
   struct DesktopOffer {
     struct App: Encodable, Equatable {
       let name, bundle, identity: String
@@ -18,6 +18,7 @@
       let apps: [App]
       let resume: Bool?
       let clipboard = true
+      let newInstance = true
     }
     private let resume: Bool
     private let apps: [App]
@@ -99,7 +100,7 @@
 
       init(verified bytes: Data) throws {
         let response = try Wire.object(bytes)
-        query = try response.string("query")
+        query = try response["query"] == nil ? "" : response.string("query")
         selection = try response.string("signature")
         path = try response.string("socket")
         guard let raw = Data(base64Encoded: try response.string("publicKey")) else {
@@ -108,12 +109,13 @@
         key = try Curve25519.Signing.PublicKey(rawRepresentation: raw)
       }
 
-      func verify(_ bytes: Data, operation: String, confirm: (DesktopPeer) throws -> Void) throws {
+      func verify(_ bytes: Data, operation: String, newInstance: Bool = false, confirm: (DesktopPeer) throws -> Void) throws {
         let response = try Wire.object(bytes)
         try response.fields(["launch", "operation", "signature"])
         try demand(try JSONDecoder().decode(Launch.self, from: bytes).launch)
         try demand(try response.string("operation") == operation)
-        let subject = Data("agh-desktop-launch-v3|\(selection)|\(operation)".utf8)
+        let purpose = newInstance ? "agh-desktop-instance-v1" : "agh-desktop-launch-v3"
+        let subject = Data("\(purpose)|\(selection)|\(operation)".utf8)
         guard let signature = Data(base64Encoded: try response.string("signature")),
           key.isValidSignature(signature, for: subject)
         else { throw Refusal.forbidden }

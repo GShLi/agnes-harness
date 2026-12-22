@@ -184,7 +184,7 @@ it('reviews a global summary without pairing, selecting an app, launching or reu
         ]),
       },
     })
-    expect(JSON.stringify(result)).not.toMatch(/SCWindow|launch_app/)
+    expect(JSON.stringify(result)).not.toMatch(/SCWindow/)
     expect(result).toMatchObject({
       data: {
         items: expect.arrayContaining([
@@ -373,7 +373,7 @@ it('matches the shared Swift capability limits', async () => {
     Record<string, number>?,
   ][]
   const actions = new Set(data.filter(([route]) => route !== 'deny').map(([, r]) => r.action))
-  expect(actions.size).toBe(23)
+  expect(actions.size).toBe(24)
   expect(new Set(data.map(([, r]) => r.action)).size).toBe(24)
   const summary = macCapabilities(
     {

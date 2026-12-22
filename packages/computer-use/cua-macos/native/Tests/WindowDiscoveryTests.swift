@@ -351,6 +351,33 @@ final class WindowDiscoveryTests: XCTestCase {
       }
     }
 
+    func testStateWaitCanSeeAnAlreadyMinimizedLabWindow() throws {
+      try withWindowLab { process, commands, expectEvent in
+        let access = SessionFence()
+        try access.open("lab", 1)
+        let desktop = try Desktop(
+          process: process, ownedSample: false, build: "test", access: access,
+          key: SymmetricKey(size: .bits256), model: true, authorizedDesktop: true)
+        let list = try desktop.discover(["action": "list_windows", "instance": desktop.instance])
+        let rows = try XCTUnwrap(list["windows"] as? [Object])
+        let original = try XCTUnwrap(rows.first).string("target")
+        let snapshot = try list.string("snapshot")
+        try commands.fileHandleForWriting.write(contentsOf: Data([1]))
+        try expectEvent(2)
+        let items = try desktop.probe(original)
+        XCTAssertTrue(items.contains { $0["variant"] as? String == "state"
+          && $0["observation"] as? String == snapshot })
+        let request: Object = [
+          "action": "wait", "target": original, "after": snapshot,
+          "condition": "state", "timeoutMs": 1500,
+        ]
+        let reply = try desktop.observe(request, 1, ["ax"], 1, "lab")
+        XCTAssertEqual(try XCTUnwrap(reply.payload as? Object).object("data")["matched"] as? Bool, true)
+        XCTAssertThrowsError(try desktop.observe(request, 1, ["ax"], 1, "lab"))
+        XCTAssertThrowsError(try desktop.windowOperation("show_window", target: original))
+      }
+    }
+
     func testAppKitWindowRestoresOnceAfterMinimization() throws {
       try withWindowLab { process, commands, expectEvent in
         let access = SessionFence()
@@ -433,3 +460,131 @@ final class WindowDiscoveryTests: XCTestCase {
     }
   }
 #endif
+
+extension WindowDiscoveryTests {
+  func testReopenRequiresExactInstanceBasisAndNeverBecomesUnhide() throws {
+    var basis: Object = [
+      "kind": "instance", "instance": "current", "startedAt": "current", "desktopEpoch": 1,
+    ]
+    var route = WindowOperation.reopen
+    func plan() throws -> WindowPlan? {
+      try WindowPlan.prepare([
+        "request": ["action": "show_window", "instance": "current"], "basis": basis,
+        "operationId": "op", "targetDigest": "target", "argumentDigest": "arguments",
+      ], "lease", 4, 1, build: "test") { action, target in
+        XCTAssertEqual(action, "show_window")
+        XCTAssertEqual(target, "current")
+        return route
+      }?.plan
+    }
+    let prepared = try XCTUnwrap(plan())
+    XCTAssertEqual(prepared.epoch, 4)
+    XCTAssertEqual(prepared.mechanism, .reopen)
+    route = .unhide
+    XCTAssertThrowsError(try plan())
+    route = .reopen
+    basis["startedAt"] = "previous"
+    XCTAssertThrowsError(try plan())
+    basis["startedAt"] = "current"
+    basis["desktopEpoch"] = 2
+    XCTAssertThrowsError(try plan())
+  }
+
+  func testHiddenMinimizedAndAmbiguousSpaceNeverProveScreenIdentity() {
+    let rect = CGRect(x: 10, y: 20, width: 340, height: 220)
+    let window = WindowLayer(id: 7, pid: 1, bounds: rect, layer: 0, alpha: 1)
+    let other = WindowLayer(id: 8, pid: 2, bounds: rect, layer: 0, alpha: 1)
+    func place(
+      hidden: Bool = false, minimized: Bool = false, peers: [CGRect?]? = nil,
+      layers: [WindowLayer]? = nil
+    ) -> WindowPlacement {
+      WindowPlacement(
+        hidden: hidden, minimized: minimized, pid: 1, bounds: rect, index: 0,
+        peers: peers ?? [rect], layers: layers ?? [window])
+    }
+    XCTAssertEqual(place().id, 7)
+    XCTAssertEqual(place(layers: [other, window]).state, "occluded")
+    XCTAssertEqual(place(hidden: true).state, "hidden")
+    XCTAssertEqual(place(minimized: true).state, "minimized")
+    for unknown in [
+      place(peers: [rect, nil]), place(peers: [rect, rect]), place(layers: [other]),
+      place(layers: [window, window]), place(layers: []),
+    ] {
+      XCTAssertNil(unknown.id)
+      XCTAssertEqual(unknown.state, "unknown")
+    }
+  }
+
+  func testRecoveryCannotSubstituteInstanceOrExposeHiddenSiblings() throws {
+    func route(_ hidden: Bool, _ count: Int, _ exact: Bool, _ minimized: Bool = false) throws
+      -> WindowRecovery
+    {
+      try WindowRecovery.select(
+        hidden: hidden, active: false, windowCount: count, exact: exact, minimized: minimized)
+    }
+    XCTAssertEqual(try route(false, 0, false), .reopen)
+    XCTAssertEqual(try route(true, 1, true), .unhide)
+    XCTAssertThrowsError(try route(false, 0, true))
+    XCTAssertThrowsError(try route(true, 1, true, true))
+    XCTAssertThrowsError(try route(true, 2, true))
+    XCTAssertThrowsError(try route(true, 1, false))
+    XCTAssertThrowsError(try route(false, 1, false))
+  }
+
+  func testReopenOnlyRepeatsReadsAndReturnsTheNewIdentity() throws {
+    var sends = 0
+    var windows: [String?] = [nil, nil, "fresh"]
+    var retired = false
+    let attempt = WindowAttempt()
+    let result = try WindowRecovery.once(
+      attempt: attempt, check: {}, invalidate: { retired = true },
+      send: { sends += 1 }, read: { windows.removeFirst() }, pause: {})
+    XCTAssertEqual(result, "fresh")
+    XCTAssertEqual(attempt.dispatch, .sent)
+    XCTAssertTrue(retired)
+    XCTAssertEqual(sends, 1)
+  }
+
+  func testLostReopenOrUnverifiedLandingInvalidatesExactlyOnce() throws {
+    for lost in [true, false] {
+      let attempt = WindowAttempt()
+      var sends = 0
+      var retired = 0
+      let execute = {
+        try WindowRecovery.once(
+          attempt: attempt, check: {}, invalidate: { retired += 1 },
+          send: { sends += 1; if lost { throw Refusal.unconfirmed } },
+          read: { () -> String? in nil }, pause: {})
+      }
+      XCTAssertThrowsError(try execute())
+      XCTAssertThrowsError(try execute())
+      XCTAssertEqual(attempt.dispatch, lost ? .pending : .sent)
+      XCTAssertNil(attempt.onCurrentSpace)
+      XCTAssertEqual(sends, 1)
+      XCTAssertEqual(retired, 1)
+    }
+  }
+
+  func testReopenStopsForUserInputBeforeOrAfterDispatch() throws {
+    for before in [true, false] {
+      var input = 0
+      let fence = SessionFence(activity: { input })
+      try fence.open("lab", 1)
+      try fence.observeActivity(0)
+      let attempt = WindowAttempt()
+      var retired = false
+      var sent = false
+      XCTAssertThrowsError(try fence.dispatch("lab", epoch: 1, action: "open", activity: 0) {
+        if before { input += 1 }
+        return try WindowRecovery.once(
+          attempt: attempt,
+          check: { try fence.checkDispatch("lab", epoch: 1, action: "open", activity: 0) },
+          invalidate: { retired = true }, send: { sent = true; input += 1 },
+          read: { XCTFail("No read after takeover"); return "new" })
+      }) { XCTAssertTrue($0 is UserBusy) }
+      XCTAssertEqual(sent, !before)
+      XCTAssertEqual(retired, sent)
+      XCTAssertThrowsError(try fence.requireControl())
+    }
+  }
+}

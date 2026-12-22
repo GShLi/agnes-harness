@@ -2,15 +2,27 @@
   import AppKit
   import Security
 
-  struct LaunchReceipt: Equatable {
+  struct LaunchReceipt: Hashable {
     let pid: pid_t
     let started: UInt64
     let identity: String
 
-    func verify(expected: String, previous: Set<pid_t>, dispatched: UInt64, current: [Self]) throws
-    {
-      guard identity == expected, !previous.contains(pid), started >= dispatched,
-        current == [self]
+    struct ExistingInstance: Error, Equatable {}
+
+    // An explicit launch may coexist with the selected process. Never adopt
+    // a sibling, a recycled PID or a concurrent startup as the new instance.
+    func verify(
+      expected: String, previous: Set<pid_t>, dispatched: UInt64, current: [Self],
+      existing: [Self] = []
+    ) throws {
+      guard identity == expected,
+        existing.allSatisfy({ $0.identity == expected && previous.contains($0.pid) }),
+        Set(existing.map(\.pid)).count == existing.count,
+        Set(current.map(\.pid)).count == current.count
+      else { throw Refusal.unconfirmed }
+      if existing.contains(self), Set(current) == Set(existing) { throw ExistingInstance() }
+      guard !previous.contains(pid), started >= dispatched,
+        Set(current) == Set(existing + [self])
       else { throw Refusal.unconfirmed }
     }
   }
@@ -134,33 +146,71 @@
       else { throw Refusal.stale }
     }
 
+    enum Request {
+      case ensureRunning
+      case newInstance(selected: ProcessRef?)
+
+      var configuration: NSWorkspace.OpenConfiguration {
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = false
+        config.addsToRecentItems = false
+        config.allowsRunningApplicationSubstitution = false
+        config.promptsUserIfNeeded = false
+        switch self {
+        case .ensureRunning: config.createsNewApplicationInstance = false
+        case .newInstance: config.createsNewApplicationInstance = true
+        }
+        return config
+      }
+    }
+
+    static func selectedInstallation(_ selected: ProcessRef) throws -> Self {
+      let url = selected.location
+      guard catalog(Domain.allCases)[selected.bundle] == [url],
+        let installation = inspect(url, bundle: selected.bundle, full: false),
+        try installation.receipt(selected).identity == installation.app.identity
+      else { throw Refusal.stale }
+      return installation
+    }
+
+    private func liveReceipts() throws -> [LaunchReceipt] {
+      let live = NSRunningApplication.runningApplications(withBundleIdentifier: app.bundle)
+      guard live.count <= 128 else { throw Refusal.unavailable }
+      return try live.map {
+        guard let process = ProcessRef($0) else { throw Refusal.unconfirmed }
+        return try receipt(process)
+      }
+    }
+
     func open(
-      deadline: ContinuousClock.Instant, onDispatch: () -> Void, checkSession: () throws -> Void
-    ) throws
-      -> ProcessRef
-    {
+      _ request: Request = .ensureRunning, deadline: ContinuousClock.Instant,
+      onDispatch: () -> Void, checkSession: () throws -> Void
+    ) throws -> ProcessRef {
+      try checkSession()
       guard Self.catalog(Domain.allCases)[app.bundle] == [url],
         Self.inspect(url, bundle: app.bundle, full: true)?.app == app
       else { throw Refusal.stale }
       let workspace = NSWorkspace.shared
-      let config = NSWorkspace.OpenConfiguration()
-      config.activates = false
-      config.addsToRecentItems = false
-      config.createsNewApplicationInstance = false
-      config.allowsRunningApplicationSubstitution = false
-      config.promptsUserIfNeeded = false
+      let config = request.configuration
       // Wait on the work lane. The AppKit and control lanes stay responsive.
       let completed = DispatchSemaphore(value: 0)
       var opened: NSRunningApplication?
       try checkSession()
-      try checkStopped()
+      let existing = try liveReceipts()
+      if case .newInstance(let selected?) = request {
+        guard existing.contains(try receipt(selected)) else { throw Refusal.stale }
+      } else {
+        guard existing.isEmpty else { throw Refusal.stale }
+      }
       let running = workspace.runningApplications
       let previous = Set(running.map(\.processIdentifier))
-      guard !running.contains(where: { $0.bundleIdentifier == app.bundle }),
+      let peers = running.filter { $0.bundleIdentifier == app.bundle }
+      guard Set(peers.map(\.processIdentifier)) == Set(existing.map(\.pid)),
         let front = workspace.frontmostApplication, .now < deadline
       else { throw Refusal.stale }
       let end = min(deadline, .now + .seconds(10))
       try checkSession()
+      guard front == workspace.frontmostApplication, .now < end else { throw Refusal.stale }
       let dispatched = UInt64(Date().timeIntervalSince1970 * 1_000_000)
       onDispatch()
       workspace.openApplication(at: url, configuration: config) { application, error in
@@ -179,13 +229,14 @@
       }
       guard opened.isFinishedLaunching, !opened.isTerminated, let process = ProcessRef(opened)
       else { throw Refusal.unconfirmed }
-      let current = NSRunningApplication.runningApplications(withBundleIdentifier: app.bundle)
-      guard current.count == 1, let live = ProcessRef(current[0]) else { throw Refusal.unconfirmed }
-      try receipt(process).verify(
-        expected: app.identity, previous: previous, dispatched: dispatched,
-        current: [receipt(live)])
+      let result = try receipt(process)
+      let current = try liveReceipts()
       try checkSession()
-      guard front == workspace.frontmostApplication, .now < end else { throw Refusal.unconfirmed }
+      guard front == workspace.frontmostApplication, .now < end, process.isCurrent
+      else { throw Refusal.unconfirmed }
+      try result.verify(
+        expected: app.identity, previous: previous, dispatched: dispatched,
+        current: current, existing: existing)
       return process
     }
   }

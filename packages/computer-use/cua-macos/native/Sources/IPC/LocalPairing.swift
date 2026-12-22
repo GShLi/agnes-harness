@@ -96,10 +96,10 @@
       let bundle: String
       let clipboard: Bool
       switch selection {
-      case .running(let process, let allowed):
+      case .running(let process, let allowed, let launch):
         clipboard = allowed
         target = try process.validate()
-        pending = nil
+        pending = launch
         bundle = process.bundle
       case .installed(let launch):
         clipboard = false

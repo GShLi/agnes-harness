@@ -53,8 +53,10 @@ it('rejects a mismatched window revision before thumbnail reuse or evidence rete
     { ...base, action: 'get_app', ensureRunning: false },
     { ...base, action: 'list_windows' },
     { ...base, action: 'capture', variant: 'som' },
+    { ...base, action: 'wait', variant: 'stable_pixels', observation: 'obs' },
   ]
   const captures: string[][] = []
+  const samples: string[][] = []
   let mismatch = false
   let stale = false
   let copyFault = ''
@@ -83,6 +85,9 @@ it('rejects a mismatched window revision before thumbnail reuse or evidence rete
             ],
           },
         }
+      case 'wait':
+        samples.push([...scopes])
+        return { data: { changed: false, matched: true, timedOut: false } }
       case 'capture':
         captures.push([...scopes])
         if (scopes.includes('reuse')) {
@@ -155,7 +160,7 @@ it('rejects a mismatched window revision before thumbnail reuse or evidence rete
   const signal = AbortSignal.timeout(5000)
   const publish = vi.fn(async () => ({ content: [{ type: 'image', ref: 'opaque', mime: 'image/png' }] }))
   let lastTool = ''
-  async function run(request: Record<string, string | boolean>) {
+  async function run(request: Record<string, string | boolean | number>) {
     const call = { ...id, generation: review.generation, toolUseId: crypto.randomUUID(), imageInput: true }
     lastTool = call.toolUseId
     const ready = await review.prepare(call, { request }, signal, { seq: 1, text: 'inspect' })
@@ -204,6 +209,22 @@ it('rejects a mismatched window revision before thumbnail reuse or evidence rete
       data: { marks: [{ number: 1, element: 'box' }] },
     })
     expect(captures).toEqual([['ax', 'som', 'readPixels', 'publishModel']])
+    const wait = {
+      action: 'wait',
+      condition: 'stable',
+      source: 'pixels',
+      after: 'obs',
+      target: 'window',
+      timeoutMs: 1000,
+      quietMs: 200,
+    }
+    fake.confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+    expect(await run(wait)).toMatchObject({ kind: 'deny' })
+    expect(samples).toEqual([])
+    expect(await run(wait)).toMatchObject({ ok: true, data: { changed: false, matched: true } })
+    expect(samples).toEqual([['ax', 'readPixels']])
+    expect(fake.confirm.mock.calls.slice(-4).map(([reason]) => reason)).toEqual(Array(4).fill('readPixels'))
+    expect(publish).toHaveBeenCalledTimes(1)
     const token = 'c'.repeat(64)
     writeFileSync(
       join(dir, 'desktop-history.json'),

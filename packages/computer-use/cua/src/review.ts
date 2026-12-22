@@ -297,14 +297,13 @@ export function createReviewer(ports: HostPorts, conn: Connection, now: () => nu
     // signed decision in prepare. Never use this candidate as a dispatch grant.
     if (
       !plan &&
-      request.action === 'get_app' &&
-      request.ensureRunning &&
+      ((request.action === 'get_app' && request.ensureRunning) || request.action === 'launch_app') &&
       f.basis?.kind === 'installation' &&
       f.backend === 'macos' &&
       items.some(
         (c) =>
-          c.action === 'get_app' &&
-          c.ensureRunning &&
+          c.action === request.action &&
+          (c.action === 'launch_app' || (c.action === 'get_app' && c.ensureRunning)) &&
           c.backend === f.backend &&
           c.way === 'background' &&
           c.mechanism === 'NSWorkspace' &&
@@ -326,7 +325,7 @@ export function createReviewer(ports: HostPorts, conn: Connection, now: () => nu
           c.action === request.action &&
           c.variant === variant(request) &&
           !c.canExecute &&
-          ((c.action === 'wait' && c.reason === 'OBSERVATION_REQUIRED') ||
+          ((c.action === 'wait' && (c.reason === 'OBSERVATION_REQUIRED' || c.reason === 'RATE_LIMIT')) ||
             (c.action === 'capture' && c.reason === 'RATE_LIMIT')),
       )
     )
@@ -392,7 +391,7 @@ export function createReviewer(ports: HostPorts, conn: Connection, now: () => nu
           signal,
         ),
       )
-      if (request.action === 'get_app' && request.ensureRunning && !capabilities.length)
+      if ((request.action === 'get_app' || request.action === 'launch_app') && !capabilities.length)
         capabilities = await probe(lease, request, f, signal, plan)
       check(
         plan.planId &&
