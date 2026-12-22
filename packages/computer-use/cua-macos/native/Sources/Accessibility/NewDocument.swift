@@ -6,6 +6,7 @@ struct NewDocument {
   let node: AXUIElement
   let role: String
   let label: String
+  let focused: AXUIElement?
 
   static func matches(role: String, label: String, identifier: String? = nil) -> Bool {
     guard [kAXButtonRole, kAXMenuItemRole].contains(role) else { return false }
@@ -17,13 +18,7 @@ struct NewDocument {
   }
 
   static func validateShortcut(_ request: Object) throws {
-    try request.fields([
-      "action", "target", "observation", "element", "key", "modifiers", "interaction",
-    ])
-    try demand(
-      request["action"] as? String == "key" && request["key"] as? String == "n"
-        && request["modifiers"] as? [String] == ["meta"]
-        && request["interaction"] as? String == "background")
+    try demand(try Shortcut(request) == .newDocument)
   }
 
   init(_ anchor: ElementState, shortcut: Bool) throws {
@@ -35,9 +30,11 @@ struct NewDocument {
       guard let focus = app.element(kAXFocusedUIElementAttribute),
         focus.belongs(to: window.owner.pid),
         try focus.subrole() != kAXSecureTextFieldSubrole,
+        try focus.safeKeyboardLabels(),
         CFEqual(focus, window.ax) || focus.same(kAXWindowAttribute, window.ax),
         CFEqual(control.node, window.ax) || (CFEqual(focus, control.node) && anchor.enabled)
       else { throw Refusal.stale }
+      focused = focus
       (node, label) = try Self.menuItem(app, pid: window.owner.pid)
       role = kAXMenuItemRole
     } else {
@@ -48,6 +45,7 @@ struct NewDocument {
         control.node.same(kAXWindowAttribute, window.ax),
         try control.node.subrole() == nil
       else { throw Refusal.forbidden }
+      focused = nil
       node = control.node
       role = control.role
       label = title
@@ -90,6 +88,9 @@ struct NewDocument {
   }
 
   func check(_ current: NewDocument) throws {
+    if let focused {
+      guard let latest = current.focused, CFEqual(focused, latest) else { throw Refusal.stale }
+    }
     guard CFEqual(node, current.node), role == current.role, label == current.label
     else { throw Refusal.stale }
   }

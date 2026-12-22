@@ -59,7 +59,7 @@ function malformed(r: Request) {
       bad.push({ ...r, format: 'html' })
       break
     case 'key':
-      bad.push({ ...r, modifiers: ['meta', 'meta'] })
+      bad.push({ ...r, modifiers: ['meta', 'meta'] }, { ...r, holdMs: 1001 })
       break
     case 'wait':
       bad.push({ ...r, timeoutMs: 5001 })
@@ -401,6 +401,16 @@ it.each(['text', 'vision'] as const)(
       const { textRef: _, ...aim } = input
       await run({ ...aim, action: 'key', key: 'n', modifiers: ['meta'] })
     }
+    await run({ ...field, interaction, action: 'key', key: 'a', modifiers: ['meta'] })
+    await run({
+      ...field,
+      interaction: 'focus',
+      action: 'key',
+      key: 'ArrowLeft',
+      modifiers: ['shift'],
+      holdMs: 1000,
+    })
+    await run({ ...field, interaction: 'focus', action: 'key', key: 'ArrowRight', modifiers: [] })
     const from = { element: button.element },
       to = { element: field.element }
     const drag = { action: 'drag', target, interaction, button: 'left', durationMs: 2000 } as const

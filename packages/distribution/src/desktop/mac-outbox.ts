@@ -34,7 +34,7 @@ export function macOutbox(
       return !(
         intent?.id === call.toolUseId &&
         intent.value &&
-        ['invoke', 'click', 'perform_action', 'key', 'paste'].includes(request.action)
+        ['invoke', 'click', 'perform_action', 'key', 'paste', 'type', 'set_value'].includes(request.action)
       )
     },
     expected: (call) => (intent?.id === call.toolUseId ? intent.value : undefined),

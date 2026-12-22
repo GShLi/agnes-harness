@@ -60,10 +60,28 @@ function permitted(c: Capability, f: TargetFacts) {
 function eligible(c: Capability, f: TargetFacts) {
   return permitted(c, f) && c.status === 'supported' && c.canRequest && c.canExecute
 }
+function supportsKey(c: Capability, r: Extract<Request, { action: 'key' }>) {
+  if (r.holdMs !== undefined && r.holdMs > (c.limits.holdMs ?? 0)) return false
+  if (c.backend !== 'macos') return true
+  if (r.key === 'a' || r.key === 'n') {
+    if (r.holdMs !== undefined || r.modifiers.length !== 1 || r.modifiers[0] !== 'meta') return false
+    return r.key === 'n'
+      ? c.mechanism === 'AXPress' && c.limits.metaNOnly === 1
+      : c.mechanism === 'AXSelectedTextRange' && c.limits.metaAOnly === 1
+  }
+  return (
+    (r.key === 'ArrowLeft' || r.key === 'ArrowRight') &&
+    c.mechanism === 'CGEventToPid' &&
+    c.way === 'focus' &&
+    c.limits[r.key] === 1 &&
+    r.modifiers.every((m) => m === 'shift' && c.limits.shift === 1)
+  )
+}
 function match(c: Capability, r: Request, f: TargetFacts, plan?: Plan) {
   return (
     eligible(c, f) &&
     c.action === r.action &&
+    (r.action !== 'key' || supportsKey(c, r)) &&
     (c.ensureRunning === undefined || (r.action === 'get_app' && c.ensureRunning === r.ensureRunning)) &&
     c.variant === variant(r) &&
     (!c.observation ||

@@ -404,7 +404,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
     owner,
     critical: (r) =>
       desktop
-        ? critical(r.action)
+        ? critical(r.action) && (r.action !== 'key' || r.key === 'n')
         : !('element' in r && localToggle(r.action, r.target, r.observation, [r.element])),
     helperBuild: verified.helperBuild,
     allowedActions,
@@ -519,7 +519,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
               requiresReview: (action, cap) =>
                 owner.permissionMode === 'step' &&
                 (desktop
-                  ? critical(action)
+                  ? critical(action) && (action !== 'key' || cap.mechanism === 'AXPress')
                   : controls.some((c) => c === action) &&
                     !localToggle(action, query.target, cap.observation, cap.elements)),
               writesAllowed: scope.writes.allowed(owner.session, query.seq),
@@ -689,7 +689,11 @@ async function connect(scope: Scope, signal: AbortSignal) {
                     : r.subject.effects.includes('focus_app')
                       ? '将选中窗口切换到前台'
                       : r.subject.effects.includes('key')
-                        ? '在选中窗口新建文档'
+                        ? r.plan.mechanism === 'AXSelectedTextRange'
+                          ? '全选已聚焦编辑区的文字'
+                          : r.plan.mechanism === 'CGEventToPid'
+                            ? '在前台编辑区移动光标或扩展选区'
+                            : '在选中窗口新建文档'
                         : '操作选中窗口的控件，可能新建文档或切换选项') +
               '，仅此次操作。'
             : `Mac · ${r.subject.effects.join(' ')} · 仅允许本次操作。请在本机确认目标与内容。`,

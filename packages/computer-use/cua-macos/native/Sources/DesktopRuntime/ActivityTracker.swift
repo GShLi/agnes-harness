@@ -163,7 +163,7 @@ extension Desktop {
     let plan = plans[id]
     let step = ownedSample
       ? sampleStep && plan?.submission != nil
-      : window != nil || ["invoke", "perform_action", "key", "click"].contains(plan?.action ?? "")
+      : window != nil || plan?.creation != nil || ["invoke", "perform_action", "click"].contains(plan?.action ?? "")
     let current = ActivityTracker.stamp(access)
     if let window, arbiter.tracker.allows(reviewed.activity, current: current, step: step) {
       let limit = min(window.deadline, .now + .milliseconds(1200))
@@ -178,7 +178,7 @@ extension Desktop {
         check: {
           try arbiter.check()
           if let plan {
-            try arbiter.tracker.check(plan.observation.window, focusing: false)
+            try arbiter.tracker.check(plan.observation.window, focusing: plan.way == "focus")
           } else if let window, let identity = self.windows[window.target] {
             try arbiter.tracker.check(identity, focusing: true)
           } else {

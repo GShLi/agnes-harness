@@ -121,6 +121,7 @@ struct ElementState {
 }
 
 struct Observation {
+  let inputLayout = try? KeyboardLayout.current()
   let id = ref()
   let target: String
   let window: WindowIdentity

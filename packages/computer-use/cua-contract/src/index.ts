@@ -68,7 +68,7 @@ export type Request =
   | ({ action: 'scroll'; point: Point; deltaLinesX: number; deltaLinesY: number } & Plane & Input)
   | ({ action: 'type'; textRef: Ref } & Focus & Input)
   | ({ action: 'paste'; textRef: Ref; format: 'text' } & Focus & Input)
-  | ({ action: 'key'; key: string; modifiers: Modifier[] } & Focus & Input)
+  | ({ action: 'key'; key: string; modifiers: Modifier[]; holdMs?: number } & Focus & Input)
   | ({ action: 'wait'; after: Ref; timeoutMs: number } & WaitCondition)
   | ({ action: 'handoff'; reason: 'login' | 'verification' | 'user_action' } & WindowRef)
 

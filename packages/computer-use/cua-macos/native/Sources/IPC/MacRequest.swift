@@ -16,7 +16,7 @@ enum MacRequest {
         try demand(
           ref.utf16.count <= 1024 && !ref.contains { $0.isWhitespace || $0 == "/" || $0 == "\\" })
       }
-      if required.contains("interaction") {
+      if required.contains("interaction") && action != "key" {
         try demand(r["interaction"] as? String == "background")
       }
     }
@@ -61,8 +61,8 @@ enum MacRequest {
       try fields(anchor.union(["interaction", "count", "button"]))
       try demand(try r.number("count") == 1 && r["button"] as? String == "left")
     case ("prepare", "key"):
-      try fields(anchor.union(["key", "modifiers", "interaction"]))
-      try NewDocument.validateShortcut(r)
+      try fields(anchor.union(["key", "modifiers", "interaction"]), ["holdMs"])
+      _ = try Shortcut(r)
     case ("prepare", "scroll"):
       try fields([
         "action", "target", "observation", "space", "point", "interaction", "deltaLinesX",
