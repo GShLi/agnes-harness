@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import type { ActionReviewCall } from '@agnes/core'
 import { digest } from '@agnes/cua'
-import type { Call, Connection, Data, Lease, ReadOp } from '@agnes/cua-contract'
+import type { Call, Connection, Data, Lease, ReadOp, ReadResult } from '@agnes/cua-contract'
 import { assertReadResult } from '@agnes/cua-contract/wire'
 import { createProvider, type DesktopStamp, macControlStamp, macDevelopmentDial } from '@agnes/cua-macos'
 import { macApproval } from './mac-approval.js'
@@ -16,40 +16,66 @@ type Scope = {
   id: ActionReviewCall
   integrity: string
   verified: VerifiedMac & { desktopControl?: DesktopStamp }
-  retired: { lease: Lease; app: string; target: string }
+  retired: { lease: Lease; has(ref: string): boolean }
   handoffCurrent(signal: AbortSignal): Promise<boolean>
   readable(): boolean
 }
 
 export type HandoffCheck = 'cancelled' | 'unverified' | 'reselect' | 'manual'
 
-function candidate(data: Data) {
-  if (!('windows' in data) || data.windows.length !== 1) return
+// Keep a connection-local deny list even after a new enumeration or launch
+// has invalidated the earlier bindings. Never persist or evict a retired ref.
+export function handoffReferences() {
+  const seen = new Set<string>()
+  function remember(ref: string) {
+    if (seen.size <= 4096) seen.add(ref)
+  }
+  return {
+    record(data: Data) {
+      if ('apps' in data) for (const row of data.apps) remember(row.app)
+      if ('instance' in data) remember(data.instance)
+      if ('windows' in data) {
+        remember(data.snapshot)
+        for (const row of data.windows) remember(row.target)
+      }
+    },
+    has: (ref: string) => seen.size > 4096 || seen.has(ref),
+  }
+}
+
+function candidate({ data, privateWindowSnapshot }: ReadResult, retired: Scope['retired']) {
+  if (
+    !('windows' in data) ||
+    data.windows.length !== 1 ||
+    privateWindowSnapshot !== data.snapshot ||
+    retired.has(data.snapshot)
+  )
+    return
   const window = data.windows[0]
-  if (window?.visibility !== 'visible' || window.onCurrentSpace !== true) return
+  if (window?.visibility !== 'visible' || window.onCurrentSpace !== true || retired.has(window.target)) return
   return { snapshot: data.snapshot, target: window.target, geometry: window.geometryRevision }
 }
 
 async function reselect(
   retired: Scope['retired'],
-  read: (request: Discovery) => Promise<Data>,
+  read: (request: Discovery) => Promise<ReadResult>,
 ): Promise<HandoffCheck> {
-  const apps = await read({ action: 'list_apps' })
+  const { data: apps } = await read({ action: 'list_apps' })
   const row = 'apps' in apps && apps.apps.length === 1 ? apps.apps[0] : undefined
-  if (row?.running !== true || row.identityStrength !== 'strong' || row.app === retired.app) return 'reselect'
-  const app = await read({
+  if (row?.running !== true || row.identityStrength !== 'strong' || retired.has(row.app)) return 'reselect'
+  const { data: app } = await read({
     action: 'get_app',
     app: row.app,
     ensureRunning: false,
     interaction: 'background',
   })
-  if (!('instance' in app) || app.started || app.needsWindow) return 'reselect'
+  if (!('instance' in app) || app.started || app.needsWindow || retired.has(app.instance)) return 'reselect'
   const request = { action: 'list_windows', instance: app.instance } as const
-  const first = candidate(await read(request))
-  if (!first || first.target === retired.target) return 'reselect'
+  const first = candidate(await read(request), retired)
+  if (!first) return 'reselect'
   // In WindowDiscovery a fresh snapshot reuses a target only for the same
   // native window, display, geometry and title. Ignore labels and focus.
-  const last = candidate(await read(request))
+  const last = candidate(await read(request), retired)
   if (
     !last ||
     last.snapshot === first.snapshot ||
@@ -83,7 +109,15 @@ async function release(conn: Connection, lease?: Lease) {
   try {
     if (lease) {
       const closed = await conn.close(lease, AbortSignal.timeout(3000))
-      if (closed.cleanup !== 'clear' || closed.inFlight.length) throw Error('CLEANUP_FAILED')
+      // stop(nil) echoes the active epoch. An intervening cancel/revoke can
+      // advance it, so neither an older nor a newer reply confirms this probe.
+      if (
+        closed.epoch !== lease.epoch ||
+        closed.cleanup !== 'clear' ||
+        !Array.isArray(closed.inFlight) ||
+        closed.inFlight.length !== 0
+      )
+        throw Error('CLEANUP_FAILED')
     }
   } finally {
     await conn.dispose()
@@ -158,7 +192,7 @@ export function handoffProbe(scope: Scope) {
           // Even a well-formed discovery result with extra identity claims is invalid.
           throw Error('STALE_HANDOFF')
         }
-        return raw.data
+        return raw
       }
       try {
         await check()

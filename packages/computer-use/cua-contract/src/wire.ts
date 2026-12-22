@@ -485,11 +485,19 @@ const regionReply: Rule = (x) =>
   object(x.data) &&
   x.data.mode === 'som'
 
+const completeWindowReply: Rule = (x) =>
+  shape({ data: shape({ snapshot: ref, windows: array(windowRow) }), privateWindowSnapshot: ref })(x) &&
+  object(x) &&
+  object(x.data) &&
+  x.privateWindowSnapshot === x.data.snapshot
+
 export function assertReadResult(request: ReadOp, value: unknown): asserts value is ReadResult {
   const image: Rule = (x) => x instanceof Uint8Array && x.length > 0 && x.length <= MAX_IMAGE
   const pixels = request.action === 'capture' && request.mode !== 'ax'
   requireWire(object(value))
-  if (Object.hasOwn(value, 'privateSubmission')) {
+  if (Object.hasOwn(value, 'privateWindowSnapshot')) {
+    requireWire(request.action === 'list_windows' && completeWindowReply(value))
+  } else if (Object.hasOwn(value, 'privateSubmission')) {
     requireWire(request.action === 'capture' && request.mode === 'ax' && submissionReply(value))
   } else if (Object.hasOwn(value, 'privateRecord')) {
     requireWire(
@@ -621,7 +629,10 @@ const chunk = shape({ index: uint, total: int(1, MAX_IMAGE), grantRevision: uint
 const readReply = shape(
   {
     data: (x) =>
-      object(x) && !['privateEditor', 'privateSubmission', 'privateRecord'].some((k) => Object.hasOwn(x, k)),
+      object(x) &&
+      !['privateEditor', 'privateSubmission', 'privateRecord', 'privateWindowSnapshot'].some((k) =>
+        Object.hasOwn(x, k),
+      ),
   },
   { rev },
 )
@@ -629,7 +640,7 @@ const replies: Record<Method, Rule> = {
   hello: either(shape({ challenge: hex, proof: hex }), shape({ proof: hex })),
   open: lease,
   probe: array(capability),
-  discover: readReply,
+  discover: either(readReply, completeWindowReply),
   observe: either(readReply, regionReply, editorReply, submissionReply, recordReply, shape({ chunk })),
   prepare: plan,
   execute: receipt,

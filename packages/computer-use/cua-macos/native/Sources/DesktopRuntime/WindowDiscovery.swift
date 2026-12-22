@@ -1,6 +1,18 @@
 import AppKit
 
 enum WindowDiscovery {
+  // Only a complete, current AXWindows enumeration can attest membership.
+  // Never include this evidence in the public discovery data.
+  static func reply(_ data: Object, snapshot: WindowSnapshot?) -> Object {
+    var result: Object = ["data": data]
+    if let snapshot, data["snapshot"] as? String == snapshot.id,
+      let windows = data["windows"] as? [Object], windows.count == snapshot.rows.count
+    {
+      result["privateWindowSnapshot"] = snapshot.id
+    }
+    return result
+  }
+
   // Use the unfiltered AXWindows array. A filtered-out sibling could be
   // a dialog, or could receive an app-level activation instead of the target.
   static func checkSelection<Window: Equatable>(

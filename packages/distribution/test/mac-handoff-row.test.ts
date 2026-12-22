@@ -68,6 +68,27 @@ it
     'hidden-window',
     'replayed-snapshot',
     'replaced-window',
+    'parent-instance',
+    'parent-snapshot',
+    'parent-snapshot-second',
+    'parent-earlier-snapshot',
+    'parent-filtered-first',
+    'parent-filtered-second',
+    'parent-legacy',
+    'parent-wrong-proof',
+    'parent-new-close',
+    'parent-lost-close',
+    'parent-malformed-close',
+    'parent-old-close',
+    'parent-cleanup',
+    'parent-flight',
+    'parent-cancel',
+    'parent-revoke',
+    'parent-stopped',
+    'parent-hidden-second',
+    'parent-left-space',
+    'parent-window-switch',
+    'parent-extra-window',
     'revoke-on-recheck',
     'disable',
     'revoke',
@@ -156,7 +177,11 @@ it
   )
   const access = computerAccess(
     home,
-    {},
+    {
+      isEncryptionAvailable: () => true,
+      encryptString: (data: string) => Buffer.from(data),
+      decryptString: (data: Buffer) => data.toString(),
+    },
     () => {},
     async (card: { reason?: string }) => {
       cards.push(card.reason ?? 'select')
@@ -166,6 +191,7 @@ it
     undefined,
     show,
   )
+  if (process.env.AGNE21_TEST_MODE === 'step') access.mode('step')
   const close = access.listen(async () => {
     if (scenario === 'switch-after-confirm' && cards.at(-1) === 'login') visible = false
     if (scenario === 'stop-during-check' && trace.at(-1) === 'list_apps')
@@ -205,6 +231,7 @@ it
       })}\n`,
     )
     const selected = JSON.parse(String((await response)[0]))
+    expect(selected.mode).toBe(process.env.AGNE21_TEST_MODE === 'step' ? 'step' : 'app')
     const channel = createConnection(selected.socket)
     const answer = once(channel, 'data')
     channel.write(`${JSON.stringify({ verify: hash(Buffer.from(selected.signature, 'base64')) })}\n`)
@@ -236,7 +263,7 @@ it
       ]
     }
     const app = `app${scenario === 'old-app' ? 1 : n}`,
-      instance = `instance${n}`
+      instance = `instance${scenario === 'parent-instance' ? 1 : n}`
     function duringRead(action: string) {
       if (n === 2 && action === 'list_apps') {
         if (scenario === 'cancel-during-read') cancel.abort()
@@ -300,12 +327,27 @@ it
         // Native discovery exposes neither account nor contact kind. The same
         // title is compatible with a person, a group or an entirely different account.
         if (scenario.startsWith('namesakes') || scenario === 'same-label-group') window.label = '小林'
+        if (repeat && scenario === 'parent-hidden-second') window.visibility = 'hidden'
+        if (repeat && scenario === 'parent-left-space') window.onCurrentSpace = false
+        if (repeat && scenario === 'parent-window-switch') window.target = 'window1'
         const windows = [window]
+        if (repeat && scenario === 'parent-extra-window') windows.push({ ...window, target: 'peer' })
         if (n === 2 && scenario.startsWith('namesakes'))
           windows.push({ ...window, target: 'group', focused: false })
+        const replay = repeat
+          ? scenario === 'parent-snapshot-second'
+          : scenario === 'parent-snapshot' || scenario === 'parent-earlier-snapshot'
+        const snapshot =
+          n === 2 && replay ? 's1-1' : `s${n}-${scenario === 'replayed-snapshot' ? 1 : snapshots}`
+        const filtered =
+          scenario === 'parent-legacy' ||
+          (n === 2 && scenario === (repeat ? 'parent-filtered-second' : 'parent-filtered-first'))
         return {
+          ...(filtered
+            ? {}
+            : { privateWindowSnapshot: n === 2 && scenario === 'parent-wrong-proof' ? 'wrong' : snapshot }),
           data: {
-            snapshot: `s${n}-${scenario === 'replayed-snapshot' ? 1 : snapshots}`,
+            snapshot,
             windows,
             ...(n === 2 && scenario === 'untrusted-login'
               ? { loggedIn: true, account: 'Account A', recipient: '小林', recipientKind: 'person' }
@@ -325,7 +367,22 @@ it
       trace.push('close')
       if (n === 2 && scenario === 'switch-on-close') visible = false
       if (n === 1 && scenario === 'unexpected-exit') target.onExit()
-      return { epoch: 1, cleanup: 'clear', inFlight: [] }
+      if (n === 2) {
+        if (scenario === 'parent-cancel') cancel.abort()
+        if (scenario === 'parent-revoke') access.stop()
+        if (scenario === 'parent-stopped') stamp = { ...stamp, controlEpoch: 8 }
+        if (scenario === 'parent-malformed-close')
+          return { epoch: closing.epoch, cleanup: 'clear', inFlight: '' as never }
+        if (scenario === 'parent-lost-close') throw Error('lost')
+        if (scenario === 'parent-new-close')
+          return { epoch: closing.epoch + 1, cleanup: 'clear', inFlight: [] }
+        if (scenario === 'parent-old-close')
+          return { epoch: closing.epoch - 1, cleanup: 'clear', inFlight: [] }
+        if (scenario === 'parent-cleanup') return { epoch: closing.epoch, cleanup: 'unknown', inFlight: [] }
+        if (scenario === 'parent-flight')
+          return { epoch: closing.epoch, cleanup: 'clear', inFlight: ['pending'] }
+      }
+      return { epoch: closing.epoch, cleanup: 'clear', inFlight: [] }
     }
     helper.dispose = async () => {
       trace.push('exit')
@@ -398,11 +455,16 @@ it
   const find = { action: 'find_apps', query: 'Editor' }
   await run(find)
   await run({ action: 'get_app', app: 'app1', ensureRunning: false, interaction: 'background' })
-  await run({ action: 'list_windows', instance: 'instance1' })
+  const listing = await run({ action: 'list_windows', instance: 'instance1' })
+  expect(JSON.stringify(listing)).not.toContain('privateWindowSnapshot')
+  if (scenario === 'parent-earlier-snapshot') await run({ action: 'list_windows', instance: 'instance1' })
   const handoff = run({ action: 'handoff', target: 'window1', reason: 'login' })
   const result = await handoff.catch((error) => {
     if (
       ![
+        'parent-cancel',
+        'parent-revoke',
+        'parent-stopped',
         'revoke-on-recheck',
         'card-disabled',
         'card-switch',
@@ -432,6 +494,42 @@ it
   expect(JSON.stringify(result)).not.toMatch(
     /OTP-private|Other account|draft|window[12]|小林|Account [AB]|loggedIn|instance[12]|lease[12]/,
   )
+  if (scenario.startsWith('parent-')) {
+    expect(trace.filter((x) => x === 'get_app')).toHaveLength(2)
+    expect(trace.slice(-2)).toEqual(['close', 'exit'])
+    const discovery = trace.slice(trace.indexOf('list_apps'), -2)
+    const firstOnly = [
+      'parent-snapshot',
+      'parent-earlier-snapshot',
+      'parent-filtered-first',
+      'parent-legacy',
+      'parent-wrong-proof',
+    ].includes(scenario)
+    const lists = scenario === 'parent-instance' ? 0 : firstOnly ? 1 : 2
+    expect(discovery).toEqual(['list_apps', 'get_app', ...Array(lists).fill('list_windows')])
+    if (
+      [
+        'parent-instance',
+        'parent-snapshot',
+        'parent-snapshot-second',
+        'parent-earlier-snapshot',
+        'parent-filtered-first',
+        'parent-filtered-second',
+        'parent-legacy',
+        'parent-hidden-second',
+        'parent-left-space',
+        'parent-window-switch',
+        'parent-extra-window',
+      ].includes(scenario)
+    )
+      expect(result).toMatchObject({ data: { state: 'paused', next: 'reselect' } })
+    expect(trace).not.toContain('write')
+    expect(trace).not.toContain('grant-survived')
+    await row.lifecycle.close()
+    if (!(result instanceof Error)) expect(result).toMatchObject({ ok: false })
+    expect(JSON.stringify(result)).not.toContain('rebound')
+    return
+  }
   if (sessionCard) {
     expect(shown.map((c) => c.revision)).toEqual(
       scenario === 'card-recheck' ? [1] : scenario === 'card-continue' ? [1, 2, 3] : [1, 2],

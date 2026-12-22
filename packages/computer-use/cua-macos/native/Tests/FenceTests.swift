@@ -3,6 +3,15 @@ import XCTest
 @testable import DesktopRuntime
 
 final class FenceTests: XCTestCase {
+  func testReadOnlyCloseEchoesLeaseEpochUnlessInterrupted() throws {
+    let fence = SessionFence(activity: { 0 })
+    try fence.open("one", 7)
+    XCTAssertEqual(try fence.stop("one", epoch: nil)["epoch"] as? Int, 7)
+    try fence.open("two", 8)
+    _ = try fence.stop("two", epoch: 9)
+    XCTAssertEqual(try fence.stop("two", epoch: nil)["epoch"] as? Int, 9)
+  }
+
   func testOnlyOneLeaseUntilCloseAndNoReentryDuringCleanup() throws {
     let f = SessionFence(activity: { 0 })
     try f.open("editor", 0)
