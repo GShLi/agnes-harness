@@ -10,8 +10,8 @@ import { readDaemonDiscovery, resolveDaemonScope } from '@agnes/daemon'
 import { initializeHome } from '@agnes/host'
 import { demoProvider } from '@agnes/package-manager'
 import { createClient, memoryJournal } from '@agnes/sdk'
-import { Ajv2020 } from 'ajv/dist/2020.js'
 import { expect, it } from 'vitest'
+import { compileMacChat } from './fixtures/mac-chat-schema.js'
 
 type ProviderMessage = {
   role: string
@@ -29,6 +29,10 @@ async function chatProvider() {
     }
     const chunks: Buffer[] = []
     for await (const chunk of req) chunks.push(Buffer.from(chunk))
+    if (!chunks.length) {
+      res.writeHead(204).end()
+      return
+    }
     const body = JSON.parse(Buffer.concat(chunks).toString()) as {
       model: string
       messages: ProviderMessage[]
@@ -37,17 +41,14 @@ async function chatProvider() {
       }>
     }
     const tool = body.tools?.find((t) => t.function.name === 'computer_use')?.function
-    const accepts = tool && new Ajv2020({ strict: false }).compile(tool.parameters)
-    if (
-      tool &&
-      accepts &&
-      (!tool.description.includes('data.input') ||
-        JSON.stringify(tool.parameters).includes('launch_app') ||
-        !accepts({ request: { action: 'list_apps' } }) ||
-        accepts({ request: { action: 'list_apps', query: 'extra' } }) ||
-        accepts({ request: { action: 'list_apps' }, instance: 'extra' }))
-    )
-      actions.push('wrong Mac tool view')
+    let accepts: ReturnType<typeof compileMacChat> | undefined
+    try {
+      accepts = tool && compileMacChat(tool)
+    } catch (error) {
+      actions.push(`invalid Mac schema: ${String(error)}`)
+      res.writeHead(400).end('Invalid Mac tool schema')
+      return
+    }
     const results = body.messages.filter((m) => m.role === 'tool')
     const result = results.at(-1)?.content
     if (
@@ -195,6 +196,7 @@ expect {
     }
     const upstream = await chatProvider()
     let registered = false
+    let daemonStarted = false
     let client: ReturnType<typeof createClient> | undefined
     try {
       await expect(run('computer-use', 'status', '--json')).rejects.toMatchObject({
@@ -205,6 +207,7 @@ expect {
       expect(device).toMatchObject({ channel: 'debug', ready: true })
       // Use the same single opt-in as Desktop plugin settings, without a second trust command.
       await run('plugins', 'add', 'file:./bundled-plugins/computer-use', '--yes')
+      daemonStarted = true
       const pluginStatus = async () => JSON.parse(await run('package', 'status', '--json')).packages
       expect(await pluginStatus()).toContainEqual(
         expect.objectContaining({
@@ -272,7 +275,7 @@ expect {
       await upstream.close()
       await client?.close()
       try {
-        if (client) await run('daemon', 'stop')
+        if (daemonStarted) await run('daemon', 'stop')
       } finally {
         if (registered) await unregister()
       }
