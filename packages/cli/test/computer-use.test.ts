@@ -10,6 +10,22 @@ describe('computer-use CLI status', () => {
     expect(command('native', 'stop-all', '--json')).toBe('stop-all')
     expect(() => command('stop-all', '--connect', 'other')).toThrow(UsageError)
     expect(() => command('stop-all', 'grant')).toThrow(UsageError)
+    expect(command('native', 'app', 'list', '--json')).toEqual({ action: 'list' })
+    for (const action of ['find', 'open', 'new', 'activate', 'hide', 'restore', 'quit'])
+      expect(command('app', action, 'Example Editor')).toEqual({ action, query: 'Example Editor' })
+    for (const args of [
+      ['list', 'extra'],
+      ['activate'],
+      ['quit', 'a', 'b'],
+      ['open', 'x', '--force'],
+      ['new', '/Applications/A.app'],
+      ['find', 'a\nb'],
+      ['hide', ' '],
+      ['quit', 'a'.repeat(129)],
+      ['find', 'a', '--connect', 'remote'],
+      ['force-quit', 'x'],
+    ])
+      expect(() => command('app', ...args)).toThrow(UsageError)
     expect(command('install')).toBe('install')
     expect(command('permissions')).toBe('permissions')
     for (const pane of ['accessibility', 'screenRecording'])

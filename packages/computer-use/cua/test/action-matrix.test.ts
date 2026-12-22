@@ -7,6 +7,7 @@ import type { TSchema } from '@sinclair/typebox'
 import { Check } from '@sinclair/typebox/value'
 import { expect, it } from 'vitest'
 import { macModelSchema, parseMacRequest, parseRequest, toolSchema } from '../src/tool/index.js'
+import { macStepChord } from '../src/tool/mac-keys.js'
 import { content, routes, scenario, signal, type View, workspace } from './action-fixture.js'
 
 type Row = Awaited<ReturnType<typeof scenario>>
@@ -89,7 +90,7 @@ async function refusals(row: Row, request: Request, view: View) {
     expect(await prepare(bad as Request)).toEqual({ kind: 'deny', code: 'INVALID_REQUEST' })
   }
   const facts = state.facts
-  if (isLayoutAction(request.action)) {
+  if (isLayoutAction(request.action) || macStepChord(request)) {
     expect(await runtime.prepare({ ...call, permissionMode: 'app' }, request, signal)).toMatchObject({
       kind: 'deny',
     })
@@ -204,6 +205,8 @@ async function exercise(row: Row, request: Request) {
   if (isLayoutAction(request.action))
     expect(ready).toMatchObject({ approval: 'human_once', plan: { basis: { kind: 'window' } } })
   if (!('reviewId' in ready)) throw new Error('Expected review')
+  if (macStepChord(request))
+    expect(ready).toMatchObject({ approval: 'human_once', plan: { basis: { kind: 'observation' } } })
   expect(await runtime.recheck(call, ready.reviewId, signal)).toEqual(ready)
   const permit = proof(ready, call)
   const result = await runtime.invokeOnce(call, permit, signal)
@@ -441,6 +444,11 @@ it.each(['text', 'vision'] as const)(
       holdMs: 1000,
     })
     await run({ ...field, interaction: 'focus', action: 'key', key: 'ArrowRight', modifiers: [] })
+    for (const key of ['Space', 'Backspace', 'Delete', 'Home', 'End', 'PageUp', 'PageDown', 'Tab'])
+      await run({ ...field, interaction: 'focus', action: 'key', key, modifiers: [] })
+    await run({ ...field, interaction: 'focus', action: 'key', key: 'Tab', modifiers: ['shift'] })
+    for (const key of ['b', 'f'])
+      await run({ ...field, interaction: 'focus', action: 'key', key, modifiers: ['ctrl'] })
     for (const key of ['ArrowUp', 'ArrowDown']) {
       await run({ ...field, interaction: 'focus', action: 'key', key, modifiers: ['meta'] })
       await run({ ...field, interaction: 'focus', action: 'key', key, modifiers: ['meta', 'shift'] })

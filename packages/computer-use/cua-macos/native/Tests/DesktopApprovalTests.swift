@@ -287,6 +287,51 @@
     }
 
     #if DEBUG
+      func testAppPairRejectsInjectedAuthority() throws {
+        let stamp: Object = ["instance": "1.2.3.4", "controlEpoch": 0]
+        let valid: Object = ["action": "quit", "query": "Example", "code": "cafed00d", "stamp": stamp]
+        func decode(_ object: Object) throws -> ApplicationPairing.Request {
+          try ApplicationPairing.Request.read(JSONSerialization.data(withJSONObject: object))
+        }
+        XCTAssertEqual(try decode(valid).action, .quit)
+        for patch: Object in [["action": "force"], ["pid": 123], ["action": "list"],
+          ["code": "invalid!"], ["query": ""], ["force": true], ["approved": true]] {
+          XCTAssertThrowsError(try decode(valid.merging(patch) { _, v in v }))
+        }
+      }
+
+      // Opt-in read-only check. Never log the application inventory or inspect user windows.
+      func testLocalApplicationCatalog() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["AGH_CUA_APP_CATALOG"] == "1")
+        let rows = try ApplicationTarget.catalog(runningOnly: false)
+        let live = try ApplicationTarget.catalog(runningOnly: true)
+        XCTAssertFalse(live.isEmpty)
+        XCTAssertTrue(live.allSatisfy { $0.app.running })
+        for (name, id) in [("Finder", "com.apple.finder"), ("Safari", "com.apple.Safari"),
+          ("TextEdit", "com.apple.TextEdit"), ("Calculator", "com.apple.calculator")] {
+          let byName = try ApplicationTarget.select(name, in: rows)
+          let byID = try ApplicationTarget.select(id, in: rows)
+          XCTAssertEqual(byName.app.identity, byID.app.identity, name)
+          XCTAssertEqual(byName.app.bundle.lowercased(), id.lowercased())
+          print(name, "name+id", byName.app.running ? "running" : "installed")
+          if byName.app.running {
+            let before = try byName.summary()
+            let result = try ApplicationAction.open.perform(byName, deadline: .now + .seconds(2),
+              onDispatch: { XCTFail("reuse dispatched") }, check: {})
+            XCTAssertEqual(result["started"] as? Bool, false)
+            XCTAssertEqual((result["app"] as? Object)?["instance"] as? String, before["instance"] as? String)
+          }
+        }
+        let external = try XCTUnwrap(rows.first { row in
+          row.app.strong && !row.app.bundle.lowercased().hasPrefix("com.apple.") &&
+            (try? ApplicationTarget.select(row.app.name, in: rows)) != nil &&
+            (try? ApplicationTarget.select(row.app.bundle, in: rows)) != nil
+        })
+        XCTAssertEqual(try ApplicationTarget.select(external.app.name, in: rows).app.identity,
+          try ApplicationTarget.select(external.app.bundle, in: rows).app.identity)
+        print("catalog", live.count, "running, third-party name+id verified")
+      }
+
       // WindowServer can list an opening window before its opacity and bounds settle.
       // Sample only the original process and window. A timeout never establishes a binding.
       private func waitForPlacement(
@@ -347,6 +392,14 @@
         try await exerciseLaunchLab(singleton: false)
       }
 
+      func testApplicationLifecycleLab() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["AGH_CUA_APP_ACTIONS"] == "1")
+        let lock = try LoginLock()
+        defer { withExtendedLifetime(lock) {} }
+        try demand(try lock.marker.snapshot().isEmpty)
+        try await exerciseLaunchLab(singleton: false, actions: true)
+      }
+
       func testLaunchLabProhibitsAdditionalInstances() async throws {
         try await exerciseLaunchLab(singleton: true)
       }
@@ -356,9 +409,9 @@
         try await exerciseLaunchLab(singleton: false, offSpace: true)
       }
 
-      private func exerciseLaunchLab(singleton: Bool, offSpace: Bool = false) async throws {
+      private func exerciseLaunchLab(singleton: Bool, offSpace: Bool = false, actions: Bool = false) async throws {
         let flag = offSpace ? "AGH_CUA_OFFSPACE_LAB" : "AGH_CUA_LAUNCH_LAB"
-        try XCTSkipUnless(ProcessInfo.processInfo.environment[flag] == "1")
+        try XCTSkipUnless(actions || ProcessInfo.processInfo.environment[flag] == "1")
         let files = FileManager.default
         let nonce = UUID().uuidString
         let dir = files.temporaryDirectory.appendingPathComponent(nonce, isDirectory: true)
@@ -385,16 +438,37 @@
         try compiler.run()
         compiler.waitUntilExit()
         try demand(compiler.terminationStatus == 0)
+        let activity = ActivityTracker.count()
+        let control = actions ? try DesktopControl(loginPath: LoginLock.loginPath()) : nil
+        func preflight() throws {
+          try demand(control?.current == true && desktopAvailable() && CGDisplayIsAsleep(CGMainDisplayID()) == 0)
+          try demand(ActivityTracker.count() == activity)
+          try ActivityTracker.checkAppAction()
+        }
+        if actions {
+          try preflight()
+          try Data().write(to: sentinel.appendingPathExtension("actions"))
+        }
         if offSpace { try Data().write(to: sentinel.appendingPathExtension("offspace")) }
         try Data().write(to: sentinel)
+        let other = dir.appendingPathComponent("Second.app", isDirectory: true)
+        if actions {
+          try files.copyItem(at: bundle, to: other)
+          info["CFBundleIdentifier"] = id + ".second"
+          try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+            .write(to: other.appendingPathComponent("Contents/Info.plist"))
+        }
         let workspace = NSWorkspace.shared
         let front = try XCTUnwrap(workspace.frontmostApplication)
         var launched = [NSRunningApplication]()
         func launch(_ request: DesktopInstallation.Request) async throws -> ProcessRef {
-          let app = try await workspace.openApplication(at: bundle, configuration: request.configuration)
+          if actions { try preflight() }
+          let distinct = actions && !launched.isEmpty
+          let url = distinct ? other : bundle
+          let app = try await workspace.openApplication(at: url, configuration: request.configuration)
           launched.append(app)
           let process = try XCTUnwrap(ProcessRef(app))
-          try demand(process.bundle == id && process.location == bundle.resolvingSymlinksInPath())
+          try demand(process.bundle == (distinct ? id + ".second" : id) && process.location == url.resolvingSymlinksInPath())
           let report = dir.appendingPathComponent(String(process.pid))
           let limit = ContinuousClock.now + .seconds(2)
           while !files.fileExists(atPath: report.path) && .now < limit {
@@ -464,12 +538,65 @@
             XCTAssertTrue(first.isCurrent)
             XCTAssertEqual(front, workspace.frontmostApplication)
           } else {
-            let second = try await launch(.newInstance(selected: first))
+            let second = try await launch(actions ? .ensureRunning : .newInstance(selected: first))
             let received = LaunchReceipt(pid: second.pid, started: second.launched, identity: id)
-            try received.verify(expected: id, previous: [first.pid], dispatched: dispatched,
-              current: [original, received], existing: [original])
+            if !actions {
+              try received.verify(expected: id, previous: [first.pid], dispatched: dispatched,
+                current: [original, received], existing: [original])
+            }
             XCTAssertNotEqual(first.pid, second.pid)
             XCTAssertTrue(first.isCurrent && second.isCurrent)
+            if actions {
+              func apply(_ action: ApplicationAction, to process: ProcessRef) throws {
+                print("LaunchLab request", action, process.pid == first.pid ? "A" : "B")
+                defer {
+                  let app = try? process.validate()
+                  print("LaunchLab front", workspace.frontmostApplication?.processIdentifier == process.pid,
+                    "hidden", app?.isHidden as Any, "alive", process.isCurrent)
+                }
+                try action.change(process, deadline: .now + .seconds(5), onDispatch: {}, check: preflight)
+              }
+              XCTAssertThrowsError(try ApplicationAction.quit.change(first, deadline: .now,
+                onDispatch: { XCTFail("expired quit") }, check: {}))
+              for process in [first, second, first, second] {
+                try apply(.activate, to: process)
+                XCTAssertEqual(workspace.frontmostApplication, try process.validate())
+              }
+              // The local approval panel owns focus at dispatch. Test a background
+              // target, and still exercise graceful termination if hiding fails.
+              var visibilityError: Error?
+              do {
+                try apply(.hide, to: first)
+                XCTAssertTrue(try first.validate().isHidden)
+                try apply(.restore, to: first)
+                XCTAssertFalse(try first.validate().isHidden)
+                if AXIsProcessTrusted() {
+                  try apply(.activate, to: second)
+                  try apply(.hide, to: second)
+                  XCTAssertTrue(try second.validate().isHidden)
+                  try apply(.restore, to: second)
+                  XCTAssertFalse(try second.validate().isHidden)
+                } else {
+                  XCTAssertThrowsError(try ApplicationAction.hide.change(second, deadline: .now + .seconds(1),
+                    onDispatch: { XCTFail("no AX authority") }, check: preflight)) {
+                    XCTAssertTrue($0 is AXPermissionDenied)
+                  }
+                }
+              } catch Refusal.unconfirmed {
+                visibilityError = Refusal.unconfirmed
+              }
+              try apply(.quit, to: second)
+              XCTAssertFalse(second.isCurrent)
+              try apply(.activate, to: first)
+              let report = dir.appendingPathComponent(String(first.pid))
+              try Data().write(to: report.appendingPathExtension("draft"))
+              XCTAssertThrowsError(try apply(.quit, to: first)) {
+                XCTAssertEqual($0 as? Refusal, .unconfirmed)
+              }
+              XCTAssertTrue(first.isCurrent)
+              XCTAssertTrue(files.fileExists(atPath: report.appendingPathExtension("preserved").path))
+              if let visibilityError { throw visibilityError }
+            }
           }
           XCTAssertThrowsError(try DesktopInstallation.selectedInstallation(first))
         } catch {
@@ -524,6 +651,19 @@
             notes, fallback: "Notes", languages: ["zh-Hans-CN"]), "备忘录")
       }
       let editor = try XCTUnwrap(apps.first { $0.app.bundle == "com.apple.TextEdit" })
+      let target = ApplicationTarget(editor)
+      XCTAssertThrowsError(try ApplicationTarget.select("Uninstalled", in: [target])) {
+        XCTAssertTrue($0 is ApplicationTarget.Missing)
+      }
+      XCTAssertThrowsError(try ApplicationTarget.select("Text", in: [target]))
+      XCTAssertThrowsError(try ApplicationTarget.select(editor.app.bundle, in: [target, target])) {
+        XCTAssertEqual($0 as? Refusal, .ambiguous)
+      }
+      XCTAssertEqual(try ApplicationTarget.select("textedit", in: [target]).app, editor.app)
+      XCTAssertThrowsError(try ApplicationAction.open.perform(target, deadline: .now + .seconds(2),
+        onDispatch: { XCTFail("cancelled") }, check: { throw CancellationError() })) {
+        XCTAssertTrue($0 is CancellationError)
+      }
       XCTAssertTrue(editor.app.strong)
       XCTAssertEqual(editor.app.running, false)
       XCTAssertEqual(editor.app.identity.count, 64)

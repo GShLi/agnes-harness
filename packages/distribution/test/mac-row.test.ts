@@ -378,7 +378,13 @@ it('matches the shared Swift capability limits', async () => {
     readFileSync(new URL('../../computer-use/cua-macos/test/mac-contract.json', import.meta.url), 'utf8'),
   ) as [
     string,
-    { action: import('@agnes/cua-contract').Action; mode?: string; key?: string; interaction?: string },
+    {
+      action: import('@agnes/cua-contract').Action
+      mode?: string
+      key?: string
+      modifiers?: string[]
+      interaction?: string
+    },
     Record<string, number>?,
   ][]
   const actions = new Set(data.filter(([route]) => route !== 'deny').map(([, r]) => r.action))
@@ -434,7 +440,56 @@ it('matches the shared Swift capability limits', async () => {
       canRequest: desktop,
     })
   }
+  for (const [desktop, stepAllowed] of [
+    [false, false],
+    [true, false],
+    [true, true],
+  ] as const) {
+    const caps = macCapabilities(
+      {
+        ...summary,
+        items: [
+          {
+            ...navigation,
+            mechanism: 'CGEventToPid',
+            observation: 'o',
+            elements: ['e'],
+            canExecute: true,
+            status: 'supported',
+            reason: undefined,
+            limits: { 'shift+Tab': 1 },
+          },
+        ],
+      },
+      { screen: true, accessibility: true, locked: false, helperBuild: 'test' },
+      {
+        generation: 'test',
+        target: 'w',
+        vision: false,
+        desktop,
+        stepAllowed,
+        writesAllowed: true,
+        requiresReview: () => false,
+        drafts: macInput(),
+      },
+    )
+    expect(caps.items[0]).toMatchObject({
+      canExecute: false,
+      canRequest: stepAllowed,
+      reason: stepAllowed ? 'APPROVAL_REQUIRED' : 'BLOCKED',
+    })
+  }
   for (const [, request, limits] of data) {
+    if (limits && request.key && request.interaction === 'focus' && !request.key.startsWith('Arrow')) {
+      const chord = [...(request.modifiers ?? []), request.key].join('+')
+      expect(limits).toEqual({ [chord]: 1 })
+      expect(summary.items.find((c) => c.action === 'key' && c.limits[chord] === 1)).toMatchObject({
+        canExecute: false,
+        way: 'focus',
+        mechanism: 'CGEventToPid',
+      })
+      continue
+    }
     if (limits)
       expect(
         summary.items.find(

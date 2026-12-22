@@ -186,6 +186,12 @@ final class SessionFence {
   // Work lane only. Keep the reviewed target live through every final AX check.
   private var inputGuard: (() throws -> Void)?
   private var reviewed: Int?
+
+  // The input guard must still authenticate the click and check for takeover.
+  func reviewedKeyActivity(original: Int) -> Int? {
+    guard reviewStart == original, let reviewed, reviewed == original + 1 else { return nil }
+    return reviewed
+  }
   private(set) var reviewStart: Int?
   func confirmLocalClick(before: Int, after: Int) throws {
     try acceptReview(before, current: after, allowed: reviewed == before && after == before + 1)

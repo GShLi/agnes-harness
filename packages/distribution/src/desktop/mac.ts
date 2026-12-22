@@ -5,6 +5,7 @@ import { createInterface } from 'node:readline/promises'
 import { promisify } from 'node:util'
 import { macControlStamp, stopMacDesktop } from '@agnes/cua-macos'
 import { AGH_DIR } from '@agnes/protocol'
+import { type AppCommand, runAppCommand } from './mac-app.js'
 import { consoleSession, demo } from './mac-console.js'
 import { probe, scopedPayload, withLease } from './mac-device.js'
 import { executable, requireSafe } from './mac-files.js'
@@ -17,6 +18,7 @@ export { desktopHistoryRoute } from './history-view.js'
 export type { HandoffViewer, MacPayload }
 
 type Command =
+  | AppCommand
   | 'install'
   | 'uninstall'
   | 'demo'
@@ -28,6 +30,7 @@ type Command =
   | 'stop-all'
 type IO = {
   env?: NodeJS.ProcessEnv
+  stderr?: NodeJS.WritableStream & { isTTY?: boolean }
   stdin: NodeJS.ReadableStream & { isTTY?: boolean }
   stdout: NodeJS.WritableStream & { isTTY?: boolean }
 }
@@ -67,6 +70,10 @@ async function interactive<T>(
 }
 
 async function perform(command: Command, payload: MacPayload, io: IO, json: boolean, abort: AbortController) {
+  if (typeof command === 'object') {
+    if (payload.channel === 'release') throw new Error('DESKTOP_REQUIRED')
+    if (!io.stdin.isTTY || !io.stderr?.isTTY || (!json && !io.stdout.isTTY)) throw new Error('TTY_REQUIRED')
+  }
   const { homedir: home, uid } = userInfo()
   macArchitecture()
   requireSafe(uid !== 0 && uid === process.getuid?.())
@@ -131,8 +138,24 @@ async function perform(command: Command, payload: MacPayload, io: IO, json: bool
       return 1
     }
     const desktopControl =
-      command === 'demo' || command === 'start' ? macControlStamp(join(verified.app, executable)) : undefined
+      typeof command === 'object' || command === 'demo' || command === 'start'
+        ? macControlStamp(join(verified.app, executable))
+        : undefined
     let status = await probe(verified)
+    if (typeof command === 'object') {
+      requireSafe(desktopControl && io.stderr)
+      if (!status.available) throw new Error('DESKTOP_UNAVAILABLE')
+      if (!status.ready) throw new Error('PERMISSIONS_REQUIRED')
+      const result = await runAppCommand(
+        join(verified.app, executable),
+        command,
+        desktopControl,
+        io.stderr,
+        signal,
+      )
+      print(JSON.stringify(result, null, json ? undefined : 2))
+      return 0
+    }
     const selected =
       command === 'permissions screenRecording'
         ? 'screenRecording'

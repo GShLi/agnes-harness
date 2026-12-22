@@ -8,6 +8,52 @@ final class PointerTests: XCTestCase {
   let b = CGPoint(x: 34, y: 8)
   let base: Object = ["target": "t", "interaction": "focus"]
 
+  func testFolderRequiresDirectLocalDirectoryAndExactSelection() throws {
+    let parent = "file:///Lab/"
+    let item = try XCTUnwrap(URL(string: "file:///Lab/Item/"))
+    XCTAssertTrue(FolderPointer.child(item, of: parent, named: "Item"))
+    for raw in ["file:///Lab/Item", "file:///Lab/Other/", "file:///Lab/Item/?x",
+      "file:///Lab/Item/#x", "file:///Lab/Sub/Item/", "file://host/Lab/Item/",
+      "https://example.invalid/Lab/Item/", "file:///Lab/../Item/"] {
+      XCTAssertFalse(FolderPointer.child(try XCTUnwrap(URL(string: raw)), of: parent, named: "Item"))
+    }
+    for name in ["", ".", "..", "Tool.app", "Secret", "a/b", "%2f", ".hidden"] {
+      XCTAssertFalse(FolderPointer.child(item.appendingPathComponent(name, isDirectory: true),
+        of: item.absoluteString, named: name))
+    }
+    func matches(_ after: [Int], _ flags: CGEventFlags, _ before: [Int] = [1]) -> Bool {
+      FolderPointer.matches(after, before: before, target: 3, order: [1, 2, 3, 4], flags: flags)
+    }
+    XCTAssertTrue(matches([3], []))
+    XCTAssertTrue(matches([1, 3], .maskCommand))
+    XCTAssertTrue(matches([], .maskCommand, [3]))
+    XCTAssertTrue(matches([3, 2, 1], .maskShift))
+    XCTAssertFalse(matches([1, 2, 3], .maskCommand))
+    XCTAssertFalse(matches([1, 3], .maskShift))
+    XCTAssertFalse(matches([3], .maskShift, []))
+    XCTAssertFalse(matches([3], [], [1, 2]))
+    XCTAssertFalse(matches([3, 3], []))
+    XCTAssertFalse(matches([1, 4], .maskCommand))
+    var r = base.merging(["action": "click", "element": "e", "observation": "o",
+      "count": 1, "button": "left"]) { $1 }
+    for mods in [[], ["shift"], ["meta"], ["ctrl"], ["alt"], ["shift", "meta"]] {
+      r["modifiers"] = mods
+      XCTAssertEqual(try FolderPointer.permits(PointerRequest(r), hold: false),
+        mods.isEmpty || mods == ["shift"] || mods == ["meta"])
+    }
+    r["modifiers"] = ["meta"]
+    r["count"] = 2
+    XCTAssertFalse(try FolderPointer.permits(PointerRequest(r), hold: false))
+    r["modifiers"] = [String]()
+    XCTAssertTrue(try FolderPointer.permits(PointerRequest(r), hold: false))
+    r["count"] = 1
+    XCTAssertFalse(try FolderPointer.permits(PointerRequest(r), hold: true))
+    r["button"] = "right"
+    XCTAssertTrue(try FolderPointer.permits(PointerRequest(r), hold: false))
+    r["button"] = "middle"
+    XCTAssertFalse(try FolderPointer.permits(PointerRequest(r), hold: false))
+  }
+
   func testPointerBindingCannotAlsoArmPaste() {
     let pair = PointerPair(button: .left, flags: 0, clicks: 1, start: a, end: b)
     var binding = KeyWatch.Binding(
@@ -229,6 +275,12 @@ final class PointerTests: XCTestCase {
 // dispatch on a private, non-activating window in the test process.
 private final class PointerSurface: NSView {
   var events = [NSEvent]()
+  let hint = NSTextField(labelWithString: "Option info")
+  override func mouseMoved(with event: NSEvent) {
+    if bounds.contains(convert(event.locationInWindow, from: nil)) {
+      hint.isHidden = false
+    }
+  }
   override var acceptsFirstResponder: Bool { true }
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
   override func mouseDown(with event: NSEvent) { events.append(event) }
@@ -302,6 +354,26 @@ extension PointerTests {
       let box = try g.pixels(CGRect(x: 0, y: 0, width: 100, height: 100), inset: 2)
       let p = try g.pointer(100, 100, pixel: true, revealed: [box])
       let local = CGPoint(x: p.x, y: 100 - p.y)
+      surface.hint.frame = CGRect(x: 4, y: 4, width: 90, height: 18)
+      surface.hint.isHidden = true
+      surface.addSubview(surface.hint)
+      let cursor = try XCTUnwrap(CGEvent(source: nil)?.location)
+      let idle = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .mouseMoved)
+      let move = try PointerRequest(base.merging(["action": "mouse_move", "observation": "o",
+        "point": [250, 500], "space": "relative"]) { $1 })
+      guard case .point(let x, let y) = move.start else { return XCTFail("Missing move point") }
+      let location = try g.pointer(x, y, pixel: move.pixel, revealed: [])
+      let input = try move.singleEvent(at: location)
+      let moved = try XCTUnwrap(NSEvent.mouseEvent(
+        with: XCTUnwrap(NSEvent(cgEvent: input)).type,
+        location: CGPoint(x: input.location.x, y: 100 - input.location.y), modifierFlags: [],
+        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+        context: nil, eventNumber: 0, clickCount: 0, pressure: 0))
+      XCTAssertTrue(surface.hint.isHidden)
+      let receiver = try XCTUnwrap(window.contentView?.hitTest(moved.locationInWindow))
+      XCTAssertEqual(moved.type, .mouseMoved)
+      receiver.mouseMoved(with: moved)
+      XCTAssertFalse(surface.hint.isHidden)
       let types: [NSEvent.EventType] = [
         .leftMouseDown, .leftMouseDragged, .leftMouseUp, .leftMouseDown, .leftMouseUp,
         .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp,
@@ -315,6 +387,10 @@ extension PointerTests {
             pressure: 1))
         window.sendEvent(event)
       }
+      let stable = CGEvent(source: nil)?.location == cursor
+      let quiet = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .mouseMoved) >= idle
+      print("Adjacent stable=\(stable) motionIdleMonotonic=\(quiet) target=\(surface.events.count) neighbor=\(neighbor.events.count)")
+      XCTAssertTrue(stable)
       XCTAssertEqual(surface.events.map(\.type), types)
       XCTAssertTrue(
         surface.events.allSatisfy {

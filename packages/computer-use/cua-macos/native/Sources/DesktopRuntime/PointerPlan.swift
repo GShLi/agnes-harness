@@ -96,17 +96,29 @@ struct PointerPlan {
     let point: CGPoint
     let element: ElementState
     let path: AXPath
-    func check(_ observation: Observation, unchanged: Bool) throws {
+    func check(_ observation: Observation, unchanged: Bool, flags: CGEventFlags = []) throws {
       let control = element.control
       if !observation.elements.isEmpty {
         guard observation.complete else { throw Refusal.stale }
-        try observation.checkTreePath(element)
+        if element.folder != nil && !unchanged {
+          try observation.checkFolderSelection(element, flags: flags)
+        } else {
+          try observation.checkTreePath(element)
+          if let folder = element.folder {
+            guard observation.folderCollection(element) != nil,
+              FolderPointer(control, label: element.rawLabel) == folder
+            else { throw Refusal.stale }
+          }
+        }
       }
       guard try observation.window.hit(point) == control.node, try AXPath(control) == path,
         control.node.bounds == element.frame,
         control.node.read(kAXRoleAttribute) as? String == control.role
       else { throw Refusal.stale }
-      if unchanged { try element.validate(editing: element.text != nil) }
+      if unchanged || element.folder != nil || element.text != nil {
+        try element.validate(editing: unchanged && element.text != nil,
+          selecting: !unchanged && element.text != nil)
+      }
     }
   }
 
@@ -150,6 +162,7 @@ struct PointerPlan {
     // Never turn an unclassified command, link, menu, submission or
     // window decoration into an ordinary coordinate write.
     switch el.control.role {
+    case kAXRowRole, kAXGroupRole, kAXImageRole: return el.folder != nil
     case kAXSliderRole: return el.catalog.setting != nil
     case kAXCheckBoxRole, kAXRadioButtonRole: return el.catalog.command != nil
     case kAXTextFieldRole, kAXTextAreaRole: return el.text != nil
@@ -215,6 +228,12 @@ struct PointerPlan {
       }
       guard Self.allowed(el), el.frame?.contains(point) == true, el.id != obs.submission?.element.id
       else { throw Refusal.forbidden }
+      if el.folder != nil {
+        guard FolderPointer.permits(r, hold: request["holdMs"] != nil),
+          let collection = obs.folderCollection(el),
+          r.flags != .maskShift || collection.selection?.count == 1
+        else { throw Refusal.forbidden }
+      }
       let anchor = Anchor(point: point, element: el, path: try AXPath(el.control))
       try anchor.check(obs, unchanged: true)
       return anchor
@@ -260,7 +279,7 @@ struct PointerPlan {
     guard try identity.pointerWindow() == receiver, !receiver.usesAX || observation.focusedDocument
     else { throw Refusal.stale }
     try observation.context.check(identity.window)
-    try start.check(observation, unchanged: unchanged)
+    try start.check(observation, unchanged: unchanged, flags: input.flags)
     try end?.check(observation, unchanged: unchanged)
     if unchanged {
       try scrollArea?.validate()
@@ -276,6 +295,17 @@ struct PointerPlan {
   // receiver. Unobservable hover, menus and unchanged controls require
   // fresh inspection by the caller, never a second dispatch.
   func verified() throws -> Bool {
+    if let folder = start.element.folder, input.count == 2 {
+      // Navigation replaces both the title and the old item. Require proof
+      // from the original AX window and its original visible CG layer.
+      let identity = observation.window
+      try identity.window.validate()
+      guard let id = identity.screenID, observation.expires > .now,
+        let document = identity.window.ax.read(kAXDocumentAttribute) as? String,
+        Data(document.utf8) == folder.destination else { return false }
+      try WindowLayer.requireVisible(id: id, pid: identity.window.owner.pid, bounds: identity.rect)
+      return true
+    }
     try check(unchanged: false)
     if !bars.isEmpty {
       guard let scrollArea else { return false }
@@ -289,6 +319,11 @@ struct PointerPlan {
     }
     guard input.action != "mouse_move", input.button == .left else { return false }
     let old = start.element
+    if old.folder != nil {
+      // check(unchanged: false) already proved the exact new selection.
+      guard let before = observation.folderCollection(old)?.selection else { return false }
+      return input.flags == .maskCommand || before != [old.control.node]
+    }
     let now = ElementState(old.control)
     guard now.enabled, now.rawLabel == old.rawLabel else { return false }
     switch old.control.role {
@@ -329,6 +364,7 @@ extension Desktop {
     let elements = onlyPixels ? views?.controls.map(ElementState.init) ?? [] : obs?.elements ?? []
     let eligible = elements.filter { el in
       PointerPlan.allowed(el) && (try? el.validate()) != nil
+        && (el.folder == nil || obs?.folderCollection(el) != nil)
         && (views?.regions.contains { views?.controls[$0.index].node == el.control.node } ?? true)
     }
     var refusal = reason
@@ -377,11 +413,14 @@ extension Desktop {
         watch.end()
       }
     }
-    let ids = onlyPixels ? [] : eligible.map(\.id)
+    let ids = onlyPixels ? [] : eligible.filter { $0.folder == nil }.map(\.id)
+    let clicks = onlyPixels ? [] : eligible.map(\.id)
     func row(_ action: String, _ variant: String? = nil, _ extra: String? = nil) -> Object {
       var result = MacCapability.row(
         action, "CGEventToPid", variant: variant,
-        reason: refusal ?? extra, elements: ids, observation: obs?.id)
+        reason: refusal ?? extra ?? (action != "click" && !onlyPixels && ids.isEmpty
+          ? "NO_MATCHING_CONTROL" : nil),
+        elements: action == "click" ? clicks : ids, observation: obs?.id)
       result["limits"] = PointerRequest.limits(action, pixel: views != nil, relative: !onlyPixels)
       return result
     }

@@ -225,6 +225,7 @@
       var owner: [String]?
       var leases = [String: Object]()
       var desktops = [String: Desktop]()
+      var stepKeys = false
       var grantRevisions = [String: Int]()
       func send(_ result: Object) throws {
         sent += 1
@@ -262,6 +263,8 @@
             var opened = false
             defer { if !opened { _ = try? fence.stop(id, epoch: nil) } }
             owner = principal
+            // The permission mode is part of the immutable connection principal.
+            stepKeys = p["permissionMode"] as? String == "step"
             leases = leases.filter { (try? fence.check($0.key)) != nil }
             desktops = desktops.filter { leases[$0.key] != nil }
             grantRevisions = grantRevisions.filter { leases[$0.key] != nil }
@@ -274,7 +277,7 @@
                 process: selected, ownedSample: sample, build: config.helperBuild, access: fence,
                 key: pairing.key, model: model, authorizedDesktop: authorizedDesktop,
                 clipboard: clipboard, sampleStep: sample && p["permissionMode"] as? String == "step",
-                app: pending?.app ?? ref())
+                stepKeys: stepKeys, app: pending?.app ?? ref())
             }
             if let arbiter, let desktopPID, desktopPID != selected?.pid,
               pending != nil || p["permissionMode"] as? String == "step"
@@ -332,7 +335,7 @@
                     desktops[id] = try Desktop(
                       process: process, ownedSample: false, build: config.helperBuild,
                       access: fence, key: pairing.key, model: true, authorizedDesktop: true,
-                      app: pending.app)
+                      stepKeys: stepKeys, app: pending.app)
                   }
                   result["payload"] = receipt
                 } else {

@@ -39,6 +39,25 @@ node tools/toolchain/run.mjs --filter @agnes/cli build:mac-cua
 
 调试构建更新后，旧授权可能仍绑定之前的临时签名。若重新检测仍未生效，在“系统设置 → 隐私与安全性”中打开未生效的权限列表，选中旧的 AGH Computer Use 并点减号移除。点加号，按 ⇧⌘G 输入 `~/Applications/AGH Computer Use.app`，添加当前版本并开启开关。只处理未生效的项目。Desktop 和 CLI 共用该授权，可运行 `./packages/cli/bin/agh computer-use status` 复核。
 
+## 本机应用管理（仅开发版）
+
+从本机终端执行，每条命令都需要核对配对码并在 Mac 上确认一次，包括披露应用列表或查询结果。先按上文完成安装和权限检查。仅选择获准操作的测试应用。名称可含空格，使用引号包裹。
+
+```sh
+./packages/cli/bin/agh computer-use app list --json
+./packages/cli/bin/agh computer-use app find "Example Editor"
+./packages/cli/bin/agh computer-use app open org.example.Editor
+./packages/cli/bin/agh computer-use app activate org.example.Editor
+./packages/cli/bin/agh computer-use app hide org.example.Editor
+./packages/cli/bin/agh computer-use app restore org.example.Editor
+./packages/cli/bin/agh computer-use app quit org.example.Editor
+```
+
+- 将示例名称或 Bundle ID 替换为目标。按本地化名称、原名称或 Bundle ID 忽略大小写精确匹配。列表只含当前用户的普通应用。未运行的应用沿用已签名目录范围（系统、公共和用户应用目录及其 Utilities 子目录）。查不到或不在可信目录内返回 `APP_NOT_FOUND`。多项匹配返回 `AMBIGUOUS`。弱身份仅供查询。
+- `open` 返回运行实例或在后台启动。比较 `started` 和 `app.instance` 核对复用。需要另开时使用 `app new <Bundle ID>`，必须单独确认。单例应用未创建独立进程返回 `UNSUPPORTED`。操作后若有多个同名实例，先在本机手动消除歧义。
+- `activate` 核对实际前台进程，`restore` 只取消隐藏，不恢复最小化窗口。`quit` 只请求正常退出。若仍在等待保存或无法确认退出，返回 `UNKNOWN_OUTCOME`。请手动检查，不要自动重试。可用菜单栏“停止控制”、Ctrl+C 或 `agh computer-use stop-all` 停止，已送达的操作可能生效。
+- 成功时 stdout 输出 JSON，`--json` 使用单行且允许重定向 stdout。配对码和错误走 stderr。stdin 和 stderr 须为交互终端，无终端时立即返回 `TTY_REQUIRED`。退出码为成功 0、拒绝或未确认 1、用法错误 2、取消 130。该入口不授予模型新权限。
+
 ## 自检与配对
 
 先关闭引导，运行自检。它会创建两个临时窗口，在第一个窗口填入文字并切换复选框，检查第二个窗口有草稿，然后退出。自检期间请暂缓键鼠输入。
@@ -231,14 +250,15 @@ Desktop 的开发环境使用本工作树下的 `.agnes-scratch/desktop-user-dat
 
 以下指针事件均要求 `mechanism: "CGEventToPid"`。
 
-- 限已授权 Desktop、唯一前台标准窗、单块未旋转非镜像显示器。视窗必须完整可见。仅接受可复查的复选框、单选按钮、滑块及普通编辑控件。父链、系统命中、焦点、位置和进程身份必须一致。多窗、遮挡、不可识别的按钮、菜单、敏感或不完整目标会被拒绝。
+- 限已授权 Desktop、唯一前台标准窗、单块未旋转非镜像显示器。视窗必须完整可见。常规目标为可复查的复选框、单选按钮、滑块及普通编辑控件。父链、系统命中、焦点、位置和进程身份必须一致。多窗、遮挡、不可识别的按钮、菜单、敏感或不完整目标会被拒绝。
 - `mouse_move` 与 `click` 接受元素或点。相对点附 `observation` 和 `space: "relative"`，从左上角以 0–999 千分位向下取整。像素点附最近一次发布的 `frame` 和 `space: "pixel"`，必须位于未遮盖且能核对控件的区域。混合像素与元素只用同一份 SOM 的帧和观察。
 - `click` 支持左单击、左双击、右或中单击。仅单击接受 `holdMs` 1–1500。`drag` 按 `element_element`、`element_point`、`point_element`、`point_point` 查询，`durationMs` 1–2000，同窗两端解析后仍须不同。两者可附唯一的 shift、ctrl、alt、meta 事件标志，不按住系统修饰键。按步骤授权时点击和拖动需要审批。
+- 目录项仅在完整 AX 观察中接受元素或相对点点击。聚焦的列表、表格或大纲必须直接包含该项目，窗口文档和项目 URL 须标识本地父子目录，名称须一致且不含点号、路径分隔符等。Helper 不访问文件系统，也不返回路径。支持无修饰左单击、左双击、右单击，以及仅带 meta 或 shift 的左单击。初始多选、Shift 无唯一锚点、长按、像素定位和拖动目录项均拒绝。二次按下前必须读回唯一选中目标，双击后仅同窗文档变为预期目录才确认。应用未提供这些 AX 证据时不可依靠坐标绕过。
 - 前台 `scroll` 只投递一个滚轮事件，每轴 −10 到 10 行，正值向左或向上。两轴均非零时要求两条滚动条都能单独读回。任一方向无证据时不能认定成功，禁止拆开重发。
 - 同一动作内释放。守护进程只对本次已观察到的按下进行释放，并核对最后送达的位置。停止、接管、断连时停止后续运动。位置、标签或释放不符会保留隔离标记。极短拖动可能来不及送达终点，此时不得补投。
 - 回执 `pointer.systemPointerMoved` 和 `pointer.focusChanged` 记录动作前后的变化，缺失证据时为 `unknown`。仅事件送达无法证明悬停提示、右键菜单或业务效果。收到 `next: "verify"` 后先重新列窗、采集并检查实际结果，不要重试。成功的输入也需重新观察后才能继续。
 
-进程内窗口验证不注入系统事件。仅在已授权的隔离测试桌面运行第二条命令，它会激活临时 EditLab 窗口，核对同名双窗复选框的响应次数、焦点变化和遮挡拒绝，再关闭邻窗验证单窗定向点击。运行时保持鼠标在窗口外。
+进程内窗口验证不注入系统事件。第一条命令使用临时 AppKit 窗口和非持久化离线 WebKit 页面，检查局部悬停提示、勾选、中键 auxclick 次数和拖选文本。运行时保持设备空闲。页面测试直接向命中视图传递本地事件，不能证明外部浏览器接收了定向输入。仅在已授权的隔离测试桌面运行第二条命令，它会激活临时 EditLab 窗口，核对同名双窗复选框的响应次数、焦点变化和遮挡拒绝，再关闭邻窗验证单窗定向点击。运行时保持鼠标在窗口外。
 
 ```sh
 AGH_CUA_POINTER_LAB=1 mise exec -- node tools/toolchain/run.mjs exec swift test --package-path packages/computer-use/cua-macos/native --filter PointerTests
@@ -328,7 +348,15 @@ AGH_CUA_MACOS_LIVE=1 node tools/toolchain/run.mjs exec vitest run packages/distr
 | `key a` + `["meta"]`，background | 已聚焦且光标折叠的非空多行框，AXSelectedTextRange | 全选同一字段，原文和文档未变 |
 | `key ArrowUp` 或 `ArrowDown`，focus | Desktop 已授权、已在前台的本地文稿，AXSelectedTextRange | 从单一光标移到文首或文末，加 Shift 从光标扩选到对应边界。原窗、文稿、正文和 UTF-16 选区须精确读回 |
 | `key ArrowLeft` 或 `ArrowRight`，focus | Desktop 已获准、已在最前且无遮挡的多行编辑区，CGEventToPid | 方向可用，按放回执匹配，单个字素的移动或选区变化符合预期 |
+| `Space`、`Backspace`、`Delete`，focus，`[]` | 已验证的单一本地文稿光标 | 插入一个空格或删除前后一个字素，原字段全文和光标均匹配 |
+| `Home`、`End`、`PageUp`、`PageDown`，focus，`[]` | 可核对可见字符范围的文稿 | 同文稿内容不变，读回边界或同方向可见范围变化 |
+| `Tab`，focus，`[]` 或 `["shift"]` | 两个已核实普通文本框 | 焦点进入同窗唯一另一字段 |
+| `b`、`f`，focus，`["ctrl"]` | 已验证的单一本地文稿光标 | 正文不变，光标向左或向右移动一个字素 |
 | `type`，background | 通过本轮正文引用向同一光标插入，AXSelectedText | 原窗口、字段和文档不变，逐 UTF-16 单元核对正文与插入点 |
+
+新增的 11 种组合仅用于 Desktop 分步确认会话。用一次完整 AX 观察中的 `target`、`observation` 和唯一 `element` 查询目标能力，需有同观察的 `CGEventToPid` 行，且完整组合名在 `limits` 中为 1。例如 `shift+Tab` 对应 `key: "Tab"` 和 `modifiers: ["shift"]`，不可拼接独立上限。新组合禁止 `holdMs`，逐次核实审批动作与后果。真实模型路径仅接受送达已认证 Desktop 的一次审批点击，焦点变化、额外输入和撤权都会中止。未确认时不得重发。裸复制、剪切、粘贴、Enter、Esc、系统切换及未列出的组合保持拒绝。
+
+通用工具动作和原有方向键约束不变。契约摘要包含新增组合，升级或回退须结束旧租约并成套更换 CLI、Desktop 运行时、插件和 Helper，重新配对。开发专用的应用管理命令不向模型暴露退出或隐藏权限。
 
 文稿首尾快捷键仅接受 `["meta"]` 或 `["meta","shift"]`（顺序不限），不接受 `holdMs`。只使用当前观察的 focus 选区能力，核对字段和方向，按指定范围写入一次。不会投递原始 Command 事件，也不会回退到系统输入。只接受 AX 文稿属性为无主机名的本地文件 URL、完整控件树、单一可编辑多行区、无提交或歧义控件、已聚焦且无遮挡的窗口。不打开该文件。已有选区、已在目标边界、字素内部光标、布局变化或输入法模式均拒绝。只核实选区范围，不保证扩选的活动端。写后无法核实会暂停后续输入，不重试。
 

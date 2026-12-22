@@ -172,7 +172,9 @@ extension Desktop {
       ? sampleStep && plan?.submission != nil
       : window != nil || (plan.map { DevicePlan.permitsReviewClick($0.request) } ?? false)
     let current = ActivityTracker.stamp(access)
-    if let deadline = window?.deadline ?? (plan?.pointer != nil ? plan?.deadline : nil),
+    let stepKey = plan?.keyboard?.shortcut?.isDirectedChord == true
+    let settle = plan?.pointer != nil || stepKey
+    if let deadline = window?.deadline ?? (settle ? plan?.deadline : nil),
       arbiter.tracker.allows(reviewed.activity, current: current, step: step) {
       let limit = min(deadline, .now + .milliseconds(1200))
       while .now < limit && access.activity == current.count && !ActivityTracker.idle {
@@ -181,6 +183,12 @@ extension Desktop {
       }
     }
     do {
+      // An interactive model chord requires one verified Desktop click.
+      // withReview still checks the exact event, its recipient and timing.
+      if model && stepKey && (!stepKeys || !step || current.count != reviewed.activity.count + 1) {
+        access.takeover()
+        throw UserBusy()
+      }
       return try arbiter.tracker.withReview(
         access, original: reviewed.activity, current: current, step: step,
         check: {

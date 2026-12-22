@@ -14,6 +14,11 @@ const messages: Record<string, string> = {
   HELPER_RUNNING: '应用正在使用，请先结束配对并关闭权限窗口。',
   DESKTOP_UNAVAILABLE: '无法验证当前桌面或引导程序。请解锁屏幕并关闭其他配对和引导窗口。',
   PERMISSIONS_REQUIRED: '请运行 agh computer-use permissions，分别允许辅助功能和屏幕录制。',
+  APP_NOT_FOUND: '未找到应用。请检查名称、Bundle ID、安装位置和签名。',
+  NOT_RUNNING: '目标应用未运行。',
+  AMBIGUOUS: '存在多个匹配项，未选择任何实例。',
+  UNSUPPORTED: '该应用不支持此操作或未创建独立实例。',
+  UNKNOWN_OUTCOME: '无法确认操作结果。请检查应用或待处理的保存对话框，不要自动重试。',
   TTY_REQUIRED: '请在本机交互式终端中运行。',
   PAIRING_REQUIRED: '未完成本机配对。',
   STOP_UNCONFIRMED: '未确认本机急停或输入释放。请检查配套应用与连接，并手动核对在途操作。',
@@ -43,7 +48,7 @@ export async function runNativeCommand(p: ParsedArgs, io: MainIO) {
     const command = validateNativeCommand(
       p.command === 'doctor' ? { ...p, command: 'computer-use', positional: ['status'] } : p,
     )
-    if (releaseMacBuild && (command === 'demo' || command === 'start'))
+    if (releaseMacBuild && (typeof command === 'object' || command === 'demo' || command === 'start'))
       throw new UsageError(macUsage.join('\n'))
     const { runMacCommand } = await import('@agnes/distribution/desktop/mac')
     return await runMacCommand(command, __AGH_MAC_PAYLOAD__, io, !!p.json)

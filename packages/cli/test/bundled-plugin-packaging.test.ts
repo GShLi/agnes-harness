@@ -252,6 +252,11 @@ it.each([false, true])('registers the packaged computer tool (paired Mac: %s)', 
   }
   for (const tool of [text, vision, registered]) {
     expect(tool?.description).toContain('Never send or submit.')
+    expect(tool?.description).toContain('shift+Tab')
+    expect(tool?.classify?.({ request: { ...navigation, key: 'Tab', modifiers: ['shift'] } })).toMatchObject({
+      isReadOnly: false,
+      replay: 'never',
+    })
     expect(tool?.classify?.({ request: navigation })).toMatchObject({ isReadOnly: false, replay: 'never' })
     for (const patch of [{ key: 'Enter' }, { key: 'v' }, { holdMs: 1 }, { interaction: 'system_input' }])
       expect(() => tool?.classify?.({ request: { ...navigation, ...patch } })).toThrow('INVALID_REQUEST')

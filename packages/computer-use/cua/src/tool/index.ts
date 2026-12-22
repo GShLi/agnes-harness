@@ -1,3 +1,5 @@
+export { macStepChord, macStepKeys } from './mac-keys.js'
+
 import { isLayoutAction, type ReadOp, type Request } from '@agnes/cua-contract'
 import { CloneType, type TSchema } from '@sinclair/typebox'
 import { Check } from '@sinclair/typebox/value'

@@ -457,3 +457,33 @@ it('retires a prepared navigation when only the requested boundary disappears', 
     await runtime.close()
   }
 })
+
+it('rejects split chord limits, the wrong focus and stale or ambiguous bindings', async () => {
+  const request = parseMacRequest({
+    ...inputs.key,
+    action: 'key',
+    interaction: 'focus',
+    key: 'Tab',
+    modifiers: ['shift'],
+  })
+  const { runtime, cap, options, call, frames } = await scenario(world, 'text', request)
+  try {
+    for (const patch of [
+      { limits: { Tab: 1, shift: 1 } },
+      { limits: { 'shift+Tab': 0 } },
+      { limits: { 'shift+Tab': 2 } },
+      { observation: undefined },
+      { observation: 'stale' },
+      { elements: undefined },
+      { elements: [...(cap.elements ?? []), 'other'] },
+      { way: 'background' as const },
+      { mechanism: 'AXPress' },
+    ]) {
+      options.caps = [{ ...cap, ...patch }]
+      expect(await runtime.prepare(call, request, signal)).toEqual({ kind: 'deny', code: 'UNSUPPORTED' })
+    }
+    expect(frames.some((f) => f.header.method === 'prepare' || f.header.method === 'execute')).toBe(false)
+  } finally {
+    await runtime.close()
+  }
+})

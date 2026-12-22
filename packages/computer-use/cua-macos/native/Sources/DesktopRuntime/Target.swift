@@ -68,6 +68,7 @@ struct ElementState {
   let label: String
   let rawLabel: String?
   let value: String?
+  var folder: FolderPointer?
   let pressed: Bool
   let scrollBars: [String: ScrollBar]
   let catalog: AXCatalog
@@ -134,11 +135,16 @@ struct ElementState {
     }
     return result
   }
-  func validate(editing: Bool = false) throws {
+  func validate(editing: Bool = false, selecting: Bool = false) throws {
     guard control.node.belongs(to: control.window.owner.pid),
       try control.node.subrole() != kAXSecureTextFieldSubrole
     else { throw Refusal.stale }
     let latest = ElementState(control)
+    if selecting {
+      // Selection may evolve during a gesture. The backing document may not.
+      guard let text, let current = latest.text, current.document == text.document,
+        current.focus == text.focus, current.window == text.window else { throw Refusal.stale }
+    }
     if editing {
       guard let text, control.node.same(kAXWindowAttribute, control.window.ax),
         rawLabel?.utf16.map({ $0 }) == latest.rawLabel?.utf16.map({ $0 })

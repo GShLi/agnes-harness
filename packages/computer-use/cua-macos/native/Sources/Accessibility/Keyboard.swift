@@ -32,7 +32,14 @@ struct KeyboardLayout: Equatable {
   }
 
   func commandCode(_ letter: String) throws -> CGKeyCode {
-    try demand(letter.utf16.count == 1 && data.count >= MemoryLayout<UCKeyboardLayout>.size)
+    try letterCode(letter, command: true, shift: false)
+  }
+
+  func letterCode(_ letter: String, command: Bool, shift: Bool) throws -> CGKeyCode {
+    try demand(letter.utf8.count == 1 && ("a"..."z").contains(letter)
+      && data.count >= MemoryLayout<UCKeyboardLayout>.size)
+    let target = (shift ? letter.uppercased() : letter).utf16.first
+    let modifiers = (command ? cmdKey : 0) | (shift ? shiftKey : 0)
     return try data.withUnsafeBytes { bytes in
       let layout = bytes.baseAddress!.assumingMemoryBound(to: UCKeyboardLayout.self)
       var codes = [CGKeyCode]()
@@ -42,8 +49,8 @@ struct KeyboardLayout: Equatable {
         var output = [UniChar](repeating: 0, count: 4)
         let status = UCKeyTranslate(
           layout, code, UInt16(kUCKeyActionDown),
-          UInt32(cmdKey >> 8), keyboard, 0, &dead, output.count, &length, &output)
-        if status == noErr && dead == 0 && length == 1 && output[0] == letter.utf16.first {
+          UInt32(modifiers >> 8), keyboard, 0, &dead, output.count, &length, &output)
+        if status == noErr && dead == 0 && length == 1 && output[0] == target {
           codes.append(code)
         }
       }
@@ -55,8 +62,19 @@ struct KeyboardLayout: Equatable {
 
 enum Shortcut: Equatable {
   case newDocument, selectAll
+  case directed(KeyChord)
   case move(right: Bool, shift: Bool, hold: Int)
   case document(end: Bool, shift: Bool)
+
+  var traversesFocus: Bool {
+    if case .directed(let chord) = self { return chord.route == .focus }
+    return false
+  }
+
+  var isDirectedChord: Bool {
+    if case .directed = self { return true }
+    return false
+  }
 
   var navigatesDocument: Bool {
     if case .document = self { return true }
@@ -75,14 +93,18 @@ enum Shortcut: Equatable {
       try demand(mods == ["meta"] && r["holdMs"] == nil && ["a", "n"].contains(key))
       self = key == "a" ? .selectAll : .newDocument
     case "focus":
-      if key == "ArrowUp" || key == "ArrowDown" {
-        guard let mods, r["holdMs"] == nil, mods.contains("meta"),
-          mods.count == 1 || (mods.count == 2 && mods.contains("shift"))
-        else { throw Refusal.forbidden }
-        self = .document(end: key == "ArrowDown", shift: mods.contains("shift"))
+      guard let mods else { throw Refusal.forbidden }
+      let chord = try KeyChord(key, mods)
+      if ["ArrowUp", "ArrowDown"].contains(key) && chord.flags.contains(.maskCommand) {
+        try demand(r["holdMs"] == nil)
+        self = .document(end: key == "ArrowDown", shift: chord.flags.contains(.maskShift))
         return
       }
-      try demand(["ArrowLeft", "ArrowRight"].contains(key) && (mods == [] || mods == ["shift"]))
+      if !["ArrowLeft", "ArrowRight"].contains(key) || !(mods == [] || mods == ["shift"]) {
+        try demand(chord.directed && r["holdMs"] == nil)
+        self = .directed(chord)
+        return
+      }
       let hold = try r["holdMs"] == nil ? 1 : r.number("holdMs")
       try demand((1...1000).contains(hold))
       self = .move(right: key == "ArrowRight", shift: mods == ["shift"], hold: hold)
@@ -94,7 +116,7 @@ enum Shortcut: Equatable {
     switch self {
     case .newDocument: return "AXPress"
     case .selectAll, .document: return "AXSelectedTextRange"
-    case .move: return "CGEventToPid"
+    case .move, .directed: return "CGEventToPid"
     }
   }
 
@@ -135,6 +157,7 @@ struct KeyboardPlan {
   let shortcut: Shortcut?
   let code: CGKeyCode?
   let expected: NSRange?
+  private(set) var effect: KeyEffect?
 
   init(_ key: Shortcut?, _ el: ElementState, _ obs: Observation) throws {
     let layout = try KeyboardLayout.current()
@@ -143,7 +166,8 @@ struct KeyboardPlan {
     shortcut = key
     if key != .newDocument {
       try el.validate(editing: true)
-      try demand(el.text?.caret != nil && el.control.node.safeKeyboardLabels())
+      let eligible = key?.traversesFocus == true ? el.text?.selection != nil : el.text?.caret != nil
+      try demand(eligible && el.control.node.safeKeyboardLabels())
     }
     let control = el.control
     let owner = control.window.owner
@@ -166,6 +190,17 @@ struct KeyboardPlan {
       try obs.checkDocumentEditor(el)
       expected = try key.selection(value, caret: caret)
       code = nil
+    case .directed(let chord):
+      guard try owner.validate().isActive,
+        NSWorkspace.shared.frontmostApplication?.processIdentifier == owner.pid,
+        control.node.read(kAXFocusedAttribute) as? Bool == true,
+        try WindowLayer.visibility(WindowLayer.current(), pid: owner.pid, bounds: obs.window.rect)
+          == .visible,
+        CGPreflightPostEventAccess(), CGPreflightListenEventAccess()
+      else { throw Refusal.unavailable }
+      code = try chord.resolve(layout).code
+      effect = try KeyEffect.prepare(chord, el, obs)
+      expected = nil
     case .move(let right, _, _):
       guard !obs.restrictedWrite, el.selectable, el.text?.purpose == "type",
         let value = el.value, let caret = el.insertionPoint, let key,
@@ -207,7 +242,8 @@ struct KeyboardPlan {
 
   func check(_ el: ElementState, _ obs: Observation) throws {
     let current = try Self(shortcut, el, obs)
-    guard current.layout == layout, current.code == code, expected == current.expected
+    guard current.layout == layout, current.code == code, expected == current.expected,
+      effect == current.effect
     else { throw Refusal.stale }
   }
 }

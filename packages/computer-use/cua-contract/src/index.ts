@@ -1,4 +1,18 @@
 export type * from './lifecycle.js'
+// Paired Mac focus keys require a single limit named after the whole chord.
+export const macStepChords = [
+  'Space',
+  'Backspace',
+  'Delete',
+  'Home',
+  'End',
+  'PageUp',
+  'PageDown',
+  'Tab',
+  'shift+Tab',
+  'ctrl+b',
+  'ctrl+f',
+] as const
 export type * from './manifest.js'
 
 import type { SystemPermission } from './lifecycle.js'

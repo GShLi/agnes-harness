@@ -31,7 +31,7 @@ struct DevicePlan {
     return draft
   }
 
-  // Only prepared commands and boolean setters can consume a Desktop review click.
+  // Only reviewed actions may consume a verified Desktop click.
   // NSNumber also bridges numeric 0 and 1 to Bool, so check the wire type.
   static func permitsReviewClick(_ request: Object) -> Bool {
     guard let action = request["action"] as? String else { return false }
@@ -40,7 +40,11 @@ struct DevicePlan {
       return CFGetTypeID(value) == CFBooleanGetTypeID()
     }
     if PointerRequest.applies(request) { return ["click", "drag"].contains(action) }
-    if action == "key" { return request["key"] as? String == "n" }
+    if action == "key" {
+      if request["key"] as? String == "n" { return true }
+      guard case .directed(let chord)? = try? Shortcut(request) else { return false }
+      return KeyChord.candidates.contains { $0.0 == chord.key && $0.1 == chord.modifiers }
+    }
     return ["invoke", "perform_action", "click"].contains(action)
   }
 
@@ -138,8 +142,9 @@ extension Desktop {
       if shortcut == .newDocument {
         creation = try NewDocument(el, shortcut: true)
       } else {
-        try demand(el.selectable && !obs.restrictedWrite)
-        if shortcut.navigatesDocument {
+        try demand((shortcut.traversesFocus || el.selectable) && !obs.restrictedWrite)
+        if shortcut.isDirectedChord { try demand(stepKeys) }
+        if shortcut.navigatesDocument || shortcut.isDirectedChord {
           try access.requireControl()
           try demand(authorizedDesktop && !ownedSample && !needsCreatedEditor && access.pressMarker != nil)
         }
@@ -260,8 +265,8 @@ extension Desktop {
 
     // Only return not_sent before entering the dispatch closure. An ambiguous
     // AX response or a lost IPC response must still be verified, never replayed.
-    // Desktop edits have no local approval click. Preserve evidence of any
-    // intervening user activity even if the caret and text were restored.
+    // Keep the original activity for ordinary edits. Step chords may consume
+    // only the count bound by executeGuarded, never a fresh activity sample.
     let editing =
       ["set_value", "type", "paste", "select_text"].contains(plan.action)
       && !DevicePlan.permitsReviewClick(plan.request)
@@ -269,7 +274,9 @@ extension Desktop {
     let submissionActivity = try plan.submission.map { _ in
       try SubmissionActivity(access, prepared: plan.activity, step: sampleStep)
     }
-    var activity = submissionActivity?.count
+    let reviewedKey = plan.keyboard?.shortcut?.isDirectedChord == true
+      ? access.reviewedKeyActivity(original: plan.activity) : nil
+    var activity = reviewedKey ?? submissionActivity?.count
       ?? (ownedSample || (authorizedDesktop && editing) ? plan.activity : access.activity)
     let el: ElementState
     var clicked = false

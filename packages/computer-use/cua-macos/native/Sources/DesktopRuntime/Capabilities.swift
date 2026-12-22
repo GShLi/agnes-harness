@@ -15,6 +15,12 @@ struct CapabilityEpoch {
 }
 
 enum MacCapability {
+  static func directed(_ limits: [String: Int], element: String, observation: String) -> Object {
+    var result = row("key", "CGEventToPid", elements: [element], observation: observation)
+    result["limits"] = limits
+    return result
+  }
+
   static func navigation(up: [String], down: [String], reason: String?, observation: String?) -> Object {
     let elements = Array(Set(up + down)).sorted()
     var result = row("key", "AXSelectedTextRange",
@@ -224,6 +230,10 @@ extension Desktop {
         items.append(MacCapability.navigation(
           up: controls["ArrowUp"] ?? [], down: controls["ArrowDown"] ?? [],
           reason: blocked ?? missing, observation: obs?.id))
+      }
+      if !ownedSample, !needsCreatedEditor, blocked == nil, missing == nil, let obs,
+        let row = directedKeyRow(obs) {
+        items.append(row)
       }
       var left = controls["ArrowLeft"] ?? []
       var right = controls["ArrowRight"] ?? []

@@ -20,6 +20,21 @@ export function validateNativeCommand(parsed: ParsedArgs) {
     ([key, value]) =>
       !['positional', 'command', 'json', 'rest'].includes(key) && value !== undefined && value !== false,
   )
+  if (parsed.command === 'computer-use' && !unsupported && !parsed.rest.length && args[0] === 'app') {
+    if (args.length === 2 && args[1] === 'list') return { action: 'list' } as const
+    const action = (['find', 'open', 'new', 'activate', 'hide', 'restore', 'quit'] as const).find(
+      (item) => item === args[1],
+    )
+    const query = args[2]
+    if (
+      action &&
+      args.length === 3 &&
+      query?.trim() &&
+      query.length <= 128 &&
+      !/[/:\\\p{C}\p{Zl}\p{Zp}]/u.test(query)
+    )
+      return { action, query }
+  }
   if (
     parsed.command !== 'computer-use' ||
     !command ||
@@ -29,7 +44,7 @@ export function validateNativeCommand(parsed: ParsedArgs) {
     (parsed.json && (command.startsWith('permissions') || ['start', 'uninstall'].includes(command)))
   )
     throw new UsageError(
-      'agh computer-use [native] install | status | stop-all | permissions | start | demo | uninstall',
+      'agh computer-use [native] install | status | stop-all | permissions | start | demo | app | uninstall',
     )
   return command
 }

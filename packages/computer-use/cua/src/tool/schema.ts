@@ -264,6 +264,16 @@ export function macActions(view: View = 'text', dialect: Dialect = 'draft-07') {
       key: choices('n', 'a'),
       modifiers: Type.Array(Type.Literal('meta'), { minItems: 1, maxItems: 1 }),
     }),
+    ...[
+      {
+        key: choices('Space', 'Backspace', 'Delete', 'Home', 'End', 'PageUp', 'PageDown'),
+        modifiers: Type.Array(Type.String(), { maxItems: 0 }),
+      },
+      { key: Type.Literal('Tab'), modifiers: Type.Array(Type.Literal('shift'), { maxItems: 1 }) },
+      { key: choices('b', 'f'), modifiers: Type.Array(Type.Literal('ctrl'), { minItems: 1, maxItems: 1 }) },
+    ].map((fields) =>
+      closed({ action: Type.Literal('key'), ...element, interaction: Type.Literal('focus'), ...fields }),
+    ),
     closed({
       action: Type.Literal('key'),
       ...element,

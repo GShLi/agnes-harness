@@ -16,6 +16,9 @@ import {
   critical,
   macCapabilities,
   macLocalSummary,
+  needsStep,
+  reviewKey,
+  sampleToggles,
   summaryConnection,
 } from './mac-capabilities.js'
 import { acquireMacDevice } from './mac-device.js'
@@ -217,8 +220,7 @@ function createRow(
         check(active && current() && !retiring)
         check(active.owns(id))
         touch()
-        if ((isLayoutAction(r.action) || (r.action === 'list_windows' && r.layout)) && !active.layoutAllowed)
-          return { kind: 'deny', code: 'BLOCKED' }
+        if (needsStep(r) && !active.stepAllowed) return { kind: 'deny', code: 'BLOCKED' }
         if (r.action === 'handoff' && !active.desktop) return { kind: 'deny', code: 'DEVICE_UNAVAILABLE' }
         if (r.action === 'capture') active.retireFrame(r.target)
         if (!active.outbox.prepare(id.toolUseId, source, r)) {
@@ -421,7 +423,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
   let strong = false
   const canLaunch = (value: string) => !!desktop && strong && allowed(value)
   const installation = (value: string) => !!desktop && stopped && allowed(value)
-  const layoutAllowed = !!desktop && owner.permissionMode === 'step'
+  const stepAllowed = !!desktop && owner.permissionMode === 'step'
   const clipboard = () => !!desktop && current() && desktop.clipboard?.() === true
   const drafts = macInput(clipboard)
   const queries = new Map<
@@ -437,25 +439,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
     })
     return handoffs
   }
-  // Only the helper-owned sample positively identifies a local toggle.
-  // An arbitrary application's checkbox role is not evidence of its effect.
-  const toggles = new Map<string, { observation: string; ids: string[] }>()
-  function localToggle(
-    action: string,
-    target?: string,
-    observation?: string,
-    ids?: readonly string[],
-    booleanSetter = false,
-  ) {
-    const row = target ? toggles.get(target) : undefined
-    return (
-      !!row &&
-      row.observation === observation &&
-      !!ids?.length &&
-      (action === 'set_value' ? booleanSetter : ['invoke', 'perform_action', 'click'].includes(action)) &&
-      ids.every((id) => row.ids.includes(id))
-    )
-  }
+  const { toggles, localToggle } = sampleToggles()
   const history = macHistoryPorts(
     scope.home,
     (p) => current() && !!desktop && samePrincipal(p, owner),
@@ -480,7 +464,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
     critical: (r: Request) => {
       const toggle = 'value' in r && typeof r.value === 'boolean'
       return desktop
-        ? critical(r.action, toggle) && (r.action !== 'key' || r.key === 'n')
+        ? critical(r.action, toggle) && (r.action !== 'key' || r.key === 'n' || needsStep(r))
         : !('element' in r && localToggle(r.action, r.target, r.observation, [r.element], toggle))
     },
     helperBuild: verified.helperBuild,
@@ -612,14 +596,14 @@ async function connect(scope: Scope, signal: AbortSignal) {
             return macCapabilities(data, inspect(), {
               ...query,
               desktop: !!desktop,
-              layoutAllowed,
+              stepAllowed,
               clipboard: clipboard(),
               generation,
               drafts,
               requiresReview: (action, cap, toggle) =>
                 owner.permissionMode === 'step' &&
                 (desktop
-                  ? critical(action, toggle) && (action !== 'key' || cap.mechanism === 'AXPress')
+                  ? critical(action, toggle) && reviewKey(cap)
                   : controls.some((c) => c === action) &&
                     !localToggle(
                       action,
@@ -721,7 +705,12 @@ async function connect(scope: Scope, signal: AbortSignal) {
       summary: (call, r) =>
         r.subject.risk === 'outward'
           ? outbox.summary(call, r)
-          : macLocalSummary(r, !!desktop, () => bindings.layoutSummary(call)),
+          : macLocalSummary(
+              r,
+              !!desktop,
+              () => bindings.layoutSummary(call),
+              () => bindings.reviewedRequest(call),
+            ),
     })
     return {
       review,
@@ -730,7 +719,7 @@ async function connect(scope: Scope, signal: AbortSignal) {
         : outbox.presenter(owner, sampleReview ? route : undefined, review),
       outbox,
       summary: scope.summary,
-      layoutAllowed,
+      stepAllowed,
       describe(call: ActionReviewCall, target: string | undefined, seq: number, frame: boolean) {
         if (queries.size >= 512) queries.delete(queries.keys().next().value ?? '')
         queries.set(call.toolUseId, { target, seq, vision: !!call.imageInput, frame })

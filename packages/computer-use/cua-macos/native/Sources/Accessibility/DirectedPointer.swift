@@ -115,7 +115,10 @@ extension PointerPlan {
             owner, hold: input.duration, marker: marker, dragging: end != nil, pointer: true,
             alive: live,
             ready: {
-              watch.ready && (prior.map { DispatchTime.now() < $0 + .milliseconds(400) } ?? true)
+              // Arming the durable press marker and scheduling a worker can
+              // outlive the previous hit test. Recheck before authorizing down.
+              watch.ready && (try? self.check(unchanged: prior == nil)) != nil
+                && (prior.map { DispatchTime.now() < $0 + .milliseconds(400) } ?? true)
             },
             down: {
               motion.began = .now()

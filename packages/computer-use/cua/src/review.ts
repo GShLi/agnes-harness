@@ -23,6 +23,7 @@ import {
 } from '@agnes/cua-contract'
 import { accessFor, approvalFor, decide, grantOptions } from './policy.js'
 import { isRead, parseMacRequest, parseRequest } from './tool/index.js'
+import { macStepChord } from './tool/mac-keys.js'
 
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']'
@@ -71,6 +72,18 @@ function macSetter(limits: Capability['limits'], r: Extract<Request, { action: '
 function supportsKey(c: Capability, r: Extract<Request, { action: 'key' }>) {
   if (r.holdMs !== undefined && r.holdMs > (c.limits.holdMs ?? 0)) return false
   if (c.backend !== 'macos') return true
+  const chord = macStepChord(r)
+  if (chord)
+    return (
+      'element' in r &&
+      r.holdMs === undefined &&
+      c.way === 'focus' &&
+      c.mechanism === 'CGEventToPid' &&
+      c.observation === r.observation &&
+      c.elements?.length === 1 &&
+      c.elements[0] === r.element &&
+      c.limits[chord] === 1
+    )
   if (r.key === 'a' || r.key === 'n') {
     if (r.holdMs !== undefined || r.modifiers.length !== 1 || r.modifiers[0] !== 'meta') return false
     if (r.key === 'a' && c.way !== 'background') return false
@@ -202,7 +215,8 @@ export function createReviewer(ports: HostPorts, conn: Connection, now: () => nu
         (call.permissionMode === 'app' || call.permissionMode === 'step'),
       'BLOCKED',
     )
-    if (isLayoutAction(request.action) || (request.action === 'list_windows' && request.layout)) {
+    const stepKey = f.backend === 'macos' && macStepChord(request)
+    if (stepKey || isLayoutAction(request.action) || (request.action === 'list_windows' && request.layout)) {
       check(f.backend === 'macos' && call.permissionMode === 'step', 'BLOCKED')
       parseMacRequest(request, f.view)
     } else parseRequest(request, f.view)
@@ -413,6 +427,8 @@ export function createReviewer(ports: HostPorts, conn: Connection, now: () => nu
     } else {
       check(f.basis && f.identity)
       const subject: Subject = await verify(call, request, f, f.basis, grantRevision, signal)
+      if (f.backend === 'macos' && macStepChord(request))
+        check(subject.risk === 'critical' && f.basis.kind === 'observation', 'BLOCKED')
       if (isLayoutAction(request.action))
         check(subject.risk === 'critical' && f.basis.kind === 'window', 'BLOCKED')
       const plan = structuredClone(

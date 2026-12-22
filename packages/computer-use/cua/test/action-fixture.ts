@@ -17,6 +17,7 @@ import type {
 import { isLayoutAction } from '@agnes/cua-contract'
 import { syntheticCall, syntheticDesktop } from '@agnes/cua-testkit'
 import { createRuntime, digest } from '../src/index.js'
+import { macStepChord } from '../src/tool/mac-keys.js'
 import { nativePeer } from './native-peer.js'
 
 export const signal = new AbortController().signal
@@ -228,6 +229,7 @@ export async function scenario(
     request.interaction === 'focus' &&
     ['mouse_move', 'click', 'drag', 'scroll'].includes(action)
   const arrows = request.action === 'key' && request.interaction === 'focus'
+  const chord = macStepChord(request)
   const navigation = arrows && (request.key === 'ArrowUp' || request.key === 'ArrowDown')
   const all = request.action === 'key' && request.key === 'a'
   const way = satisfied
@@ -260,7 +262,7 @@ export async function scenario(
     status: 'supported',
     canRequest: true,
     canExecute: true,
-    ...((request.action === 'paste' || navigation) && 'element' in request
+    ...((request.action === 'paste' || navigation || chord) && 'element' in request
       ? { elements: [request.element], observation: request.observation }
       : {}),
     ...(pointer ? { observation: world.observation } : {}),
@@ -268,28 +270,30 @@ export async function scenario(
     ...(pointer && request.action === 'drag'
       ? { elements: [request.from, request.to].flatMap((p) => ('element' in p ? [p.element] : [])) }
       : {}),
-    limits: pointer
-      ? {
-          durationMs: 2000,
-          holdMs: 1500,
-          count: 2,
-          axes: 2,
-          deltaLines: 10,
-          relative: 1,
-          pixel: 1,
-          modifiers: 4,
-        }
-      : action === 'paste'
-        ? { textBytes: 4096 }
-        : arrows
-          ? navigation
-            ? { ArrowUp: 1, ArrowDown: 1, meta: 1, shift: 1 }
-            : { ArrowLeft: 1, ArrowRight: 1, shift: 1, holdMs: 1000 }
-          : all
-            ? { metaAOnly: 1 }
-            : action === 'key'
-              ? { metaNOnly: 1 }
-              : {},
+    limits: chord
+      ? { [chord]: 1 }
+      : pointer
+        ? {
+            durationMs: 2000,
+            holdMs: 1500,
+            count: 2,
+            axes: 2,
+            deltaLines: 10,
+            relative: 1,
+            pixel: 1,
+            modifiers: 4,
+          }
+        : action === 'paste'
+          ? { textBytes: 4096 }
+          : arrows
+            ? navigation
+              ? { ArrowUp: 1, ArrowDown: 1, meta: 1, shift: 1 }
+              : { ArrowLeft: 1, ArrowRight: 1, shift: 1, holdMs: 1000 }
+            : all
+              ? { metaAOnly: 1 }
+              : action === 'key'
+                ? { metaNOnly: 1 }
+                : {},
   } as Capability
   const effects = [action]
   const scopes =
@@ -316,7 +320,7 @@ export async function scenario(
     ...state.subject,
     ...binding,
     effects,
-    risk: isLayoutAction(action) ? 'critical' : 'ordinary',
+    risk: isLayoutAction(action) || chord ? 'critical' : 'ordinary',
   }
   if (state.grant.access !== 'granted') throw new Error('Expected test grant')
   state.grant = { ...state.grant, scope: { ...state.grant.scope, readModes: scopes } }

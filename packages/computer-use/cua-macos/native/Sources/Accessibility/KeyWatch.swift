@@ -45,18 +45,38 @@ public final class KeyWatch {
     let hold: Int
     var paste: Bool? = nil
     var pointer: PointerPair? = nil
+    var key: String? = nil
+    var modifiers: [String]? = nil
+
+    // Both processes independently derive the complete flags. Never take a
+    // raw flag mask or an arbitrary virtual code from the wire.
+    func stroke(layout: () throws -> KeyboardLayout = KeyboardLayout.current) throws -> KeyStroke {
+      try demand(pointer == nil && (1...1000).contains(hold))
+      if let key {
+        guard let modifiers, paste == nil, !shift, hold == 1 else { throw Refusal.forbidden }
+        let chord = try KeyChord(key, modifiers)
+        try demand(chord.directed)
+        let stroke = try chord.resolve(layout())
+        try demand(stroke.code == code)
+        return stroke
+      }
+      try demand(modifiers == nil)
+      if paste == true {
+        try demand(!shift && hold == 1 && layout().commandCode("v") == code)
+        return KeyStroke(code: code, flags: .maskCommand)
+      }
+      try demand([CGKeyCode(kVK_LeftArrow), CGKeyCode(kVK_RightArrow)].contains(code))
+      return KeyStroke(code: code, flags: shift ? [.maskShift, .maskNumericPad] : [.maskNumericPad])
+    }
 
     var current: Bool { ProcessRef.started(target) == launched }
     var valid: Bool {
       guard parent > 1, target > 1, target != parent, tag > 0 else { return false }
       if let pointer {
-        return paste == nil && code == 0 && !shift && pointer.valid
+        return key == nil && modifiers == nil && paste == nil && code == 0 && !shift && pointer.valid
           && (1...(pointer.end == nil ? 1500 : 2000)).contains(hold)
       }
-      return (1...1000).contains(hold)
-        && (paste == true
-          ? !shift && hold == 1 && (try? KeyboardLayout.current().commandCode("v")) == code
-          : [CGKeyCode(kVK_LeftArrow), CGKeyCode(kVK_RightArrow)].contains(code))
+      return (try? stroke()) != nil
     }
   }
 
@@ -91,12 +111,14 @@ public final class KeyWatch {
     return digest
   }
 
-  convenience init(_ process: ProcessRef, code: CGKeyCode, shift: Bool, hold: Int, child: Process, paste: Bool = false)
+  convenience init(_ process: ProcessRef, code: CGKeyCode, shift: Bool, hold: Int, child: Process,
+                   paste: Bool = false, chord: KeyChord? = nil)
     throws
   {
     let config = Binding(
       parent: getpid(), target: process.pid, launched: process.launched,
-      tag: .random(in: 1...Int64.max), code: code, shift: shift, hold: hold, paste: paste ? true : nil)
+      tag: .random(in: 1...Int64.max), code: code, shift: shift, hold: hold, paste: paste ? true : nil,
+      key: chord?.key, modifiers: chord?.modifiers)
     try self.init(config, child: child)
   }
 
@@ -108,7 +130,7 @@ public final class KeyWatch {
     if let pair = config.pointer {
       down = try pair.event(pair.button.down, at: pair.start, tag: config.tag)
     } else {
-      down = try PairReceipt(tag: config.tag).pair(config.code, shift: config.shift, paste: config.paste == true).0
+      down = try PairReceipt(tag: config.tag).pair(config.stroke()).0
     }
     var sockets: [Int32] = [-1, -1]
     guard socketpair(AF_UNIX, SOCK_STREAM, 0, &sockets) == 0 else { throw Refusal.unavailable }
@@ -179,7 +201,7 @@ public final class KeyWatch {
       return try PointerReceipt.run(link, config: config, pair: pointer)
     }
     let receipt = PairReceipt(sender: config.parent, tag: config.tag)
-    let up = try receipt.pair(config.code, shift: config.shift, paste: config.paste == true).1
+    let up = try receipt.pair(config.stroke()).1
     try receipt.install(config.target)
     defer { receipt.close() }
     guard config.current, link.send(Data([1])) else { throw Refusal.unavailable }

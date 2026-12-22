@@ -1,5 +1,5 @@
 import { BOOL_FLAGS, COMMANDS, ENUMS, VALUE_FLAGS } from './args.js'
-import { localMacBuild } from './mac-build.js'
+import { localMacBuild, releaseMacBuild } from './mac-build.js'
 
 export const SHELLS = ['bash', 'zsh', 'fish'] as const
 export type Shell = (typeof SHELLS)[number]
@@ -17,6 +17,7 @@ export const SUBCOMMANDS: Readonly<Record<string, readonly string[]>> = {
     ? {
         'computer-use': [
           'native',
+          ...(releaseMacBuild ? [] : ['app']),
           'install',
           'status',
           'stop-all',

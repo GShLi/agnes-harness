@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { digest } from '@agnes/cua'
+import { macStepChord, macStepKeys } from '@agnes/cua/tool'
 import type {
   Action,
   ActionData,
@@ -7,6 +8,7 @@ import type {
   Connection,
   Plan,
   Ready,
+  Request,
   SystemPermission,
 } from '@agnes/cua-contract'
 import { isLayoutAction, type LayoutAction, layoutMechanisms } from '@agnes/cua-contract'
@@ -17,12 +19,39 @@ export const critical = (action: string, toggle: boolean) =>
   (action === 'set_value' && toggle) ||
   ['invoke', 'perform_action', 'click', 'drag', 'key', 'show_window', 'focus_app'].includes(action)
 
+export function needsStep(r: Request) {
+  return isLayoutAction(r.action) || (r.action === 'list_windows' && r.layout) || !!macStepChord(r)
+}
+
+function stepKeyRow(c: Capability) {
+  return c.action === 'key' && Object.keys(c.limits).some((k) => Object.hasOwn(macStepKeys, k))
+}
+
+export function reviewKey(c: Capability) {
+  return c.action !== 'key' || c.mechanism === 'AXPress' || stepKeyRow(c)
+}
+
 export function macLocalSummary(
   r: Extract<Ready, { kind: 'write' }>,
   desktop: boolean,
   layout: () => string,
+  request: () => Request,
 ) {
   if (r.subject.effects.some(isLayoutAction)) return layout()
+  if (r.subject.effects.includes('key')) {
+    const req = request()
+    const chord = macStepChord(req)
+    if (chord) {
+      if (
+        !desktop ||
+        req.action !== 'key' ||
+        !('element' in req) ||
+        ![req.target, req.element].every((id) => /^[a-zA-Z0-9._-]{1,128}$/.test(id))
+      )
+        throw Error('STALE_REVIEW')
+      return `Mac · 窗口 ${req.target} · 控件 ${req.element} · ${chord} · ${macStepKeys[chord]}，仅此次操作。`
+    }
+  }
   return desktop
     ? `Mac · ${macLocalEffect(r.subject.effects, r.plan)}，仅此次操作。`
     : `Mac · ${r.subject.effects.join(' ')} · 仅允许本次操作。请在本机确认目标与内容。`
@@ -191,6 +220,18 @@ function catalog(vision: boolean): Capability[] {
         limits.metaNOnly = 1
         rows.push(
           blocked(
+            {
+              ...common,
+              action,
+              mechanism: 'CGEventToPid',
+              way: 'focus',
+              limits: Object.fromEntries(Object.keys(macStepKeys).map((k) => [k, 1])),
+            },
+            'TARGET_REQUIRED',
+          ),
+        )
+        rows.push(
+          blocked(
             { ...common, action, mechanism: 'AXSelectedTextRange', limits: { metaAOnly: 1 } },
             'TARGET_REQUIRED',
           ),
@@ -245,7 +286,7 @@ export function macCapabilities(
     target: string | undefined
     vision: boolean
     desktop: boolean
-    layoutAllowed?: boolean
+    stepAllowed?: boolean
     clipboard?: boolean
     writesAllowed: boolean
     requiresReview(action: Action, capability: Capability, toggle: boolean): boolean
@@ -266,8 +307,20 @@ export function macCapabilities(
       const mechanism = layoutMechanisms[c.action]
       if (!target) c = { ...c, way: 'focus', mechanism }
       if (
-        ((target || desktop) && (!desktop || !context.layoutAllowed)) ||
+        ((target || desktop) && (!desktop || !context.stepAllowed)) ||
         (c.canExecute && (c.way !== 'focus' || c.mechanism !== mechanism))
+      )
+        return blocked(c, 'BLOCKED', false)
+    }
+    if (stepKeyRow(c)) {
+      if ((target || desktop) && (!desktop || !context.stepAllowed)) return blocked(c, 'BLOCKED', false)
+      if (
+        target &&
+        (!c.observation ||
+          c.elements?.length !== 1 ||
+          c.mechanism !== 'CGEventToPid' ||
+          c.way !== 'focus' ||
+          !Object.entries(c.limits).every(([key, n]) => Object.hasOwn(macStepKeys, key) && n === 1))
       )
         return blocked(c, 'BLOCKED', false)
     }
@@ -304,7 +357,7 @@ export function macCapabilities(
     }
     // Older helpers may group all scalar setters. Such a row can include a checkbox.
     const toggle = c.limits.scalarOnly === 1 && c.limits.numberOnly !== 1 && c.limits.optionOnly !== 1
-    if (context.requiresReview(c.action, c, toggle)) return blocked(c, 'APPROVAL_REQUIRED')
+    if (stepKeyRow(c) || context.requiresReview(c.action, c, toggle)) return blocked(c, 'APPROVAL_REQUIRED')
     return c
   })
   const revision = Number.parseInt(
@@ -340,4 +393,27 @@ export function macCapabilities(
             ? 'user_busy'
             : 'active',
   }
+}
+
+export function sampleToggles() {
+  // Only the helper-owned sample positively identifies a local toggle.
+  // An arbitrary application's checkbox role is not evidence of its effect.
+  const toggles = new Map<string, { observation: string; ids: string[] }>()
+  function localToggle(
+    action: string,
+    target?: string,
+    observation?: string,
+    ids?: readonly string[],
+    booleanSetter = false,
+  ) {
+    const row = target ? toggles.get(target) : undefined
+    return (
+      !!row &&
+      row.observation === observation &&
+      !!ids?.length &&
+      (action === 'set_value' ? booleanSetter : ['invoke', 'perform_action', 'click'].includes(action)) &&
+      ids.every((id) => row.ids.includes(id))
+    )
+  }
+  return { toggles, localToggle }
 }

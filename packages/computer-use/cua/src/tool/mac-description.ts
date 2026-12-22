@@ -13,8 +13,8 @@ export function macToolDescription(view: View): string {
     view === 'vision'
       ? 'If authorized and supported use vision or som on one masked window. Match marks to elements in that observation. Pixel points require the latest frame and unmasked control. Pixels alone cannot prove focus or authorize writes.'
       : 'Use ax capture only. For pointing use an observed element or relative coordinates. Wait for structured changes only.',
-    'Use only listed keys on matching elements. Never guess or use keys for paste, typing or submission. New document via verified New or background n ["meta"] on focused window. metaAOnly allows background a ["meta"].',
-    'Focused editor, interaction focus. CGEventToPid ArrowLeft/ArrowRight with [] or ["shift"], optional holdMs 1–1000, release within action. Local AXSelectedTextRange ArrowUp/ArrowDown ["meta"] moves to document start/end. Add "shift" to select. No holdMs.',
+    'Only listed keys on matching elements. Never paste, type or submit via keys. Background n ["meta"] for verified New, a ["meta"] for metaAOnly.',
+    'Focused editor, interaction focus. CGEventToPid ArrowLeft/ArrowRight [] or ["shift"] only, optional holdMs 1–1000. AXSelectedTextRange ArrowUp/ArrowDown ["meta"] to start/end, add "shift" to select. Desktop step only: exact chord limit 1 (e.g. shift+Tab), one approval per edit, page, focus or ctrl+b/f. No holdMs.',
     'For original writing show the full draft fenced by ```agh-draft and ``` on separate lines as the only visible text alongside one AX capture call. Or use explicit user suffix 输入「正文」 or type "text". Never pass raw text or secrets.',
     'Match window and field uniquely. From data.input or data.inputs by element immediately use purpose as action, element, textRef, capture target and observation. set_value fills empty fields. type inserts one line at verified caret in background. Never overwrite.',
     'Only for standalone 粘贴「正文」 or paste "text" with matching paste input and capability on that focused document use format text and interaction focus. No HTML, fallback or repeat.',

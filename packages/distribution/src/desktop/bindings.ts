@@ -545,6 +545,9 @@ export function createDesktopBindings(options: Authority) {
   }
   return {
     invalidateWindows,
+    reviewedRequest(call: Call) {
+      return structuredClone(lookup(call).request)
+    },
     layoutSummary(call: Call) {
       const { request } = lookup(call)
       check(isLayoutAction(request.action) && 'target' in request && request.target)

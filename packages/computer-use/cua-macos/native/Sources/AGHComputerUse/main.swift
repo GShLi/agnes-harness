@@ -42,6 +42,10 @@ case ["--self-test"]:
   case ["--desktop-session"]:
     do { try LocalPairing.start(model: true, desktop: true) } catch { exit(77) }
 #endif
+#if DEBUG && !AGH_RELEASE
+  case ["--app-pair"]:
+    do { try ApplicationPairing.run() } catch { exit(77) }
+#endif
 #if DEBUG
   case ["--model-session"]:
     do { try LocalPairing.start(model: true) } catch { exit(77) }

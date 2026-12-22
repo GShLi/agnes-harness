@@ -15,6 +15,14 @@ final class EditLabTests: XCTestCase {
     try runLab(vision: false, navigation: true)
   }
 
+  func testGuardedEditorKeys() throws {
+    try XCTSkipUnless(ProcessInfo.processInfo.environment["AGH_CUA_KEY_LAB"] == "1")
+    try XCTSkipUnless(Permissions.probe().ready && CGPreflightPostEventAccess()
+      && CGPreflightListenEventAccess() && desktopAvailable(), "Requires preauthorized idle desktop")
+    _ = try KeyboardLayout.current()
+    try runLab(vision: false, navigation: true, keys: true)
+  }
+
   func testAuthorizedWindowVision() throws {
     try XCTSkipUnless(ProcessInfo.processInfo.environment["AGH_CUA_VISION_LAB"] == "1")
     try runLab(vision: true)
@@ -33,7 +41,7 @@ final class EditLabTests: XCTestCase {
   }
 
   private func runLab(vision: Bool, pointer: Bool = false, navigation: Bool = false,
-    layout: Bool = false) throws {
+    layout: Bool = false, keys: Bool = false) throws {
     try XCTSkipUnless(Permissions.probe().ready, "Requires existing AX and screen permissions")
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     let bundle = dir.appendingPathComponent("AGHEditLab.app")
@@ -84,7 +92,7 @@ final class EditLabTests: XCTestCase {
     try access.open("lab", 1)
     let desktop = try Desktop(
       process: process, ownedSample: false, build: "test", access: access,
-      key: SymmetricKey(size: .bits256), authorizedDesktop: true)
+      key: SymmetricKey(size: .bits256), authorizedDesktop: true, stepKeys: keys)
     func interfere(_ byte: UInt8) throws {
       try commands.fileHandleForWriting.write(contentsOf: Data([byte]))
       try expectEvent(1)
@@ -261,6 +269,28 @@ final class EditLabTests: XCTestCase {
         return try prepare(current, field(current), "key", fields: [
           "key": key, "modifiers": modifiers, "interaction": "focus",
         ], arbiter: arbiter)
+      }
+      if keys {
+        for (key, text, caret) in [("Space", "🥑 \n月", 3), ("Backspace", "🥑\n月", 2),
+                                   ("Delete", "🥑月", 2)] {
+          let current = try capture("Target")
+          let element = try field(current)
+          let request: Object = [
+            "action": "key", "target": current.target, "observation": current.id,
+            "element": element.id, "key": key, "modifiers": [String](), "interaction": "focus",
+          ]
+          try MacRequest.validate(request, method: "prepare")
+          let available = try XCTUnwrap(desktop.directedKeyRow(current))
+          XCTAssertEqual((available["limits"] as? [String: Int])?[key], 1)
+          let plan = try prepare(current, element, "key", fields: request, arbiter: arbiter)
+          XCTAssertEqual(try plan.string("mechanism"), "CGEventToPid")
+          _ = try execute(plan, arbiter: arbiter)
+          let actual = try field(capture("Target"))
+          XCTAssertEqual(actual.value, text)
+          XCTAssertEqual(actual.insertionPoint, caret)
+          XCTAssertEqual(try field(capture("Other")).value, "Protected draft")
+        }
+        return
       }
       let move = try navigate("ArrowUp", ["meta"])
       XCTAssertEqual(try move.string("way"), "focus")

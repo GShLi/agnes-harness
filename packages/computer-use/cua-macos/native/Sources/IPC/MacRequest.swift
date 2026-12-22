@@ -96,7 +96,11 @@ enum MacRequest {
       try demand(try r.number("count") == 1 && r["button"] as? String == "left")
     case ("prepare", "key"):
       try fields(anchor.union(["key", "modifiers", "interaction"]), ["holdMs"])
-      _ = try Shortcut(r)
+      // Keep the paired Host's explicit arrow denials until the keyboard
+      // capability and both model schemas admit the new combinations.
+      if case .directed(let chord) = try Shortcut(r) {
+        try demand(KeyChord.candidates.contains { $0.0 == chord.key && $0.1 == chord.modifiers })
+      }
     case ("prepare", "scroll"):
       try fields([
         "action", "target", "observation", "space", "point", "interaction", "deltaLinesX",

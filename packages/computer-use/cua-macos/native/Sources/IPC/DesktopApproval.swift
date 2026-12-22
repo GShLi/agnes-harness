@@ -73,6 +73,16 @@
       return data
     }
 
+    static func describe(_ target: ProcessRef) throws -> DesktopOffer.App {
+      let name = try target.validate().localizedName ?? target.bundle
+      let identity = identity(target)
+      let base = short(Bundle(url: target.location)?.infoDictionary?["CFBundleName"] as? String)
+      return DesktopOffer.App(
+        name: short(name), bundle: target.bundle, identity: identity.id,
+        strong: identity.strong, running: true,
+        alternateName: base.isEmpty || base == short(name) ? nil : base, publisher: identity.publisher)
+    }
+
     static func select(
       _ candidates: [ProcessRef], resume: Bool, verified: (pid_t) -> Void, checkSession: () throws -> Void
     ) throws -> Selection {
@@ -80,15 +90,7 @@
       _ = try helper.current()
       let pipe = FileHandle(fileDescriptor: 6, closeOnDealloc: true)
       let list = Array(candidates.prefix(255))
-      let running = try list.map { target in
-        let name = try target.validate().localizedName ?? target.bundle
-        let identity = identity(target)
-        let base = short(Bundle(url: target.location)?.infoDictionary?["CFBundleName"] as? String)
-        return DesktopOffer.App(
-          name: short(name), bundle: target.bundle, identity: identity.id,
-          strong: identity.strong, running: true,
-          alternateName: base.isEmpty || base == short(name) ? nil : base, publisher: identity.publisher)
-      }
+      let running = try list.map(describe)
       let installed = DesktopInstallation.discover(limit: 255 - list.count)
       let offer = try DesktopOffer(apps: running + installed.map(\.app), resume: resume)
       try pipe.write(contentsOf: offer.data + Data([10]))

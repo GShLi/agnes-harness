@@ -174,8 +174,15 @@ final class TwinPointerTests: XCTestCase {
         _ = button.accessibilityPerformPress()
       }
       let cursor = try XCTUnwrap(CGEvent(source: nil)?.location)
+      let idle = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .mouseMoved)
+      let before = (target.hits, other.hits)
       try press()
-      XCTAssertTrue(CGEvent(source: nil)?.location == cursor)
+      let stable = CGEvent(source: nil)?.location == cursor
+      let quiet = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .mouseMoved) >= idle
+      print("Twin stable=\(stable) motionIdleMonotonic=\(quiet) before=\(before) after=\((target.hits, other.hits)) mouse=\((a.mouseEvents,b.mouseEvents))")
+      XCTAssertTrue(stable)
+      XCTAssertEqual(before.0, 0)
+      XCTAssertEqual(before.1, 0)
       b.setFrameOrigin(a.frame.origin)
       try PointerLab.checkPlacement(b)
       XCTAssertThrowsError(try press())

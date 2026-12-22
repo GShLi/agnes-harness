@@ -40,6 +40,7 @@ final class Desktop {
   let label: String
   let ownedSample: Bool
   let sampleStep: Bool
+  let stepKeys: Bool
   let model: Bool
   let authorizedDesktop: Bool
   let clipboard: Bool
@@ -68,7 +69,7 @@ final class Desktop {
   init(
     process: ProcessRef, ownedSample: Bool, build: String, access: SessionFence, key: SymmetricKey,
     model: Bool = false, authorizedDesktop: Bool = false, clipboard: Bool = false,
-    sampleStep: Bool = false, app: String = ref()
+    sampleStep: Bool = false, stepKeys: Bool = false, app: String = ref()
   )
     throws
   {
@@ -77,6 +78,7 @@ final class Desktop {
     self.label = short(try process.validate().localizedName ?? process.bundle)
     self.ownedSample = ownedSample
     self.sampleStep = sampleStep
+    self.stepKeys = stepKeys && authorizedDesktop && !ownedSample
     self.model = model
     self.authorizedDesktop = authorizedDesktop
     self.clipboard = clipboard && authorizedDesktop && model && !ownedSample
@@ -316,6 +318,10 @@ final class Desktop {
         bound.identity = try .read(control.node, role: control.role, window: identity.window)
       }
       var state = ElementState(bound)
+      if authorizedDesktop, mode == "ax", !ownedSample, limits.isEmpty, !unreadable,
+        state.enabled, bound.identity?.parent == context.focus {
+        state.folder = FolderPointer(bound, label: state.rawLabel)
+      }
       if mode == "ax", state.text?.selection != nil, let value = state.value {
         if let raw = r["locate"] {
           state.locations = try TextLocations(value, spans: TextLocations.spans(raw))

@@ -184,6 +184,18 @@ function fixture(
 const mac = it.skipIf(process.platform !== 'darwin')
 const owner = { home: '/fixture/a', profile: 'local-dev' }
 
+mac('never starts a local application pairing without an interactive user or in release builds', async () => {
+  const io = { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() }
+  for (const command of [{ action: 'list' }, { action: 'quit', query: 'Example' }] as const) {
+    await expect(runMacCommand(command, fixture(1, 1, 'debug'), io, true)).rejects.toThrow('TTY_REQUIRED')
+    await expect(runMacCommand(command, fixture(1, 1, 'release'), io, true)).rejects.toThrow(
+      'DESKTOP_REQUIRED',
+    )
+  }
+  expect(io.stdout.read()).toBeNull()
+  expect(io.stderr.read()).toBeNull()
+})
+
 mac('stops through a verified local helper under an existing installation lease without a page', async () => {
   const home = temporaryHome()
   local.home = home

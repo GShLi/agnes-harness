@@ -1,0 +1,35 @@
+import { execFile } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { promisify } from 'node:util'
+import type { macControlStamp } from '@agnes/cua-macos'
+
+export type AppCommand =
+  | { action: 'list' }
+  | { action: 'find' | 'open' | 'new' | 'activate' | 'hide' | 'restore' | 'quit'; query: string }
+
+// One request per verified local helper. Pairing material stays out of argv and JSON results.
+export async function runAppCommand(
+  bin: string,
+  command: AppCommand,
+  stamp: ReturnType<typeof macControlStamp>,
+  diagnostics: NodeJS.WritableStream,
+  signal: AbortSignal,
+) {
+  const code = randomBytes(4).toString('hex')
+  diagnostics.write(`请核对本机弹窗的配对码 ${code} 和操作目标。\n`)
+  signal.throwIfAborted()
+  const result = promisify(execFile)(bin, ['--app-pair'], {
+    signal,
+    env: {},
+    timeout: 90000,
+    maxBuffer: 512 * 1024,
+  })
+  result.child.stdin?.on('error', () => result.child.kill()).end(JSON.stringify({ ...command, stamp, code }))
+  const { stdout } = await result.catch((error) => {
+    if (signal.aborted) throw error
+    throw new Error('CHECK_EFFECT')
+  })
+  const receipt = JSON.parse(stdout)
+  if (receipt.code !== 'OK') throw new Error(receipt.code)
+  return receipt
+}

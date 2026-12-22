@@ -4,11 +4,27 @@ import XCTest
 @testable import DesktopRuntime
 
 final class ParentAXTests: XCTestCase {
-  func testOnlyNewDocumentKeyAllowsReviewClick() {
+  func testOrdinaryArrowsAndSelectAllDoNotConsumeReviewClicks() {
     for key in ["a", "ArrowLeft", "ArrowRight", "n"] {
       let modifiers = key.hasPrefix("Arrow") ? ["shift"] : ["meta"]
       let request: Object = ["action": "key", "key": key, "modifiers": modifiers]
       XCTAssertEqual(DevicePlan.permitsReviewClick(request), key == "n")
+    }
+  }
+
+  func testStepChordUsesOnlyBoundReviewActivity() {
+    let fence = SessionFence()
+    XCTAssertNil(fence.reviewedKeyActivity(original: 8))
+    for count in [8, 9, 10] {
+      fence.guarding(activity: count, original: 8, {}) {
+        XCTAssertEqual(fence.reviewedKeyActivity(original: 8), count == 9 ? 9 : nil)
+      }
+      XCTAssertNil(fence.reviewedKeyActivity(original: 8))
+    }
+    for name in ["Enter", "Escape", "ArrowUp", "v"] {
+      let r: Object = ["action": "key", "key": name, "interaction": "focus",
+        "observation": "o", "target": "w", "element": "e", "modifiers": [String]()]
+      XCTAssertFalse(DevicePlan.permitsReviewClick(r))
     }
   }
 
