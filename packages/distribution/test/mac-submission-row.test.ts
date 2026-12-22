@@ -35,8 +35,19 @@ vi.mock('../src/desktop/mac-approval.js', () => ({
           async watchSample() {
             return { socket: '/tmp/agh-control-abcdef/owner.sock', challenge: 'fixture' }
           },
-          async takeSampleClick(decision: string) {
-            device.clicks.push(decision)
+          async presentSample(preview: unknown) {
+            expect(preview).toMatchObject({
+              id: 'once',
+              revision: 1,
+              fields: {
+                content: 'Hello',
+                recipient: draft.recipient,
+                action: expect.stringMatching(/invoke|click|perform_action/),
+              },
+            })
+          },
+          async takeSampleClick(decision: string, _signal: AbortSignal, inspect = false) {
+            if (!inspect) device.clicks.push(decision)
             return device.witness
           },
         },
@@ -63,6 +74,7 @@ it.each([
   ['step', 'invoke', 'sample'],
   ['step', 'invoke', 'unrelated'],
   ['step', 'invoke', 'offline'],
+  ['step', 'invoke', 'noPrivateRoute'],
   ['step', 'invoke', 'accepted'],
   ['app', 'click', 'accepted'],
   ['step', 'perform_action', 'local_echo'],
@@ -92,8 +104,14 @@ it.each([
     device.clicks = []
     device.witness = scenario !== 'unrelated'
     device.offline = scenario === 'offline'
-    const sample = scenario === 'sample' || scenario === 'unrelated' || device.offline
+    const sample = mode === 'step' && scenario !== 'ordinary' && scenario !== 'noPrivateRoute'
     const { helper, state } = syntheticDesktop()
+    const plan = helper.prepare
+    helper.prepare = async (...args) => {
+      const result = await plan(...args)
+      if (result.effects.includes('outward')) Object.assign(result, { mechanism: 'AXPress' })
+      return result
+    }
     const basis = state.facts.basis
     if (basis?.kind !== 'observation') throw Error('missing observation')
     const base = {
@@ -118,6 +136,7 @@ it.each([
       {
         ...base,
         action,
+        mechanism: ordinary || scenario === 'missing' || scenario === 'mismatch' ? 'AX' : 'AXPress',
         ...(action === 'set_value' ? { limits: { scalarOnly: 1, booleanOnly: 1 } } : {}),
         observation: 'obs',
         revision,
@@ -283,7 +302,7 @@ it.each([
             : {}),
       }
       const ready = await review.prepare(next, { request }, signal, source)
-      if (scenario === 'offline') {
+      if (scenario === 'offline' || scenario === 'noPrivateRoute') {
         expect(ready).toEqual({ kind: 'deny', code: 'PAIRING_REQUIRED' })
         expect(state.accepted).toHaveLength(0)
         return
@@ -299,7 +318,16 @@ it.each([
           ? { risk: 'ordinary', approval: 'covered' }
           : { risk: 'outward', approval: mode === 'step' ? 'outward_once' : 'covered' },
       )
-      if (!ordinary) expect(ready.summary).toContain(draft.recipient)
+      if (!ordinary) expect(JSON.stringify(ready)).not.toMatch(/sender|recipient-42|Hello/)
+      if (sample) {
+        const witnessed = await review.present!(
+          next,
+          ready,
+          { id: 'once', revision: 1, expires: Date.parse(ready.expiresAt) },
+          signal,
+        )
+        expect(await witnessed()).toBe(device.witness)
+      }
       if (scenario === 'takeover' || scenario === 'capabilities') {
         if (scenario === 'takeover') busy = true
         else revision++

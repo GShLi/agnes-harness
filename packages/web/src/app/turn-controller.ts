@@ -29,6 +29,15 @@ import {
 import { type ApprovalNode, answeredApproval, approvalExpiry, pendingApproval } from './pending-approval.js'
 import { createSessionBookmarks } from './session-bookmarks.js'
 
+function requiresLocalReview(node: ApprovalNode) {
+  try {
+    if (node.subjectText && JSON.parse(node.subjectText)?.localPreview === true) return true
+  } catch {
+    // A clipped subject must not make the local decision actionable elsewhere.
+  }
+  return node.summary.startsWith('Mac · 外发消息 ·')
+}
+
 export function createTurnController(
   context: Pick<
     AppSessionContext,
@@ -247,6 +256,7 @@ export function createTurnController(
         ? cachedApproval?.node
         : undefined)
     const durable = known?.state === 'pending' ? known : undefined
+    const localReview = !context.liveApproval && durable && requiresLocalReview(durable)
     const fullAccess =
       context.sessionRows.find((row) => row.sessionId === context.current?.id)?.permission === 'full-access'
     const live = context.liveApproval
@@ -254,6 +264,7 @@ export function createTurnController(
     if (
       (!live && known?.decision?.reason === 'full-access') ||
       (fullAccess &&
+        !localReview &&
         (live
           ? approvalIsPermission(live.request.toolCall)
           : !known?.reconcile && known?.purpose !== 'plan.exit' && known?.category === 'permission'))
@@ -414,10 +425,18 @@ export function createTurnController(
           response: { option: verdict, value },
         }))
       const offered = durableApprovalActions(durable, context.t)
-      for (const { label, verdict } of offered)
-        decide(`durable:${verdict}`, label, send(verdict, presentation?.responseValue ?? null))
+      for (const { label, verdict } of offered) {
+        const caption =
+          localReview && verdict === 'allowed-once'
+            ? document.documentElement.lang.startsWith('zh')
+              ? '仅提交一次'
+              : 'Submit once'
+            : label
+        decide(`durable:${verdict}`, caption, send(verdict, presentation?.responseValue ?? null))
+      }
       // A reason replaces the response value, so it is offered only where that value is unused.
       if (
+        !localReview &&
         !durable.reconcile &&
         presentation?.responseValue == null &&
         offered.some(({ verdict }) => verdict === 'rejected')
@@ -452,7 +471,7 @@ export function createTurnController(
         }
       : undefined
     // A reconciliation's subject is bookkeeping (ids, turn, step), not something to review.
-    const preview = reconcile ? undefined : (card?.preview ?? durable?.subjectText)
+    const preview = reconcile || localReview ? undefined : (card?.preview ?? durable?.subjectText)
     const planApproval = context.liveApproval
       ? approvalToolName(context.liveApproval.request.toolCall) === 'exit_plan_mode'
       : context.projection?.nodes.some(
@@ -461,10 +480,23 @@ export function createTurnController(
         )
     context.approvalRuntime.render({
       key,
+      ...(localReview && durable?.decisionRef
+        ? {
+            localReview: {
+              revision: durable.decisionRef.revision,
+              session: context.current.id,
+              summary: durable.summary,
+            },
+          }
+        : {}),
       ...(planApproval ? { kind: 'plan' as const } : {}),
       ...(reconcile ? { kind: 'reconcile' as const } : {}),
       title: context.t(reconcile ? 'app.reconcile.title' : 'app.approval.title'),
-      summary,
+      summary: localReview
+        ? document.documentElement.lang.startsWith('zh')
+          ? '外发消息 · 仅提交这一次'
+          : 'Send message · This time only'
+        : summary,
       ...(presentation ? { presentation } : {}),
       ...(rewritten === undefined ? {} : { rewritten }),
       impact: [
@@ -490,6 +522,7 @@ export function createTurnController(
       ...(stores === undefined ? {} : { stores }),
       ...(rejectWithReason ? { rejectWithReason } : {}),
       disabled:
+        (localReview && durable?.decisionRef?.sessionId !== context.current.id) ||
         context.approvalBusy ||
         context.stopping ||
         !context.connected ||

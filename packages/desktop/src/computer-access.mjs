@@ -1,6 +1,7 @@
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto'
 import { existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { submissionPreview } from './submission-preview.mjs'
 
 function check(ok) {
   if (!ok) throw Error('Invalid desktop authorization')
@@ -18,7 +19,7 @@ function save(file, data) {
 
 // Decisions stay in the local owner profile. App names are display only.
 // The daemon and the web page never get the key that signs a helper challenge.
-export function computerAccess(home, storage, settings, ask, visible) {
+export function computerAccess(home, storage, settings, ask, visible, changed = () => {}) {
   const file = join(home, 'desktop-access.bin')
   // A running Desktop can endorse a selection only while its socket is live.
   const { privateKey, publicKey: verificationKey } = generateKeyPairSync('ed25519')
@@ -91,6 +92,7 @@ export function computerAccess(home, storage, settings, ask, visible) {
     generation++
     views.clear()
     retiredChats.clear()
+    sample?.preview.clear()
     sample = undefined
     sessions.clear()
     declined.clear()
@@ -128,30 +130,39 @@ export function computerAccess(home, storage, settings, ask, visible) {
     if (cancelled.has(challenge)) return { error: 'ACCESS_CANCELLED' }
     const revision = generation
     const { mode } = read()
-    const options = apps.map(({ name, bundle, identity, strong, running, alternateName }, index) => {
-      check(
-        typeof name === 'string' &&
-          name.length <= 255 &&
-          (alternateName === undefined ||
-            (typeof alternateName === 'string' && alternateName.length <= 255)) &&
-          typeof bundle === 'string' &&
-          bundle.length <= 255 &&
-          /^[a-f0-9]{64}$/.test(identity) &&
-          typeof strong === 'boolean' &&
-          typeof running === 'boolean' &&
-          (running !== false || strong),
-      )
-      const labels = [name, bundle, ...(alternateName ? [alternateName] : [])].map((s) => s.toLowerCase())
-      return {
-        name,
-        bundle,
-        labels,
-        strong,
-        running,
-        index,
-        id: hash(JSON.stringify([actor, mode, identity])),
-      }
-    })
+    const options = apps.map(
+      ({ name, bundle, identity, strong, running, publisher, alternateName }, index) => {
+        check(
+          typeof name === 'string' &&
+            name.length <= 255 &&
+            (alternateName === undefined ||
+              (typeof alternateName === 'string' && alternateName.length <= 255)) &&
+            typeof bundle === 'string' &&
+            bundle.length <= 255 &&
+            /^[a-f0-9]{64}$/.test(identity) &&
+            typeof strong === 'boolean' &&
+            typeof running === 'boolean' &&
+            (running !== false || strong),
+        )
+        const labels = [name, bundle, ...(alternateName ? [alternateName] : [])].map((s) => s.toLowerCase())
+        return {
+          name,
+          bundle,
+          labels,
+          ...(strong &&
+          typeof publisher === 'string' &&
+          publisher.trim() &&
+          publisher.length <= 255 &&
+          !/[\p{C}\p{Zl}\p{Zp}]/u.test(publisher)
+            ? { publisher }
+            : {}),
+          strong,
+          running,
+          index,
+          id: hash(JSON.stringify([actor, mode, identity])),
+        }
+      },
+    )
     const needle = query.trim().toLowerCase()
     const same = (app) => app.labels.includes(needle)
     const matches = options.filter(same)
@@ -194,11 +205,12 @@ export function computerAccess(home, storage, settings, ask, visible) {
             resume: resume === true,
             history: request.history === true,
             ...(clipboard === true ? { clipboard: true } : {}),
-            choices: choices.map(({ name, bundle, strong, running, index }) => ({
+            choices: choices.map(({ name, bundle, strong, running, index, publisher }) => ({
               name,
               bundle,
               strong,
               running,
+              ...(publisher ? { publisher } : {}),
               index,
             })),
           },
@@ -212,7 +224,7 @@ export function computerAccess(home, storage, settings, ask, visible) {
     }
     const selected = choices.find((item) => item.index === choice.index)
     check(selected && (choice.term === 'session' || (choice.term === 'persistent' && selected.strong)))
-    const { index, id, name, bundle } = selected
+    const { index, id, name, bundle, publisher } = selected
     // Host supplies the authenticated [org, actor, integrity] in the selection.
     const historyScope = scopeFor(id)
     let issued
@@ -250,7 +262,7 @@ export function computerAccess(home, storage, settings, ask, visible) {
         requested = true
         const prompt = new AbortController()
         const decision = await ask(
-          { session, mode, reason: 'launch', choices: [{ name, bundle, index, strong: false }] },
+          { session, mode, reason: 'launch', choices: [{ name, bundle, index, strong: false, publisher }] },
           AbortSignal.any([signal, prompt.signal]),
         )
         current()
@@ -277,7 +289,7 @@ export function computerAccess(home, storage, settings, ask, visible) {
         const prompt = new AbortController()
         try {
           const answer = await ask(
-            { session, mode, reason, choices: [{ name, bundle, index, strong: false }] },
+            { session, mode, reason, choices: [{ name, bundle, index, strong: false, publisher }] },
             AbortSignal.any([signal, prompt.signal]),
           )
           signal.throwIfAborted()
@@ -400,9 +412,16 @@ export function computerAccess(home, storage, settings, ask, visible) {
           if (phase !== 'initial') {
             if (phase === 'sample') {
               check(sample?.client === client && visible(sample.session))
-              const click = sample.click
-              sample.click = undefined
-              const clicked = !!click && click.id === req.decision && performance.now() < click.expires
+              if (req.preview) {
+                check(
+                  req.session === sample.session &&
+                    req.principal === sample.principal &&
+                    sample.preview.publish(req.preview),
+                )
+                client.write(JSON.stringify({ ready: req.preview.id }) + '\n')
+                return
+              }
+              const clicked = sample.preview.clicked(req.decision, req.inspect === true)
               client.write(JSON.stringify({ clicked, decision: req.decision }) + '\n')
               return
             }
@@ -484,11 +503,20 @@ export function computerAccess(home, storage, settings, ask, visible) {
                 challenge,
                 commit() {
                   check(!sample && generation === revision && visible(session))
-                  sample = { session, client }
+                  check(typeof req.principal === 'string' && req.principal)
+                  sample = {
+                    session,
+                    client,
+                    principal: req.principal,
+                    preview: submissionPreview(session, visible, changed),
+                  }
                   lifetime.signal.addEventListener(
                     'abort',
                     () => {
-                      if (sample?.client === client) sample = undefined
+                      if (sample?.client === client) {
+                        sample.preview.clear()
+                        sample = undefined
+                      }
                     },
                     { once: true },
                   )
@@ -564,16 +592,11 @@ export function computerAccess(home, storage, settings, ask, visible) {
       views.set(proof, { session, selection, until: now + 5000 })
       return proof
     },
-    sampleClick(session, id) {
-      if (
-        sample &&
-        sample.session === session &&
-        visible(session) &&
-        typeof id === 'string' &&
-        id &&
-        id.length <= 1024
-      )
-        sample.click = { id, expires: performance.now() + 5000 }
+    samplePreview(ref) {
+      if (sample && !sample.client.destroyed) return sample.preview.read(ref)
+    },
+    sampleClick(ref) {
+      return !!sample && !sample.client.destroyed && sample.preview.witness(ref)
     },
     // Local menu only. End connections without withdrawing retained history.
     disconnect: stop,

@@ -117,6 +117,43 @@ async function harness() {
   return { context, controller, list, decide, showError, binding }
 }
 
+it('keeps a full-access local review rejectable without exposing or allowing the payload', async () => {
+  const { context, controller, decide } = await harness()
+  context.sessionRows = [
+    {
+      sessionId: 's',
+      createdAt: expiresAt,
+      lastSeq: 1,
+      generation: 1,
+      preset: 'standard',
+      permission: 'full-access',
+    },
+  ]
+  context.projection = timeline([
+    {
+      ...approval,
+      category: 'permission',
+      summary: 'Local decision',
+      subjectText: JSON.stringify({ localPreview: true }),
+    },
+  ])
+  controller.renderApproval()
+  const allow = () =>
+    document.querySelector<HTMLButtonElement>('[data-approval-action="durable:allowed-once"]')
+  await vi.waitFor(() => expect(allow()?.disabled).toBe(true))
+  allow()?.click()
+  expect(decide).not.toHaveBeenCalled()
+  const slot = document.querySelector('[data-local-review]')!
+  slot.dispatchEvent(new Event('agh-preview-ready'))
+  await vi.waitFor(() => expect(allow()?.disabled).toBe(false))
+  slot.dispatchEvent(new Event('agh-preview-clear'))
+  await vi.waitFor(() => expect(allow()?.disabled).toBe(true))
+  document.querySelector<HTMLButtonElement>('[data-approval-action="durable:rejected"]')!.click()
+  await vi.waitFor(() => expect(decide).toHaveBeenCalledTimes(1))
+  context.sessionPending = true
+  controller.renderApproval()
+  await vi.waitFor(() => expect(allow()).toBeNull())
+})
 it.each(['preview', 'pending', 'full-access', 'full-plan', 'legacy-yolo'])(
   'keeps %s approval display from authorizing an answer',
   async (mode) => {

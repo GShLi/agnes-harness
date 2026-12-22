@@ -781,11 +781,9 @@ export async function approveAndExecute(
       const delivery = await deliverToolDecision(
         s,
         await requestToolDecision(s, call, approvalRequest, rewrite, {
-          grantScopes:
-            options.includes('allowed-session') || options.includes('allowed-permanent')
-              ? [scope]
-              : undefined,
+          grantScopes: onceOnly ? undefined : [scope],
           configGuarded,
+          present: action?.present,
         }),
         approvalRequest,
         o.signal ?? s.ac.signal,

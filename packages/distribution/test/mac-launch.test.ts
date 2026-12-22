@@ -43,6 +43,7 @@ it
       () => {},
       async (card: { reason?: string }) => {
         cards.push(card.reason ?? 'select')
+        expect(card).toMatchObject({ choices: [{ publisher: 'Fixture Signer' }] })
         return { index: 0, term: card.reason ? (scenario === 'cancel' ? 'cancel' : 'once') : 'session' }
       },
       (session: string) => session === id.session,
@@ -63,7 +64,16 @@ it
         protocol: 3,
         resume: scenario === 'resume' || undefined,
         challenge: hash(randomUUID()),
-        apps: [{ name: 'Editor', bundle: 'org.editor', strong: true, running, identity: hash('installed') }],
+        apps: [
+          {
+            name: 'Editor',
+            bundle: 'org.editor',
+            publisher: 'Fixture Signer',
+            strong: true,
+            running,
+            identity: hash('installed'),
+          },
+        ],
       })
       const pending = target.approve(pipe, signal)
       const response = once(peer, 'data')
