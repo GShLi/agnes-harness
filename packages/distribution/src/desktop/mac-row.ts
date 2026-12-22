@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { ActionReviewCall, ActionReviewPort } from '@agnes/core'
 import { createRuntime, digest } from '@agnes/cua'
-import { macModelSchema, parseMacRequest } from '@agnes/cua/tool'
+import { macModelSchema, macToolDescription, parseMacRequest } from '@agnes/cua/tool'
 import type { Call, Lease, Request, Result } from '@agnes/cua-contract'
 import { createProvider, macDevelopmentDial } from '@agnes/cua-macos'
 import type { ProfileManagedInit } from '@agnes/extension-api'
@@ -146,6 +146,7 @@ function createRow(
   const review: ActionReviewPort = {
     ...identity,
     textModelParameters: () => macModelSchema('text'),
+    textModelDescription: () => macToolDescription('text'),
     async prepare(id, input, signal, source) {
       if (!opened) return { kind: 'deny', code: 'RESOURCE_UNAVAILABLE' }
       if (controller.signal.aborted || uncertain) return { kind: 'deny', code: 'RESOURCE_RETIRED' }

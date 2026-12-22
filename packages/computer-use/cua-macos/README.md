@@ -284,6 +284,14 @@ export AGH_HOME="$HOME/.agh-mac-cua"
 
 ## 查询本轮能力
 
+Desktop 和 CLI 的配对聊天共用同一套工具。Host 按模型的图像输入能力同时选择参数和说明。纯文本模型只能用 `ax` 观察，可按控件或相对坐标定位。视觉模型仍需单独授权才能读取和分享像素。这个变化只影响模型看到的说明，旧版 Host 会沿用注册时的说明。执行协议、审批和禁止重放规则保持不变。
+
+构建调试版后，可在仓库根目录单独运行下列只读测试。测试在临时用户目录安装配套应用，连续查询 20 次权限，中途验证未配对目标被拒，关闭后验证读写请求均被拒。它使用测试调用身份，不会操作应用窗口或调用外部模型。
+
+```sh
+AGH_CUA_MACOS_LIVE=1 node tools/toolchain/run.mjs exec vitest run packages/distribution/test/mac-summary.e2e.test.ts --maxWorkers=1
+```
+
 在有人参与的对话中调用 `{"request":{"action":"capabilities"}}`，可读取已验证执行程序的系统权限和桌面状态。此查询不选择或启动目标应用，不显示权限引导，不取得执行租约。状态取自独立的只读探测进程，配对时仍要核对应用自身的权限。锁屏、非当前控制台或安全输入都会关闭操作。全局条目只说明可申请的范围。
 
 取得窗口引用后调用 `{"request":{"action":"capabilities","target":"w"}}`，将示例中的 `w` 换成当前目标。先采集 AX 树，再按 `observation` 和 `elements` 核对控件。查询本身不会生成输入内容或申请像素权限。只有 `status=supported` 且 `canExecute=true` 才表示当前满足执行条件。具体参数、控制权和许可在派发前仍会复查。

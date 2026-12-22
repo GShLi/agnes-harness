@@ -289,8 +289,12 @@ export async function assembleRequestPrefix(
     if (!def) return []
     // Only the authenticated Host can narrow native disclosure. Do not mutate
     // the registration shared with other model routes or its execution schema.
-    const text = !imageInput && actionReviewFor(def)?.textModelParameters?.()
-    return [text ? { ...def, modelParameters: text } : def]
+    const review = imageInput ? undefined : actionReviewFor(def)
+    const text = review?.textModelParameters?.()
+    if (!text) return [def]
+    return [
+      { ...def, modelParameters: text, description: review?.textModelDescription?.() ?? def.description },
+    ]
   })
   return {
     merged,

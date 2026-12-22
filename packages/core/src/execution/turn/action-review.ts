@@ -61,6 +61,7 @@ export interface ActionReviewPort {
   readonly generation: string
   /** Presentation only. The registered execution schema and review remain authoritative. */
   textModelParameters?(): ToolDef['parameters']
+  textModelDescription?(): string
   prepare(
     call: ActionReviewCall,
     input: JsonValue,

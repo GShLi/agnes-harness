@@ -194,6 +194,7 @@ it.each([false, true])('registers the packaged computer tool (paired Mac: %s)', 
     instanceId: 'i',
     integrity: 'digest',
     textModelParameters: () => text.modelParameters ?? text.parameters,
+    textModelDescription: () => text.description,
     async prepare(_, args) {
       reviewed.push(args)
       return { kind: 'deny', code: 'DENIED' }
@@ -231,6 +232,8 @@ it.each([false, true])('registers the packaged computer tool (paired Mac: %s)', 
     expect(() => registered.classify?.(read)).toThrow('INVALID_REQUEST')
     return
   }
+  expect(text.description).not.toMatch(/\b(vision|som|pixels?|frame)\b/i)
+  expect(vision.description).toContain('som')
   checkMacSchemas(text, createToolDefinition('text', 'draft-07'), false)
   const legacyVision = createToolDefinition('vision', 'draft-07')
   checkMacSchemas(vision, legacyVision, true)
@@ -269,6 +272,8 @@ it.each([false, true])('registers the packaged computer tool (paired Mac: %s)', 
   expect(provider.requests[0]?.tools[0]?.parameters).toEqual(structuredClone(text.modelParameters))
   const disclosed = provider.requests[0]?.tools[0]
   if (!disclosed) throw new Error('Missing chat tool')
+  expect(disclosed.description).toBe(text.description)
+  expect(registered.description).toBe(vision.description)
   compileMacChat(JSON.parse(JSON.stringify(disclosed)))
   const write = { request: { action: 'invoke', target: 't', observation: 'o', element: 'e' } }
   for (const args of [read, write]) {

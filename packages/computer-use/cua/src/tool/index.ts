@@ -3,6 +3,7 @@ import { CloneType, type TSchema } from '@sinclair/typebox'
 import { Check } from '@sinclair/typebox/value'
 import { macActions, requestSchema, type View } from './schema.js'
 
+export { macToolDescription } from './mac-description.js'
 export { macModelSchema, macToolSchema } from './schema.js'
 
 const mac = macActions('vision')
