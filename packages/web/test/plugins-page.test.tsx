@@ -1232,6 +1232,7 @@ it('offers only missing Mac grants and manages approved permissions without anot
       requested: true,
       helper: true,
       available: true,
+      connection: 'verified',
       ready: permissions.accessibility && permissions.screenRecording,
       permissions: { ...permissions },
       mode: 'app',

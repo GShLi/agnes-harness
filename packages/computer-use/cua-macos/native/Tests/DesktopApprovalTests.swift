@@ -14,6 +14,27 @@
       name: "Example Plus", bundle: "org.example.plus", identity: String(repeating: "b", count: 64),
       strong: false, running: true)
 
+    func testSessionRefusesUnapprovedLaunchAndWindowWaitBeforeLookup() throws {
+      let read: Object = ["action": "get_app", "ensureRunning": false]
+      try MacRequest.checkSession(read, desktop: false, launch: false)
+      for request: Object in [["action": "launch_app"], ["action": "get_app", "ensureRunning": true]] {
+        for (desktop, launch) in [(false, false), (false, true), (true, false)] {
+          XCTAssertThrowsError(try MacRequest.checkSession(request, desktop: desktop, launch: launch)) {
+            XCTAssertEqual($0 as? Refusal, .forbidden)
+          }
+        }
+        try MacRequest.checkSession(request, desktop: true, launch: true)
+      }
+      for condition in ["windows", "state", "focus"] {
+        let request: Object = ["action": "wait", "condition": condition,
+          condition == "windows" ? "instance" : "target": "ref", "after": "base", "timeoutMs": 200]
+        XCTAssertThrowsError(try MacRequest.checkSession(request, desktop: false, launch: false)) {
+          XCTAssertEqual($0 as? Refusal, .forbidden)
+        }
+        try MacRequest.checkSession(request, desktop: true, launch: false)
+      }
+    }
+
     func testPublisherBelongsToExactOfferAndWeakIdentityHasNoFallback() throws {
       var app = installed
       app.publisher = "Example Signer"

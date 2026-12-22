@@ -113,7 +113,8 @@ final class Desktop {
       guard r["app"] as? String == app, r["ensureRunning"] as? Bool == false else {
         throw Refusal.forbidden
       }
-      return ["instance": instance, "started": false, "needsWindow": try process.windows().isEmpty]
+      let needsWindow = try process.needsWindow(deadline: deadline, check: check)
+      return ["instance": instance, "started": false, "needsWindow": needsWindow]
     case "list_windows":
       if tracksObservations { try access.observeActivity(access.activity) }
       retiredWait = nil

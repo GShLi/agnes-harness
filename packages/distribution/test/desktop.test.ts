@@ -189,6 +189,48 @@ it.each(['race', 'expire', 'pause', 'cancel'] as const)(
   },
 )
 
+it('rebinds only an ungranted app read after first consent and rejects a later revision', async () => {
+  const { ports: base, state } = syntheticDesktop()
+  const signal = new AbortController().signal
+  let revision = 0
+  const binding = createDesktopBindings({
+    owner: call,
+    helperBuild: 'fixture',
+    allowedActions: ['list_apps', 'get_app'],
+    current: () => true,
+    revision: () => revision,
+    content: () => '',
+    ordinary: () => false,
+    ports: base,
+  })
+  const { ports } = binding
+  const list = { ...call, toolUseId: 'list' }
+  const app = 'signed-editor'
+  const read = { action: 'get_app', app, ensureRunning: false, interaction: 'background' } as const
+  const reply = { data: { instance: 'instance', started: false, needsWindow: false } } as const
+  try {
+    await ports.resolveTarget(list, { action: 'list_apps' }, signal)
+    await ports.publish(
+      list,
+      { data: { apps: [{ app, label: 'Editor', running: true, identityStrength: 'strong' }] } },
+      0,
+      signal,
+    )
+    await ports.resolveTarget(call, read, signal)
+    revision = 1
+    state.grant = { access: 'denied', revision }
+    await expect(ports.resolveTarget(call, read, signal)).rejects.toThrow('STALE_REVIEW')
+    state.grant = syntheticDesktop().state.grant
+    await ports.resolveTarget(call, read, signal)
+    await expect(ports.publish(call, reply, revision, signal)).resolves.toEqual(reply.data)
+    revision++
+    await ports.resolveTarget(call, read, signal)
+    await expect(ports.publish(call, reply, revision, signal)).rejects.toThrow('STALE_REVIEW')
+  } finally {
+    binding.close()
+  }
+})
+
 async function windowSession(layout = false) {
   const signal = new AbortController().signal
   let revision = 3

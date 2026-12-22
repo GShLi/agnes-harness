@@ -1,6 +1,32 @@
 import AppKit
 
 enum WindowDiscovery {
+  static func applicationWindows<Window>(
+    deadline: ContinuousClock.Instant, check: () throws -> Void,
+    pause: () -> Void = { Thread.sleep(forTimeInterval: 0.075) },
+    read: () throws -> (AXError, [Window]?)
+  ) throws -> [Window] {
+    func validate() throws {
+      try Task.checkCancellation()
+      try check()
+      guard .now < deadline else { throw Refusal.unavailable }
+    }
+    // NSWorkspace can finish launching before the app answers AXWindows.
+    // Retry only this read, on this instance. A missing value is not an empty list.
+    for attempt in 0...2 {
+      try validate()
+      let result = try read()
+      try validate()
+      if result.0 == .cannotComplete && attempt < 2 && .now + .milliseconds(350) < deadline {
+        pause()
+        continue
+      }
+      guard let windows = try axValue(result) else { throw Refusal.unavailable }
+      return windows
+    }
+    throw Refusal.unavailable
+  }
+
   // Only a complete, current AXWindows enumeration can attest membership.
   // Never include this evidence in the public discovery data.
   static func reply(_ data: Object, snapshot: WindowSnapshot?) -> Object {

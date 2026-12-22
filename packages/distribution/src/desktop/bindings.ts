@@ -1,7 +1,7 @@
 import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual as equal } from 'node:util'
 import type { ActionPermitProof } from '@agnes/core'
-import { digest, isRead } from '@agnes/cua'
+import { accessFor, digest, isRead } from '@agnes/cua'
 import {
   type Action,
   type Basis,
@@ -236,6 +236,31 @@ export function createDesktopBindings(options: Authority) {
       const f = facts(call, request)
       if (previous) {
         check(live(previous) && equal(previous.facts, f))
+        // First-time app access resolves the same read twice, before and after
+        // consent. A zero revision has never granted access. Rebind only that
+        // initial lookup, never a reviewed operation or a revoked grant.
+        if (
+          previous.revision === 0 &&
+          request.action === 'get_app' &&
+          !request.ensureRunning &&
+          f.identity === request.app &&
+          options.revision(request.app) === 1
+        ) {
+          const grant = await options.ports.readGrant(call, request.app, signal)
+          signal.throwIfAborted()
+          check(
+            requests.get(call.toolUseId) === previous &&
+              active(call) &&
+              grant.revision === 1 &&
+              options.revision(request.app) === grant.revision &&
+              grant.access === 'granted' &&
+              grant.term.lifetime === 'session' &&
+              grant.scope.readModes.includes('ax') &&
+              grant.scope.destinations.includes(options.destination ?? 'model') &&
+              accessFor(call.permissionMode, request.app, grant, call.session) === 'granted',
+          )
+          previous.revision = grant.revision
+        }
         return f
       }
       const revision = f.identity ? options.revision(f.identity) : 0

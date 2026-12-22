@@ -47,7 +47,9 @@ export function hasComputerControl() {
 }
 const helperName = 'AGH Computer Use.app'
 const changed = 'agh-control-changed'
-function useControl(view: PluginView | undefined) {
+function useControl(view: PluginView | undefined, details = false) {
+  const pages = usePushStack()
+  const inspecting = details && pages.stack.at(-1) === 'computer-control'
   const [state, set] = useState<State>()
   const [busy, pending] = useState<Operation>()
   const [requested, request] = useState<string>()
@@ -126,6 +128,19 @@ function useControl(view: PluginView | undefined) {
       clearTimeout(timer)
     }
   }, [busy, state?.guiding])
+  // Refresh only the visible detail page. Never replay a permission request or a user action.
+  useEffect(() => {
+    if (!inspecting || !state?.enabled || !state.helper || state.guiding || busy) return
+    const check = () => {
+      if (!document.hidden) void run('status')
+    }
+    document.addEventListener('visibilitychange', check)
+    const timer = state.connection === 'verified' ? setTimeout(check, 15000) : undefined
+    return () => {
+      document.removeEventListener('visibilitychange', check)
+      clearTimeout(timer)
+    }
+  }, [inspecting, state, busy, run])
   // A status command is a short-lived connection, never an execution grant.
   useEffect(() => {
     if (state?.connection !== 'verified') return
@@ -188,7 +203,6 @@ function useControl(view: PluginView | undefined) {
                               'Access granted, but the helper is unavailable. Check that the Mac is unlocked and the helper matches Desktop, then check again.',
                             )
                           : t('需要配置权限', 'Permissions required')
-  const pages = usePushStack()
   const toggle = (
     <StateSwitch
       label={name}
@@ -280,7 +294,7 @@ export function ComputerRow({ view }: { view: PluginView }) {
 
 export function ComputerPage({ view }: { view: PluginView | undefined }) {
   const { name, connection, status, toggle, t, run, busy, disabled, state, failed, revoked, guiding } =
-    useControl(view)
+    useControl(view, true)
   const permissions: [Permission, string, string][] = [
     [
       'accessibility',
@@ -376,7 +390,7 @@ export function ComputerPage({ view }: { view: PluginView | undefined }) {
                 </>
               }
             >
-              {!failed && state?.permissions[key] === true ? (
+              {!failed && state?.connection === 'verified' && state.permissions[key] === true ? (
                 <>
                   <Badge tone="ok">
                     <Icon name="check" size={16} /> {t('已允许', 'Allowed')}
@@ -392,7 +406,7 @@ export function ComputerPage({ view }: { view: PluginView | undefined }) {
                 <span role="status">{t('等待授权', 'Waiting for access')}</span>
               ) : !state || (busy === 'status' && !state.helper) ? (
                 <span role="status">{t('检测中…', 'Checking…')}</span>
-              ) : state.probeFailed || failed ? (
+              ) : state.probeFailed || failed || (state.helper && state.connection !== 'verified') ? (
                 <Button disabled={!!busy} onClick={() => void run('status')}>
                   {t('重新检测', 'Retry check')}
                 </Button>
@@ -415,6 +429,7 @@ export function ComputerPage({ view }: { view: PluginView | undefined }) {
         </SettingsGroup>
         {state?.enabled &&
           state.helper &&
+          state.connection === 'verified' &&
           !state.probeFailed &&
           !failed &&
           Object.values(state.permissions).includes(false) && (

@@ -354,6 +354,7 @@
                 else { throw Refusal.stale }
                 let r = try p.object("request")
                 try MacRequest.validate(r, method: method)
+                try MacRequest.checkSession(r, desktop: authorizedDesktop && !sample, launch: pending != nil)
                 let grant = try p.number("grantRevision")
                 let name = try r.string("action")
                 if !["list_apps", "find_apps"].contains(name) {
@@ -370,6 +371,10 @@
                     let deadline = requestStart + .milliseconds(try h.number("timeoutMs"))
                     let data = try desktop.discover(r, deadline: deadline) {
                       try fence.check(id, epoch)
+                      if name == "get_app" && !Permissions.probe().ready {
+                        fence.invalidate()
+                        throw AXPermissionDenied()
+                      }
                     }
                     result["payload"] = WindowDiscovery.reply(
                       data, snapshot: desktop.authorizedDesktop && name == "list_windows"

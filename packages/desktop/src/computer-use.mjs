@@ -67,14 +67,15 @@ export function computerUseController(paths, dialog, zh, access, execute = promi
         // A failed probe cannot establish a missing helper or a denied permission.
       }
     }
-    const permissions = {}
-    for (const key of Object.keys(panes)) {
-      const value = device?.permissions?.[key]
-      permissions[key] = typeof value === 'boolean' ? value : null
-    }
     const connection = ['verified', 'timeout', 'version'].includes(device?.connection)
       ? device.connection
       : 'unavailable'
+    const verified = connection === 'verified' && device?.installed === true
+    const permissions = {}
+    for (const key of Object.keys(panes)) {
+      const value = device?.permissions?.[key]
+      permissions[key] = verified && typeof value === 'boolean' ? value : null
+    }
     const probeFailed =
       enabled &&
       device?.installed !== false &&
@@ -99,7 +100,7 @@ export function computerUseController(paths, dialog, zh, access, execute = promi
         device.available === true &&
         permissions.accessibility === true &&
         permissions.screenRecording === true,
-      available: device?.available === true,
+      available: verified && device.available === true,
       permissions,
       ...access.snapshot(),
     }

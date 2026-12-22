@@ -7,7 +7,7 @@ import { expect, it, vi } from 'vitest'
 import type { PluginView } from '../src/pages/plugins/admin-view.js'
 import { ComputerPage, ComputerRow } from '../src/pages/plugins/computer-control.js'
 
-it('retains grants through a timeout, reconnects on request and expires the capability snapshot', async () => {
+it('clears stale grants, refreshes visible settings and checks again after returning', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.useFakeTimers()
   const host = document.body.appendChild(document.createElement('div'))
@@ -18,6 +18,7 @@ it('retains grants through a timeout, reconnects on request and expires the capa
     canEffect: () => true,
   } as unknown as PluginView
   let connection = 'timeout'
+  let accessibility = true
   const settings = vi.fn(async (operation: string) => ({
     enabled: true,
     requested: true,
@@ -25,12 +26,12 @@ it('retains grants through a timeout, reconnects on request and expires the capa
     helper: true,
     available: true,
     connection,
-    ready: operation === 'status' && connection === 'verified',
+    ready: operation === 'status' && connection === 'verified' && accessibility,
     probeFailed: connection === 'version',
     permissions:
       connection === 'version'
         ? { accessibility: null, screenRecording: null }
-        : { accessibility: true, screenRecording: true },
+        : { accessibility, screenRecording: true },
     mode: 'step',
     grants: [],
   }))
@@ -51,7 +52,7 @@ it('retains grants through a timeout, reconnects on request and expires the capa
     if (!panel) throw Error('Missing computer settings')
     expect(panel.textContent).toMatch(/连接超时|Connection timed out/)
     expect(panel.textContent).not.toMatch(/重启 Desktop|Restart Desktop/)
-    expect(panel.querySelectorAll('[data-tone=ok]')).toHaveLength(2)
+    expect(panel.querySelectorAll('[data-tone=ok]')).toHaveLength(0)
     const reconnect = Array.from(panel.querySelectorAll('button')).find((button) =>
       /重新连接|Reconnect/.test(button.textContent ?? ''),
     )
@@ -60,11 +61,26 @@ it('retains grants through a timeout, reconnects on request and expires the capa
     await act(async () => reconnect.click())
     expect(panel.textContent).toMatch(/本次握手成功|Last handshake succeeded/)
     expect(panel.textContent).toMatch(/可以申请操作|Actions can be requested/)
+    expect(panel.querySelectorAll('[data-tone=ok]')).toHaveLength(2)
+    accessibility = false
+    await act(async () => vi.advanceTimersByTimeAsync(15001).then(() => {}))
+    expect(panel.textContent).not.toMatch(/可以申请操作|Actions can be requested/)
+    expect(panel.querySelectorAll('[data-tone=ok]')).toHaveLength(1)
+    accessibility = true
+    await act(async () => vi.advanceTimersByTimeAsync(15001).then(() => {}))
+    expect(panel.textContent).toMatch(/可以申请操作|Actions can be requested/)
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
     await act(async () => {
       vi.advanceTimersByTime(30001)
     })
     expect(panel.textContent).toMatch(/检查结果已过期|Check expired/)
     expect(panel.textContent).not.toMatch(/可以申请操作|Actions can be requested/)
+    expect(panel.querySelectorAll('[data-tone=ok]')).toHaveLength(0)
+    hidden.mockRestore()
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    expect(panel.textContent).toMatch(/可以申请操作|Actions can be requested/)
     connection = 'version'
     await act(async () => {
       window.dispatchEvent(new Event('focus'))
@@ -77,6 +93,7 @@ it('retains grants through a timeout, reconnects on request and expires the capa
     await act(async () => root.unmount())
     host.remove()
     Reflect.deleteProperty(window, 'aghComputerUse')
+    vi.restoreAllMocks()
     vi.useRealTimers()
     vi.unstubAllGlobals()
   }

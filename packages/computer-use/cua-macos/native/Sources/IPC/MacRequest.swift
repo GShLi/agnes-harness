@@ -3,6 +3,22 @@ import Foundation
 // Validate the public Mac subset before touching grants, observations or launch intent.
 // Host-only capabilities and handoff never arrive as device operations.
 enum MacRequest {
+  // Reject out-of-scope requests before consulting a window snapshot or a launch plan.
+  static func checkSession(_ r: Object, desktop: Bool, launch: Bool) throws {
+    switch try r.string("action") {
+    case "launch_app":
+      try demand(desktop && launch)
+    case "get_app" where r["ensureRunning"] as? Bool == true:
+      try demand(desktop && launch)
+    case "wait":
+      switch try WindowWait(r).condition {
+      case .windows, .state, .focus: try demand(desktop)
+      default: break
+      }
+    default: break
+    }
+  }
+
   static func validate(_ r: Object, method: String) throws {
     let action = try r.string("action")
     if method == "prepare" && PointerRequest.applies(r) {

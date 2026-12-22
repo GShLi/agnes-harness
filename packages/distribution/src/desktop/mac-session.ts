@@ -151,7 +151,10 @@ export async function withMacSession<T>(
         draft = { id: call.toolUseId, ref: request.textRef, value: text }
       try {
         const initial = await runtime.prepare(call, request, signal)
-        if (!('reviewId' in initial)) throw new Error('BLOCKED')
+        if (!('reviewId' in initial)) {
+          trace?.(`${request.action} blocked ${initial.kind === 'deny' ? initial.code : initial.kind}`)
+          throw new Error('BLOCKED')
+        }
         trace?.(`${request.action} recheck`)
         const ready = await runtime.recheck(call, initial.reviewId, signal)
         if (

@@ -4,6 +4,48 @@ import XCTest
 @testable import DesktopRuntime
 
 final class WindowDiscoveryTests: XCTestCase {
+  func testApplicationWindowReadRecoversOnlyFromBusyAX() throws {
+    var reads = 0
+    let found: [Int] = try WindowDiscovery.applicationWindows(
+      deadline: .now + .seconds(2), check: {}, pause: {}
+    ) {
+      reads += 1
+      return reads < 3 ? (.cannotComplete, nil) : (.success, [12])
+    }
+    XCTAssertEqual(found, [12])
+    XCTAssertEqual(reads, 3)
+    for status in [AXError.apiDisabled, .invalidUIElement, .noValue, .attributeUnsupported,
+                   .failure, .cannotComplete] {
+      reads = 0
+      XCTAssertThrowsError(try WindowDiscovery.applicationWindows(
+        deadline: .now + .seconds(2), check: {}, pause: {}
+      ) { () -> (AXError, [Int]?) in
+        reads += 1
+        return (status, nil)
+      })
+      XCTAssertEqual(reads, status == .cannotComplete ? 3 : 1)
+    }
+  }
+
+  func testApplicationWindowReadStopsAtRevocationOrDeadline() {
+    var revoked = false
+    var reads = 0
+    XCTAssertThrowsError(try WindowDiscovery.applicationWindows(
+      deadline: .now + .seconds(2),
+      check: { if revoked { throw AXPermissionDenied() } }, pause: { revoked = true }
+    ) { () -> (AXError, [Int]?) in
+      reads += 1
+      return (.cannotComplete, nil)
+    }) { XCTAssertTrue($0 is AXPermissionDenied) }
+    XCTAssertEqual(reads, 1)
+    XCTAssertThrowsError(try WindowDiscovery.applicationWindows(
+      deadline: .now, check: {}, pause: {}
+    ) { () -> (AXError, [Int]?) in
+      XCTFail("read after deadline")
+      return (.success, [])
+    })
+  }
+
   func testParkedSiblingVetoesHandoffWithoutHidingVisibleTarget() {
     let bounds = CGRect(x: 10, y: 40, width: 300, height: 200)
     let shown = WindowLayer(id: 7, pid: 42, bounds: bounds, layer: 0, alpha: 1)

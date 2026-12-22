@@ -194,6 +194,7 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
         expect(lines.join('')).not.toContain('你好')
         return report
       },
+      (step) => console.info(step),
     )
     expect(result).toEqual({ windows: 2, text: 'confirmed', checkbox: 'confirmed', protectedDraft: true })
   },

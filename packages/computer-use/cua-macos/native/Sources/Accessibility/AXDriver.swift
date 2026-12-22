@@ -106,6 +106,31 @@ struct ProcessRef {
     let app = AXUIElementCreateApplication(pid)
     guard let list = try app.checkedRead(kAXWindowsAttribute, budget: budget) as? [AXUIElement]
     else { throw Refusal.unavailable }
+    return try windowRefs(list, budget: budget)
+  }
+
+  func needsWindow(deadline: ContinuousClock.Instant, check: () throws -> Void) throws -> Bool {
+    func validate() throws {
+      try check()
+      guard AXIsProcessTrusted() else { throw AXPermissionDenied() }
+      _ = try self.validate()
+    }
+    let app = AXUIElementCreateApplication(pid)
+    let list: [AXUIElement] = try WindowDiscovery.applicationWindows(
+      deadline: deadline, check: validate
+    ) {
+      try requireAXSuccess(AXUIElementSetMessagingTimeout(app, 0.25))
+      var out: CFTypeRef?
+      let status = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &out)
+      return (status, out as? [AXUIElement])
+    }
+    let empty = try windowRefs(list, budget: AXReadBudget(deadline: deadline)).isEmpty
+    try validate()
+    guard .now < deadline else { throw Refusal.unavailable }
+    return empty
+  }
+
+  private func windowRefs(_ list: [AXUIElement], budget: AXReadBudget?) throws -> [WindowRef] {
     return try list.prefix(128).filter {
       try budget?.spend()
       var owner: pid_t = 0

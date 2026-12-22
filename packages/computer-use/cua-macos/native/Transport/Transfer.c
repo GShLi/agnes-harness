@@ -17,13 +17,13 @@ static bool transfer(int fd, const int *send, int *receive, int count) {
     size_t size = count * sizeof(int);
     struct msghdr msg = {
         .msg_iov = &byte, .msg_iovlen = 1,
-        .msg_control = control.bytes, .msg_controllen = CMSG_SPACE(size),
+        .msg_control = control.bytes, .msg_controllen = (socklen_t)CMSG_SPACE(size),
     };
     if (send) {
         struct cmsghdr *header = CMSG_FIRSTHDR(&msg);
         header->cmsg_level = SOL_SOCKET;
         header->cmsg_type = SCM_RIGHTS;
-        header->cmsg_len = CMSG_LEN(size);
+        header->cmsg_len = (socklen_t)CMSG_LEN(size);
         memcpy(CMSG_DATA(header), send, size);
         return sendmsg(fd, &msg, 0) == 1;
     }

@@ -122,6 +122,7 @@ it.each([
             installed: true,
             available: true,
             ready: true,
+            connection: 'verified',
             permissions: { accessibility: true, screenRecording: false },
           }),
         }
@@ -131,6 +132,7 @@ it.each([
           stdout: JSON.stringify({
             installed: true,
             ready: false,
+            connection: 'verified',
             available: false,
             permissions: { accessibility: true, screenRecording: true },
           }),
@@ -143,7 +145,7 @@ it.each([
             installed: true,
             available: true,
             ready: true, // An inconsistent or stale ready bit cannot override a failed connection.
-            connection: 'timeout',
+            connection: mode === 'permissions' ? 'verified' : 'timeout',
             permissions: { accessibility: mode === 'child-blocked', screenRecording: true },
           }),
         })
@@ -200,10 +202,18 @@ it.each([
   } else if (mode === 'locked' || mode === 'child-blocked') {
     expect(await controller.status()).toMatchObject({
       ready: false,
-      connection: mode === 'locked' ? 'unavailable' : 'timeout',
-      available: mode !== 'locked',
-      permissions: { accessibility: true, screenRecording: true },
+      connection: mode === 'locked' ? 'verified' : 'timeout',
+      available: false,
+      permissions:
+        mode === 'locked'
+          ? { accessibility: true, screenRecording: true }
+          : { accessibility: null, screenRecording: null },
     })
+    if (mode === 'child-blocked') {
+      await expect(controller.handle('settings', 'accessibility')).rejects.toThrow()
+      await expect(controller.handle('permissions', 'screenRecording')).rejects.toThrow()
+      expect(commands).not.toContain('open Accessibility')
+    }
   } else if (mode.startsWith('disable')) {
     const state = await controller.handle('disable')
     expect(details[0]).toContain('撤销私有图证许可')

@@ -20,7 +20,7 @@ const base = fileURLToPath(
 const sha = (v: Buffer) => createHash('sha256').update(v).digest('hex')
 
 it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
-  'operates the staged macOS helper through the reviewed plugin and invalidates a prepared write on revocation',
+  'runs 20 mixed actions through the signed Mac helper and invalidates a prepared write on revocation',
   async () => {
     const read = (name: string) => readFileSync(join(base, 'staged', name))
     const manifest = read('manifest.json')
@@ -237,8 +237,45 @@ it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
         image.fill(0)
         const after = await run(capture)
         expect(after.elements.find((e: { role: string }) => e.role === 'AXTextArea').textRef).toBeTruthy()
-        const box = after.elements.find((e: { role: string }) => e.role === 'AXCheckBox')
-        await run({ action: 'invoke', target, observation: after.observation, element: box.element }, true)
+        // Reacquire window and element references on each pass. A new enumeration
+        // retires the previous observation, even if the same two windows remain.
+        let current = after
+        for (let pass = 0; pass < 3; pass++) {
+          if (pass < 2) {
+            const box = current.elements.find((e: { role: string }) => e.role === 'AXCheckBox')
+            const response = await run({
+              action: 'invoke',
+              target: current.target,
+              observation: current.observation,
+              element: box.element,
+            })
+            expect(response.verification).toBe('confirmed')
+          }
+          const again = await run({ action: 'list_apps' })
+          expect(again.apps[0].app).toBe(apps[0].app)
+          const selected = await run({
+            action: 'get_app',
+            app: apps[0].app,
+            interaction: 'background',
+            ensureRunning: false,
+          })
+          expect(selected).toMatchObject({ instance, started: false, needsWindow: false })
+          const inventory = await run({ action: 'list_windows', instance })
+          const document = inventory.windows.find((w: { label: string }) => w.label === 'Sample A')
+          current = await run({ ...capture, target: document.target })
+          expect(current.elements.find((e: { role: string }) => e.role === 'AXTextArea').textRef).toBeTruthy()
+        }
+        expect(seq).toBe(20)
+        const box = current.elements.find((e: { role: string }) => e.role === 'AXCheckBox')
+        await run(
+          {
+            action: 'invoke',
+            target: current.target,
+            observation: current.observation,
+            element: box.element,
+          },
+          true,
+        )
         expect(() => history.redeem(call, ticket, signal)).toThrow()
         expect((await history.list(call, written)).map((p) => p.state)).toEqual(['revoked', 'revoked'])
       } finally {
