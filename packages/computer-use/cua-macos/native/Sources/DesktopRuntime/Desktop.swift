@@ -40,6 +40,8 @@ final class Desktop {
   let ownedSample: Bool
   let model: Bool
   let authorizedDesktop: Bool
+  // The interactive CLI itself requires typing commands between reads.
+  var tracksObservations: Bool { model || authorizedDesktop || ownedSample }
   let build: String
   let access: SessionFence
   let key: SymmetricKey
@@ -47,7 +49,6 @@ final class Desktop {
   var minimizedTargets = Set<String>()
   var observations = [String: Observation]()
   var windowPlans = [String: WindowPlan]()
-  var capturedActivity = [String: ActivityTracker.Stamp]()
   var reviewedActivity = [String: ActivityTracker.Review]()
   var plans = [String: DevicePlan]()
   var createdEditor: CreatedEditor?
@@ -129,6 +130,7 @@ final class Desktop {
       }
       return ["instance": instance, "started": false, "needsWindow": try process.windows().isEmpty]
     case "list_windows":
+      if tracksObservations { try access.observeActivity(access.activity) }
       return try listWindows(r, deadline: deadline, check: check)
     default: throw Refusal.forbidden
     }
@@ -142,9 +144,11 @@ final class Desktop {
     try access.check(lease, epoch)
     // A private history frame records the reviewed observation. It must not replace
     // or retire it between prepare and execute. Ordinary recaptures retire it even on failure.
-    let stamp = ActivityTracker.stamp()
     let history = scopes.contains("historyScreenshots")
-    if action == "capture" && !history { observations[target] = nil }
+    if action == "capture" && !history {
+      if tracksObservations { try access.observeActivity(access.activity) }
+      observations[target] = nil
+    }
     guard let identity = windows[target], !minimizedTargets.contains(target) else {
       throw Refusal.stale
     }
@@ -284,11 +288,7 @@ final class Desktop {
       target: target, window: identity, elements: nodes, depth: depth, limit: limit, revision: rev,
       expires: .now + .milliseconds(duration), editor: verified ? editor : nil,
       restrictedWrite: !complete || needsCreatedEditor)
-    if !history {
-      observations[target] = obs
-      capturedActivity = capturedActivity.filter { observations[$0.key] != nil }
-      capturedActivity[target] = stamp
-    }
+    if !history { observations[target] = obs }
     var result: Object = [
       "mode": mode, "target": target, "observation": obs.id, "validForMs": duration,
       "integrity": complete ? "complete" : "partial", "truncated": mode == "vision" || !limits.isEmpty,

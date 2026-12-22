@@ -16,7 +16,7 @@
 
     private func reply(
       _ offer: DesktopOffer, index: Int = 0, query: String? = nil,
-      extra: Object = [:]
+      resume: Bool = false, extra: Object = [:]
     ) throws -> Data {
       var response: Object = [
         "index": index, "mode": "step", "socket": "/tmp/agh-control-ABCD12/owner.sock",
@@ -29,6 +29,7 @@
         response["query"] = query
         response["launch"] = true
       }
+      if resume { input = "agh-resume-v1|" + input }
       response["signature"] = try key.signature(for: Data(input.utf8)).base64EncodedString()
       response.merge(extra) { _, new in new }
       return try JSONSerialization.data(withJSONObject: response)
@@ -88,6 +89,21 @@
         XCTAssertThrowsError(
           try offer.authorize(data) { _ in XCTFail("Invalid request reached trust") })
       }
+    }
+
+    func testResumeRejectsRememberedDecisionAndOldChallenge() throws {
+      let paused = try DesktopOffer(apps: [running], resume: true)
+      let other = try DesktopOffer(apps: [running], resume: true)
+      let ordinary = try DesktopOffer(apps: [running])
+      XCTAssertEqual(try Wire.object(paused.data)["resume"] as? Bool, true)
+      XCTAssertNil(try Wire.object(ordinary.data)["resume"])
+      for invalid in [try reply(paused), try reply(other, resume: true), try reply(ordinary)] {
+        XCTAssertThrowsError(try paused.authorize(invalid) { _ in XCTFail() })
+      }
+      XCTAssertThrowsError(try paused.authorize(reply(paused, resume: true)) { _ in
+        throw Refusal.forbidden
+      })
+      XCTAssertEqual(try paused.authorize(reply(paused, resume: true)) { _ in }, 0)
     }
 
     func testRejectsSameUserUntrustedSocket() throws {

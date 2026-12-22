@@ -1,6 +1,8 @@
 import AppKit
 
 struct UserBusy: Error {}
+// A stationary hover or insufficient idle time can clear without a new grant.
+struct InputYield: Error {}
 
 // No key values, text, screen contents or pointer history. Counters retain
 // changes across review, even when the user restores the original text.
@@ -25,9 +27,9 @@ final class ActivityTracker {
     let left: UInt32
     let uptime: TimeInterval
   }
-  static func stamp() -> Stamp {
+  static func stamp(_ fence: SessionFence) -> Stamp {
     let left = CGEventSource.counterForEventType(.combinedSessionState, eventType: .leftMouseDown)
-    return Stamp(count: count(), left: left, uptime: ProcessInfo.processInfo.systemUptime)
+    return Stamp(count: fence.activity, left: left, uptime: ProcessInfo.processInfo.systemUptime)
   }
   private let lock = NSLock()
   private var desktopClick: TimeInterval?
@@ -60,6 +62,26 @@ final class ActivityTracker {
         guard let click = desktopClick else { return false }
         return click > original.uptime && click <= current.uptime
       }
+  }
+
+  // Bind the first dispatch check to the same observation used before
+  // review. A verified click can advance it once, after token verification.
+  func withReview<T>(
+    _ fence: SessionFence, original: Stamp, current: Stamp, step: Bool,
+    check: @escaping () throws -> Void, execute: () throws -> T
+  ) rethrows -> T {
+    let allowed = allows(original, current: current, step: step)
+    if !allowed { fence.takeover() }
+    var checked = false
+    return try fence.guarding(
+      activity: current.count,
+      {
+        if !checked {
+          try fence.acceptReview(original.count, current: current.count, allowed: allowed)
+          checked = true
+        }
+        try check()
+      }, execute)
   }
 
   enum Hit { case outside, target, unknown }
@@ -105,27 +127,22 @@ final class ActivityTracker {
   func check(_ identity: WindowIdentity, focusing: Bool) throws {
     let moving = CGEventSource.secondsSinceLastEventType(
       .combinedSessionState, eventType: .mouseMoved)
-    guard quiet(Self.hit(identity)), lastHover == nil || (moving.isFinite && moving >= 0.5),
-      !CGEventSource.buttonState(.combinedSessionState, button: .left),
+    guard !CGEventSource.buttonState(.combinedSessionState, button: .left),
       !CGEventSource.buttonState(.combinedSessionState, button: .right),
       !CGEventSource.buttonState(.combinedSessionState, button: .center)
     else { throw UserBusy() }
+    guard quiet(Self.hit(identity)), lastHover == nil || (moving.isFinite && moving >= 0.5),
+      !focusing || Self.idle
+    else { throw InputYield() }
     lastHover = nil
-    if focusing && !Self.idle { throw UserBusy() }
   }
 }
 
 extension Desktop {
   func prepareGuarded(_ p: Object, _ lease: String, _ epoch: Int, _ grant: Int) throws -> Object {
-    let start = ActivityTracker.stamp()
-    let request = try p.object("request")
-    let target = try request.string("target")
-    // The interactive CLI receives typed commands between observations.
-    if model, request["observation"] != nil, let captured = capturedActivity[target],
-      captured.count != start.count || captured.left != start.left
-    {
-      throw UserBusy()
-    }
+    let start = ActivityTracker.stamp(access)
+    if tracksObservations { try access.observeActivity(start.count) }
+    try access.requireControl()
     let result = try prepare(p, lease, epoch, grant)
     reviewedActivity = reviewedActivity.filter {
       plans[$0.key] != nil || windowPlans[$0.key] != nil
@@ -146,23 +163,19 @@ extension Desktop {
     let plan = plans[id]
     let step =
       window != nil || ["invoke", "perform_action", "key", "click"].contains(plan?.action ?? "")
-    let current = ActivityTracker.stamp()
-    let allowed = arbiter.tracker.allows(reviewed.activity, current: current, step: step)
-    if let window, allowed {
+    let current = ActivityTracker.stamp(access)
+    if let window, arbiter.tracker.allows(reviewed.activity, current: current, step: step) {
       let limit = min(window.deadline, .now + .milliseconds(1200))
       while .now < limit && access.activity == current.count && !ActivityTracker.idle {
         try access.check(lease, window.epoch)
         Thread.sleep(forTimeInterval: 0.025)
       }
     }
-    // The underlying executor still consumes the plan and verifies its token.
-    // Only a refusal before entering the dispatch body can prove zero sends.
     do {
-      return try access.guarding(
-        activity: current.count,
-        {
+      return try arbiter.tracker.withReview(
+        access, original: reviewed.activity, current: current, step: step,
+        check: {
           try arbiter.check()
-          guard allowed else { throw UserBusy() }
           if let plan {
             try arbiter.tracker.check(plan.observation.window, focusing: false)
           } else if let window, let identity = self.windows[window.target] {
@@ -174,7 +187,7 @@ extension Desktop {
       ) {
         try execute(p, lease, connection, action)
       }
-    } catch is UserBusy {
+    } catch is UserBusy, is InputYield {
       return [
         "actionId": action, "effectId": try p.string("effectId"),
         "operationId": try p.string("operationId"), "way": reviewed.way,

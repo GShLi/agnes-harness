@@ -18,6 +18,55 @@ final class SessionFence {
   private var ping = ContinuousClock.now
   private let readActivity: () -> Int
   private var knownActions = Set<String>()
+  // Connection scope. Neither a recapture nor a new lease on the same
+  // connection may acknowledge a takeover. Read-only inspection remains safe.
+  private var takenOver = false
+  private var observed: Int?
+  private var marker: ResumeMarker?
+
+  func protect(_ marker: ResumeMarker) {
+    lock.withLock { self.marker = marker }
+  }
+
+  // Arm before publishing any editable target. An unexpected process exit
+  // must require an explicit decision even if no further event can be sampled.
+  func observeActivity(_ count: Int) throws {
+    let arm: ResumeMarker? = try lock.withLock {
+      guard current, lease?.closed == false else { throw Refusal.stale }
+      if let observed {
+        if observed != count { takenOver = true }
+        return nil
+      }
+      return marker
+    }
+    // File I/O stays off the cancellation lock. If close races arming, an
+    // orphaned marker can only require another explicit decision.
+    try arm?.arm()
+    try lock.withLock {
+      guard current, lease?.closed == false else { throw Refusal.stale }
+      if observed == nil { observed = count }
+    }
+  }
+
+  func requireControl() throws {
+    try lock.withLock {
+      guard !takenOver else { throw UserBusy() }
+    }
+  }
+
+  func takeover() {
+    lock.withLock { takenOver = true }
+  }
+
+  func acceptReview(_ original: Int, current count: Int, allowed: Bool) throws {
+    try lock.withLock {
+      guard !takenOver, allowed, observed == nil || observed == original else {
+        takenOver = true
+        throw UserBusy()
+      }
+      if observed != nil { observed = count }
+    }
+  }
 
   init(activity: @escaping () -> Int = ActivityTracker.count) {
     readActivity = activity
@@ -51,27 +100,41 @@ final class SessionFence {
   func checkDispatch(_ id: String, epoch: Int, action: String, activity: Int) throws {
     try checkInput(activity)
     try lock.withLock {
-      guard current, let s = lease, s.id == id, !s.closed, s.epoch == epoch,
+      guard current, !takenOver, let s = lease, s.id == id, !s.closed, s.epoch == epoch,
         s.action == action, s.baseline == activity
       else { throw Refusal.stale }
     }
   }
   func stop(_ id: String, epoch: Int?) throws -> Object {
-    try lock.withLock {
-      guard var s = lease, s.id == id, epoch == nil || (epoch ?? 0) >= s.epoch
-      else { throw Refusal.stale }
+    let stopped: Lease = try lock.withLock {
+      guard var s = lease, s.id == id, epoch == nil || (epoch ?? 0) >= s.epoch else {
+        throw Refusal.stale
+      }
       s.closed = true
       s.epoch = epoch ?? s.epoch
       minimumEpoch = s.epoch
-      let pending = s.action.map { [$0] } ?? []
-      // Close raced the worker. A new lease cannot establish that cleanup
-      // succeeded. Retire this connection, even if the old body later returns.
-      if epoch == nil && !pending.isEmpty { live = false }
-      lease = epoch == nil ? nil : s
-      return [
-        "epoch": s.epoch, "cleanup": pending.isEmpty ? "clear" : "unknown", "inFlight": pending,
-      ]
+      // Unknown cleanup permanently retires this connection.
+      if epoch == nil && s.action != nil { live = false }
+      lease = s
+      return s
     }
+    if epoch == nil {
+      // The closed lease excludes another open until the marker is settled.
+      // A cancel or revoke never waits for system counters or disk I/O.
+      defer { lock.withLock { lease = nil } }
+      let count = lock.withLock { observed != nil } ? readActivity() : nil
+      let clean: ResumeMarker? = lock.withLock {
+        if let observed, observed != count { takenOver = true }
+        guard current && !takenOver && observed != nil else { return nil }
+        observed = nil
+        return marker
+      }
+      try clean?.clear()
+    }
+    let pending = stopped.action.map { [$0] } ?? []
+    return [
+      "epoch": stopped.epoch, "cleanup": pending.isEmpty ? "clear" : "unknown", "inFlight": pending,
+    ]
   }
   func invalidate() { lock.withLock { live = false } }
   var activity: Int { readActivity() }
@@ -80,7 +143,7 @@ final class SessionFence {
   private var inputGuard: (() throws -> Void)?
   private var reviewed: Int?
   func confirmLocalClick(before: Int, after: Int) throws {
-    guard reviewed == before, after == before + 1 else { throw UserBusy() }
+    try acceptReview(before, current: after, allowed: reviewed == before && after == before + 1)
     reviewed = after
   }
   func guarding<T>(activity: Int, _ verify: @escaping () throws -> Void, _ body: () throws -> T)
@@ -96,8 +159,15 @@ final class SessionFence {
     return try body()
   }
   func checkInput(_ activity: Int) throws {
-    try inputGuard?()
-    guard reviewed == nil || reviewed == activity, readActivity() == activity else {
+    try requireControl()
+    do {
+      try inputGuard?()
+      guard reviewed == nil || reviewed == activity,
+        lock.withLock({ observed == nil || observed == activity }),
+        readActivity() == activity
+      else { throw UserBusy() }
+    } catch is UserBusy {
+      takeover()
       throw UserBusy()
     }
   }
@@ -106,7 +176,8 @@ final class SessionFence {
   {
     try checkInput(activity)
     try lock.withLock {
-      guard current, var s = lease, s.id == id, !s.closed, s.epoch == epoch, s.action == nil,
+      guard current, !takenOver, var s = lease, s.id == id, !s.closed, s.epoch == epoch,
+        s.action == nil,
         knownActions.count < 65536, knownActions.insert(action).inserted
       else { throw Refusal.stale }
       s.action = action
@@ -125,10 +196,37 @@ final class SessionFence {
 
 struct LeaseBusy: Error {}
 
+// A random generation only. The descriptor is owned by the login lock.
+// A short or malformed marker is still treated as requiring reauthorization.
+struct ResumeMarker {
+  let fd: Int32
+  func snapshot() throws -> Data {
+    var bytes = [UInt8](repeating: 0, count: 17)
+    let size = pread(fd, &bytes, bytes.count, 0)
+    guard size >= 0, size <= 16 else { throw Refusal.unavailable }
+    return Data(bytes.prefix(size))
+  }
+  func validate(_ pending: Data) throws {
+    guard try snapshot() == pending else { throw Refusal.stale }
+  }
+  func arm() throws {
+    var id = UUID().uuid
+    guard pwrite(fd, &id, 16, 0) == 16 else { throw Refusal.unavailable }
+  }
+  func clear() throws {
+    guard ftruncate(fd, 0) == 0 else { throw Refusal.unavailable }
+  }
+}
+
 // A stable login-session lock shared by all local builds and AGH_HOME values.
 final class LoginLock {
   private let fd: Int32
   private let path: String
+  var marker: ResumeMarker { ResumeMarker(fd: fd) }
+  static func pendingResume() throws -> Data {
+    let lock = try LoginLock()
+    return try withExtendedLifetime(lock) { try lock.marker.snapshot() }
+  }
   init() throws {
     guard let session = CGSessionCopyCurrentDictionary() as? Object,
       let id = session["kCGSSessionAuditIDKey"] as? NSNumber

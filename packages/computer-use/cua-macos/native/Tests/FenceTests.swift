@@ -52,10 +52,13 @@ final class FenceTests: XCTestCase {
     count += 1
     XCTAssertThrowsError(
       try f.dispatch("lease", epoch: 0, action: "write", activity: initial) { XCTFail() })
-    XCTAssertEqual(
-      try f.dispatch("lease", epoch: 0, action: "write", activity: f.activity) { 42 }, 42)
     XCTAssertThrowsError(
       try f.dispatch("lease", epoch: 0, action: "write", activity: f.activity) { XCTFail() })
+    let fresh = SessionFence(activity: { count })
+    try fresh.open("new", 1)
+    XCTAssertEqual(try fresh.dispatch("new", epoch: 1, action: "write", activity: count) { 42 }, 42)
+    XCTAssertThrowsError(
+      try fresh.dispatch("new", epoch: 1, action: "write", activity: count) { XCTFail() })
     f.invalidate()
     XCTAssertThrowsError(try f.check("lease"))
   }
@@ -111,12 +114,15 @@ extension FenceTests {
       XCTAssertThrowsError(
         try f.dispatch("a", epoch: 0, action: "old", activity: ticks) { sends += 1 })
     }
-    try f.guarding(activity: ticks, {}) {
-      try f.dispatch("a", epoch: 0, action: "current", activity: ticks) {
+    XCTAssertThrowsError(try f.requireControl())
+    let f2 = SessionFence(activity: { ticks })
+    try f2.open("a", 0)
+    try f2.guarding(activity: ticks, {}) {
+      try f2.dispatch("a", epoch: 0, action: "current", activity: ticks) {
         for segment in 0...2 {
           if segment == 1 { ticks += 1 }
-          if segment == 2 { f.invalidate() }
-          if (try? f.checkDispatch("a", epoch: 0, action: "current", activity: ticks)) != nil {
+          if segment == 2 { f2.invalidate() }
+          if (try? f2.checkDispatch("a", epoch: 0, action: "current", activity: ticks)) != nil {
             sends += 1
           }
         }
@@ -203,12 +209,145 @@ extension FenceTests {
       XCTAssertThrowsError(
         try fence.dispatch("session", epoch: 0, action: "old", activity: count) { XCTFail() })
     }
-    try fence.guarding(activity: 2, {}) {
+    XCTAssertThrowsError(try fence.requireControl())
+    let next = SessionFence(activity: { count })
+    try next.open("session", 0)
+    try next.guarding(activity: 2, {}) {
       count = 3
-      try fence.confirmLocalClick(before: 2, after: count)
-      try fence.dispatch("session", epoch: 0, action: "new", activity: count) {
-        try fence.checkDispatch("session", epoch: 0, action: "new", activity: count)
+      try next.confirmLocalClick(before: 2, after: count)
+      try next.dispatch("session", epoch: 0, action: "new", activity: count) {
+        try next.checkDispatch("session", epoch: 0, action: "new", activity: count)
       }
     }
+  }
+}
+
+extension FenceTests {
+  func testRecaptureAndRelistingCannotAdoptRestoredTextOrReviveOldPlans() throws {
+    var changes = 9
+    let f = SessionFence(activity: { changes })
+    try f.open("writer", 0)
+    try f.observeActivity(changes)
+    changes += 2  // edit, then undo. The visible draft can be identical.
+    try f.observeActivity(changes)
+    try f.observeActivity(changes)
+    XCTAssertThrowsError(try f.requireControl())
+    XCTAssertThrowsError(try f.acceptReview(9, current: changes, allowed: false))
+    _ = try f.stop("writer", epoch: nil)
+    try f.open("reopened", 5)
+    try f.observeActivity(changes)
+    XCTAssertThrowsError(
+      try f.dispatch("reopened", epoch: 5, action: "rebased", activity: changes) { XCTFail() })
+  }
+
+  func testResumeMarkerSurvivesReconnectAndRejectsLateDecision() throws {
+    if ProcessInfo.processInfo.environment["AGH_TEST_RESUME_MARKER"] == "1" {
+      let data = try ResumeMarker(fd: STDIN_FILENO).snapshot()
+      _exit(data.count == 16 ? 43 : 44)
+    }
+    // Never modify the interactive user's login marker.
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(ref())
+    let fd = Darwin.open(url.path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+    try demand(fd >= 0)
+    defer {
+      Darwin.close(fd)
+      try? FileManager.default.removeItem(at: url)
+    }
+    var count = 1
+    let marker = ResumeMarker(fd: fd)
+    let automatic = try marker.snapshot()
+    XCTAssertTrue(automatic.isEmpty)
+    let original = SessionFence(activity: { count })
+    original.protect(marker)
+    try original.open("old", 0)
+    try original.observeActivity(count)
+    let armed = try marker.snapshot()
+    XCTAssertFalse(armed.isEmpty)
+    count += 1
+    // Even if close precedes the next observation, the edit is retained.
+    _ = try original.stop("old", epoch: nil)
+    let child = Process()
+    child.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+    child.arguments = [
+      "xctest", "-XCTest",
+      "DesktopRuntimeTests.FenceTests/testResumeMarkerSurvivesReconnectAndRejectsLateDecision",
+      Bundle(for: FenceTests.self).bundlePath,
+    ]
+    child.environment = ["AGH_TEST_RESUME_MARKER": "1"]
+    child.standardInput = try FileHandle(forReadingFrom: url)
+    child.standardOutput = FileHandle.nullDevice
+    try child.run()
+    child.waitUntilExit()
+    XCTAssertEqual(child.terminationStatus, 43)
+    let reopened = try FileHandle(forUpdating: url)
+    defer { try? reopened.close() }
+    let next = ResumeMarker(fd: reopened.fileDescriptor)
+    XCTAssertThrowsError(try next.validate(automatic))
+    try next.validate(armed)
+    let fresh = SessionFence(activity: { count })
+    fresh.protect(next)
+    try fresh.open("new", 1)
+    try fresh.observeActivity(count)
+    XCTAssertThrowsError(try marker.validate(armed))
+    XCTAssertThrowsError(
+      try fresh.dispatch("old", epoch: 0, action: "late", activity: count) { XCTFail() })
+    try fresh.acceptReview(count, current: count, allowed: true)
+    try fresh.dispatch("new", epoch: 1, action: "fresh", activity: count) {
+      try fresh.checkDispatch("new", epoch: 1, action: "fresh", activity: count)
+    }
+    _ = try fresh.stop("new", epoch: nil)
+    XCTAssertTrue(try next.snapshot().isEmpty)
+  }
+
+  func testReviewGuardStopsRecaptureAfterEditAndAllowsVerifiedApproval() throws {
+    let tracker = ActivityTracker()
+    let before = ActivityTracker.Stamp(count: 12, left: 4, uptime: 10)
+    let after = ActivityTracker.Stamp(count: 13, left: 5, uptime: 11)
+    var sent = [String]()
+    func attempt(_ fence: SessionFence, original: ActivityTracker.Stamp, name: String) throws {
+      try tracker.withReview(fence, original: original, current: after, step: true, check: {}) {
+        try fence.dispatch("lease", epoch: 0, action: name, activity: after.count) {
+          try fence.checkDispatch("lease", epoch: 0, action: name, activity: after.count)
+          sent.append(name)
+        }
+      }
+    }
+    let paused = SessionFence(activity: { after.count })
+    try paused.open("lease", 0)
+    try paused.observeActivity(before.count)
+    XCTAssertThrowsError(try attempt(paused, original: before, name: "pending"))
+    try paused.observeActivity(after.count)
+    XCTAssertThrowsError(try attempt(paused, original: after, name: "recaptured"))
+    tracker.recordDesktopClick(at: 10.5)
+    XCTAssertThrowsError(try attempt(paused, original: before, name: "late"))
+    let fresh = SessionFence(activity: { after.count })
+    try fresh.open("lease", 0)
+    try fresh.observeActivity(before.count)
+    try attempt(fresh, original: before, name: "approved")
+    try fresh.observeActivity(after.count)
+    try fresh.requireControl()
+    XCTAssertEqual(sent, ["approved"])
+  }
+
+  func testFinalEditIsStickyButHoverAndVerifiedClickAreNot() throws {
+    var count = 10
+    let f = SessionFence(activity: { count })
+    try f.open("lease", 0)
+    try f.observeActivity(count)
+    try f.guarding(activity: count, { throw InputYield() }) {
+      XCTAssertThrowsError(
+        try f.dispatch("lease", epoch: 0, action: "hover", activity: count) { XCTFail() })
+    }
+    try f.requireControl()
+    count += 1
+    try f.acceptReview(10, current: count, allowed: true)
+    try f.observeActivity(count)
+    try f.dispatch("lease", epoch: 0, action: "step", activity: count) {
+      count += 1
+      XCTAssertThrowsError(try f.checkDispatch("lease", epoch: 0, action: "step", activity: 11))
+    }
+    try f.observeActivity(count)
+    XCTAssertThrowsError(try f.requireControl())
+    XCTAssertThrowsError(try f.acceptReview(count, current: count, allowed: true))
   }
 }
