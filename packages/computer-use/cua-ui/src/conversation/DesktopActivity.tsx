@@ -9,24 +9,29 @@ import { type DesktopViewer, useDesktopEvidence } from './useDesktopEvidence.js'
 function Review({
   viewer,
   selection,
+  interactive,
   session,
   t,
 }: {
   viewer: DesktopViewer
   selection: Selection
+  interactive: boolean
   session: string
   t: UiExtensionContext['t']
 }) {
   const data = useDesktopEvidence(viewer, selection, session)
-  const [expanded, set] = useState(false)
-  if (!data) return <p>{t('desktop.revoked')}</p>
+  const [opened, set] = useState<DesktopViewer>()
+  const expanded = opened === viewer
+  if (opened && (!data || !expanded)) set(undefined)
+  if (!data) return <p role="status">{t('desktop.revoked')}</p>
   return (
     <>
-      <p>
-        {t(`desktop.${data.way}`)} · {t(`desktop.${data.outcome}`)}
+      <p role="status">
+        {t(`desktop.${data.way}`)} · {t('desktop.outcome')} · {t(`desktop.${data.outcome}`)}
       </p>
-      {data.handoff && <HandoffCard handoff={data.handoff} viewer={viewer} t={t} />}
-      <Button size="small" aria-expanded={expanded} onClick={() => set(!expanded)}>
+      {['sent', 'local_echo', 'unknown'].includes(data.outcome) && <p>{t('desktop.uncertain')}</p>}
+      {data.handoff && <HandoffCard handoff={data.handoff} viewer={viewer} interactive={interactive} t={t} />}
+      <Button size="small" aria-expanded={expanded} onClick={() => set(expanded ? undefined : viewer)}>
         {t('desktop.evidence')}
       </Button>
       {expanded && (
@@ -58,7 +63,15 @@ export function createDesktopActivity(ctx: ClientContext) {
       (context.session && context.session !== ctx.session)
     )
       return null
-    const key = JSON.stringify([binding.owner, sessionId, session.epoch, s.toolUseId, s.ref, s.revision])
+    const key = JSON.stringify([
+      binding.owner,
+      sessionId,
+      session.epoch,
+      binding.activationId,
+      s.toolUseId,
+      s.ref,
+      s.revision,
+    ])
     function open() {
       if (
         !s ||
@@ -76,8 +89,19 @@ export function createDesktopActivity(ctx: ClientContext) {
     }
     return (
       <article key={key}>
-        <strong>{s.title}</strong> · {t(`desktop.${s.status}`)}
-        {desktopViewer && <Review selection={s} viewer={desktopViewer} session={sessionId} t={t} />}
+        <strong>{s.title}</strong> · {t('desktop.toolState')} · {t(`desktop.${s.status}`)}
+        {s.status === 'awaiting_approval' && <p>{t('desktop.reviewStep')}</p>}
+        {s.status === 'failed' && <p>{t('desktop.recovery')}</p>}
+        {!desktopViewer && context.openRecord && <p>{t('desktop.textOnly')}</p>}
+        {desktopViewer && (
+          <Review
+            selection={s}
+            viewer={desktopViewer}
+            session={sessionId}
+            interactive={session.status === 'ready'}
+            t={t}
+          />
+        )}
         {context.openRecord && (
           <Button size="small" appearance="link" onClick={open}>
             {t('desktop.open')}

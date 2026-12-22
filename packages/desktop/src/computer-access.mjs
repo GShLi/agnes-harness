@@ -174,6 +174,7 @@ export function computerAccess(home, storage, settings, ask, visible) {
           {
             session,
             mode,
+            resume: resume === true,
             history: request.history === true,
             choices: choices.map(({ name, bundle, strong, running, index }) => ({
               name,
@@ -492,6 +493,8 @@ export function computerAccess(home, storage, settings, ask, visible) {
       )
         sample.click = { id, expires: performance.now() + 5000 }
     },
+    // Local menu only. End connections without withdrawing retained history.
+    disconnect: stop,
     stop: disable,
     snapshot() {
       const snapshot = { mode: read().mode, grants: read().grants }

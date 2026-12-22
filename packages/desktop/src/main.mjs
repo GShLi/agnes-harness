@@ -288,7 +288,7 @@ function focusWorkbench() {
     })
 }
 
-function installMenu() {
+function installMenu(access) {
   const zh = app.getLocale().startsWith('zh')
   const file = {
     id: 'file',
@@ -339,6 +339,31 @@ function installMenu() {
     ...(macOS ? [{ role: 'appMenu' }] : [file]),
     edit,
     view,
+    ...(access
+      ? [
+          {
+            label: zh ? '电脑控制' : 'Computer Use',
+            submenu: [
+              {
+                label: zh
+                  ? '断开此 Desktop 的全部电脑控制连接'
+                  : 'Disconnect All Control Sessions in This Desktop',
+                click() {
+                  access.disconnect()
+                  void dialog.showMessageBox({
+                    message: zh
+                      ? '已断开此 Desktop 的当前连接'
+                      : 'Disconnected current sessions in this Desktop',
+                    detail: zh
+                      ? '在途操作和按键释放情况尚未确认。请先核对目标应用，勿重复提交。已保存的应用许可和有效图证仍保留。'
+                      : 'Pending actions and key release are unconfirmed. Check the app before doing anything again. Saved grants and valid history remain.',
+                  })
+                },
+              },
+            ],
+          },
+        ]
+      : []),
     ...(macOS ? [{ role: 'windowMenu' }] : []),
     help,
   ]
@@ -440,6 +465,7 @@ async function installComputerAccess(paths, origin, transport) {
       throw Error('Computer Use setup failed')
     }
   })
+  return access
 }
 
 async function launch() {
@@ -458,7 +484,6 @@ async function launch() {
   const { url, cloudFrameOrigin } = await workbench.ready
   if (shuttingDown) return
 
-  installMenu()
   void workbench.ended.then(({ code, signal }) => {
     fail(new Error(`The local Harness runtime stopped (${code ?? signal ?? 'unknown'})`))
   })
@@ -472,11 +497,13 @@ async function launch() {
     port,
   }
   const transport = computerTransport(process.platform) // guards-allow-platform: select a supported native control transport.
+  let access
   if (transport && (paths.macDevelopment || paths.macRelease)) {
     windowConfig.control = true
     windowConfig.sampleReview = paths.macDevelopment === true
-    await installComputerAccess(paths, origin, transport)
+    access = await installComputerAccess(paths, origin, transport)
   }
+  installMenu(access)
   if (!shuttingDown) focusWorkbench()
 }
 

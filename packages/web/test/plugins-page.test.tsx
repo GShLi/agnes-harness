@@ -2909,3 +2909,69 @@ describe('community plugin install and update hints', () => {
     }
   })
 })
+
+it('reports revocation only after a fresh Desktop snapshot drops the grant', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const view = {
+    state: { inventoryAuthoritative: true },
+    can: () => true,
+    canEffect: () => true,
+  } as unknown as PluginView
+  let revoked = false
+  let stale = true
+  const settings = vi.fn(async (action: string, value?: string) => {
+    if (action === 'revoke' && value === 'opaque-ref' && !stale) revoked = true
+    return {
+      enabled: true,
+      requested: true,
+      installed: true,
+      helper: true,
+      ready: true,
+      available: true,
+      mode: 'step',
+      permissions: { accessibility: true, screenRecording: true },
+      history: revoked ? [] : [{ id: 'opaque-ref', until: Date.now() + 3600000 }],
+      grants: [{ id: 'saved-ref', name: 'Editor', bundle: 'org.editor' }],
+    }
+  })
+  Object.defineProperty(window, 'aghComputerUse', { configurable: true, value: { settings } })
+  try {
+    await act(async () =>
+      root.render(
+        createElement(
+          PushStack,
+          { rootTitle: 'Plugins' },
+          createElement(ComputerRow, { view }),
+          createElement(ComputerPage, { view }),
+        ),
+      ),
+    )
+    await act(async () => host.querySelector<HTMLButtonElement>('.plugin-details-button')?.click())
+    const panel = host.querySelector('[data-testid=computer-control-settings]')
+    if (!panel) throw Error('Missing desktop settings')
+    const button = () =>
+      panel.querySelector<HTMLButtonElement>(
+        'button[aria-label^="Revoke history"],button[aria-label^="撤销图证"]',
+      )
+    expect(panel.textContent).not.toContain('opaque-ref')
+    await act(async () => button()?.click())
+    expect(settings).toHaveBeenCalledWith('revoke', 'opaque-ref')
+    expect(panel.textContent).toMatch(/撤销结果未确认|Revocation unconfirmed/)
+    expect(button()?.disabled).toBe(true)
+    stale = false
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'))
+    })
+    await act(async () => button()?.click())
+    expect(button()).toBeNull()
+    expect(panel.textContent).toMatch(/该许可已撤销|Permission revoked/)
+    expect(panel.textContent).toContain('Editor')
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    vi.unstubAllGlobals()
+    Reflect.deleteProperty(window, 'aghComputerUse')
+  }
+})

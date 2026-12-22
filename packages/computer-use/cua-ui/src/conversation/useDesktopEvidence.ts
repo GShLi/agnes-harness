@@ -23,6 +23,7 @@ export interface DesktopViewer {
   subscribe(listener: () => void): () => void
   getSnapshot(): unknown
   Image: ComponentType<{ phase: Phase; variant: 'thumb' | 'detail'; markers: boolean }>
+  supportsMarkers?: boolean
   HandoffControls?: ComponentType<{ revision: number }>
 }
 
@@ -98,6 +99,12 @@ function review(raw: unknown, s: Selection, session: string): Review | undefined
 export function useDesktopEvidence(viewer: DesktopViewer, s: Selection, session: string) {
   const snapshot = useSyncExternalStore(viewer.subscribe, viewer.getSnapshot)
   const data = review(snapshot, s, session)
+  // A late waiting snapshot must not restore controls after a newer pause or cancellation.
+  const [lastHandoff, remember] = useState(0)
+  if (data?.handoff) {
+    if (data.handoff.revision < lastHandoff) delete data.handoff
+    else if (data.handoff.revision > lastHandoff) remember(data.handoff.revision)
+  }
   const [, refresh] = useState(0)
   const now = Date.now()
   let next = Infinity
@@ -108,7 +115,7 @@ export function useDesktopEvidence(viewer: DesktopViewer, s: Selection, session:
     else next = Math.min(next, expiry)
   }
   const handoff = data?.handoff
-  if (handoff?.state === 'waiting_for_user') {
+  if (handoff?.state === 'waiting_for_user' || handoff?.state === 'paused') {
     const expiry = Date.parse(handoff.expiresAt)
     if (expiry <= now) handoff.state = 'expired'
     else next = Math.min(next, expiry)

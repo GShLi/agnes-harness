@@ -244,10 +244,11 @@ it('mounts controlled images on demand and clears them on close, expiry or revis
   }
   const source = store(snapshot)
   const { Image, create, read, revoke } = imageFixture()
-  const viewer: DesktopViewer = { ...source, Image }
+  const viewer: DesktopViewer = { ...source, Image, supportsMarkers: true }
   const context = { t, desktopViewer: viewer }
   act(() => root.render(<Activity card={card} context={context} />))
   expect(read).not.toHaveBeenCalled()
+  expect(host.textContent).toContain('Do not submit again')
   await act(async () => click('Screenshots'))
   const thumb = host.querySelector('img')
   expect(thumb?.src).toBe('blob:test-4-1')
@@ -340,4 +341,92 @@ it('enforces byte expiry and disposes failed images without exposing reader erro
   expect(revoke).toHaveBeenCalledWith('blob:test-4-2')
   act(() => root.render(null))
   expect(revoke).toHaveBeenCalledTimes(2)
+})
+
+it('drops expired and paused handoff actions and never treats an empty history as denial', async () => {
+  vi.useFakeTimers()
+  const { activity, host, root, click, readiness } = fixture()
+  const Activity = activity.component
+  const handoff = {
+    state: 'waiting_for_user',
+    reason: 'login',
+    revision: 3,
+    appName: 'Editor',
+    expiresAt: new Date(Date.now() + 1000).toISOString(),
+  }
+  const snapshot = {
+    session: 'one',
+    toolUseId: 'call',
+    callSeq: 12,
+    ref: 'opaque',
+    revision: 2,
+    way: 'focus',
+    outcome: 'unknown',
+    shots: [],
+    handoff,
+  }
+  const source = store(snapshot)
+  const viewer: DesktopViewer = {
+    ...source,
+    Image: imageFixture().Image,
+    HandoffControls: ({ revision }) => <button type="button">Check {revision}</button>,
+  }
+  const context = { t, desktopViewer: viewer }
+  act(() => root.render(<Activity context={context} card={card} />))
+  expect(host.textContent).toContain('Check 3')
+  click('Screenshots')
+  expect(host.textContent).toContain('No screenshots')
+  expect(host.textContent).not.toContain('not authorized')
+  act(() => source.set({ ...snapshot, handoff: { ...handoff, state: 'paused', revision: 4 } }))
+  expect(host.textContent).toContain('Paused')
+  expect(host.textContent).not.toContain('Check 3')
+  act(() => source.set(snapshot))
+  expect(host.textContent).not.toContain('Check 3')
+  act(() => source.set({ ...snapshot, handoff: { ...handoff, state: 'paused', revision: 4 } }))
+  act(() => vi.advanceTimersByTime(1000))
+  expect(host.textContent).toContain('Expired')
+  act(() => readiness.set({ status: 'history-only', sessionId: 'one', epoch: 2 }))
+  act(() =>
+    source.set({
+      ...snapshot,
+      handoff: { ...handoff, revision: 5, expiresAt: new Date(Date.now() + 1000).toISOString() },
+    }),
+  )
+  expect(host.textContent).not.toContain('Check 5')
+})
+
+it('unmounts private images when switching record viewers or losing the session', async () => {
+  const { activity, host, root, click, readiness } = fixture()
+  const Activity = activity.component
+  const snapshot = {
+    session: 'one',
+    toolUseId: 'call',
+    callSeq: 12,
+    ref: 'opaque',
+    revision: 2,
+    way: 'background',
+    outcome: 'confirmed',
+    shots: ['before', 'after'].map((phase) => ({
+      phase,
+      state: 'available',
+      expiresAt: new Date(Date.now() + 5000).toISOString(),
+    })),
+  }
+  const { Image, read, revoke } = imageFixture()
+  const render = (viewer: DesktopViewer) =>
+    act(async () => root.render(<Activity context={{ t, desktopViewer: viewer }} card={card} />))
+  await render({ ...store(snapshot), Image })
+  await act(async () => click('Screenshots'))
+  await act(async () => click('Compare'))
+  expect(host.querySelectorAll('img')).toHaveLength(4)
+  expect(host.textContent).not.toContain('Show action markers')
+  expect(host.textContent).toContain('Private')
+  await render({ ...store(snapshot), Image })
+  expect(revoke).toHaveBeenCalledTimes(4)
+  expect(read).toHaveBeenCalledTimes(4)
+  expect(host.querySelector('img')).toBeNull()
+  await act(async () => click('Screenshots'))
+  act(() => readiness.set({ status: 'ready', sessionId: 'two', epoch: 2 }))
+  expect(revoke).toHaveBeenCalledTimes(6)
+  expect(host.textContent).toBe('')
 })

@@ -140,8 +140,8 @@ export function computerUseController(paths, dialog, zh, access, execute = promi
         !(await confirm(
           text('停用电脑控制？', 'Disable Computer Use?'),
           text(
-            '将结束当前连接，保留配套应用和 macOS 系统权限。',
-            'End active control. Keep the helper and macOS permissions.',
+            '将断开当前连接并撤销私有图证许可。已分享的附件、已保存的应用许可、配套应用和 macOS 系统权限均会保留。',
+            'Disconnect and revoke private history. Shared attachments, saved app grants, the helper and macOS permissions remain.',
           ),
           text('停用', 'Disable'),
         ))
@@ -162,8 +162,8 @@ export function computerUseController(paths, dialog, zh, access, execute = promi
         await confirm(
           text('更改授权模式？', 'Change authorization mode?'),
           text(
-            '更改后将断开连接并清除已保存的应用权限。按应用授权允许在获准应用中执行所有支持的操作，按步骤授权会在每次外发、删除或覆盖前确认。',
-            'Disconnect and reset saved app permissions. App mode covers all supported operations. Step mode asks before each send, delete or overwrite.',
+            '更改后将断开连接并清除应用许可和私有图证许可。切回原模式也不会恢复。按应用授权允许在获准应用中执行所有支持的操作，按步骤授权会在每次外发、删除或覆盖前确认。',
+            'Disconnect and clear app and private history grants. Switching back will not restore them. App mode covers all supported operations. Step mode asks before each send, delete or overwrite.',
           ),
           text('更改', 'Change'),
         )

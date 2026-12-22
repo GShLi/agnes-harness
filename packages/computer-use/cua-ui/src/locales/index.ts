@@ -53,6 +53,28 @@ const labels: Record<string, [string, string]> = {
   cancelled: ['Cancelled', '已取消'],
   paused: ['Paused', '已暂停'],
   resuming: ['Resuming', '恢复中'],
+  toolState: ['Tool', '工具状态'],
+  outcome: ['Result', '执行结果'],
+  uncertain: [
+    'Do not submit again. Check the original app for confirmation first.',
+    '请先在原应用中核对结果，避免重复提交。',
+  ],
+  reviewStep: [
+    'Use the local approval card. Check the target, full contents and impact. Reject if details are missing.',
+    '请在本机审批卡核对目标、完整内容及影响。信息不全时请拒绝。',
+  ],
+  recovery: [
+    'Check the target for changes and review Computer Use permissions in Plugins before continuing.',
+    '请先核对目标是否已发生变化，再到插件中检查电脑控制权限。',
+  ],
+  private: [
+    'Private history · Sharing with the model as a chat attachment requires separate approval.',
+    '私有图证 · 发送给模型并保存为会话附件需另行授权。',
+  ],
+  empty: ['No screenshots in this record.', '此记录没有图证。'],
+  textOnly: ['Only the text record is available here.', '此处仅可查看文字记录。'],
+  handoffSafety: ['Keep passwords and codes out of chat.', '请勿在会话中输入密码或验证码。'],
+  pausedHint: ['Check the app before returning control.', '请先核对应用现状，再交还控制。'],
   sent: ['Dispatched', '已派发'],
   not_sent: ['Not dispatched', '未派发'],
   local_echo: ['Shown locally', '本机已显示'],
