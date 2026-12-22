@@ -93,9 +93,15 @@ it.each([
   ['step', 'invoke', 'weak'],
   ['step', 'invoke', 'revoked'],
   ['step', 'invoke', 'locked'],
+  ['step', 'invoke', 'lockedDuringRead'],
   ['step', 'invoke', 'takeover'],
   ['step', 'invoke', 'capabilities'],
   ['step', 'invoke', 'wrongNonce'],
+  ['step', 'invoke', 'sequenceGap'],
+  ['step', 'invoke', 'unsupportedRejection'],
+  ['step', 'invoke', 'deviceClaim'],
+  ['step', 'invoke', 'readTimeout'],
+  ['step', 'invoke', 'switchedAccount'],
   ['step', 'invoke', 'missing'],
   ['step', 'invoke', 'mismatch'],
   ['step', 'invoke', 'partial'],
@@ -218,6 +224,9 @@ it.each([
           expect(op.request).toEqual({ action: 'list_actions', ...press })
           expect(op.operationId).toBe(delivered.operationId)
           expect(op.basis).toEqual(delivered.basis)
+          if (scenario === 'deviceClaim') return { data: { actions: [] } }
+          if (scenario === 'lockedDuringRead') device.locked = true
+          if (scenario === 'readTimeout') throw Error('TIMEOUT')
           const { operationId, actionId, effectId } = delivered
           return {
             data: { actions: [] },
@@ -226,9 +235,15 @@ it.each([
               operationId,
               actionId,
               effectId,
-              seq: 1,
+              seq: scenario === 'sequenceGap' ? 2 : 1,
+              account: scenario === 'switchedAccount' ? 'other' : draft.account,
               nonce: scenario === 'wrongNonce' ? 'other' : draft.nonce,
-              proof: scenario === 'local_echo' ? 'local_echo' : 'accepted',
+              proof:
+                scenario === 'unsupportedRejection'
+                  ? 'final_rejection'
+                  : scenario === 'local_echo'
+                    ? 'local_echo'
+                    : 'accepted',
               mayStillSend: scenario === 'pending',
             },
           }
@@ -247,6 +262,7 @@ it.each([
         if (!install.consume(lease, op)) throw Error('invalid permit')
         const receipt = await execute(lease, op, signal)
         delivered = op
+        if (scenario === 'deviceClaim') return { ...receipt, business: 'confirmed' }
         if (scenario === 'locked') device.locked = true
         if (scenario === 'disconnected' || scenario === 'revoked') device.live = false
         if (scenario === 'lost' || scenario === 'disconnected') throw Error('EOF')
@@ -322,6 +338,7 @@ it.each([
               code: 'UNVERIFIED',
             })
           }
+          expect(checks).toBe(0)
           expect(captures).toBe(0)
           expect(state.accepted).toHaveLength(0)
           return
@@ -334,6 +351,7 @@ it.each([
         )
         const result = await review.invocation(token).invoke(next.toolUseId, { request }, signal)
         if (scenario === 'releaseMarker' && request.action === 'capture') {
+          expect(checks).toBe(0)
           expect(captures).toBe(1)
           expect(result).toMatchObject({ ok: false })
           expect(state.accepted).toHaveLength(0)
@@ -386,6 +404,7 @@ it.each([
         if (scenario === 'takeover') busy = true
         else revision++
         await expect(review.recheck(next, ready.reviewId, signal)).rejects.toThrow()
+        expect(checks).toBe(0)
         expect(state.accepted).toHaveLength(0)
         return
       }
@@ -424,7 +443,11 @@ it.each([
         })
       if (scenario === 'lost' || scenario === 'disconnected')
         expect(result).toMatchObject({ ok: false, receipt: { cleanup: 'unknown' } })
-      if (['local_echo', 'pending', 'wrongNonce'].includes(scenario)) {
+      if (
+        ['local_echo', 'pending', 'wrongNonce', 'sequenceGap', 'readTimeout', 'switchedAccount'].includes(
+          scenario,
+        )
+      ) {
         expect(await review.prepare(call(), { request }, signal, source)).toMatchObject({ kind: 'deny' })
         expect(state.accepted).toHaveLength(1)
       }
