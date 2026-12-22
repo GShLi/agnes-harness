@@ -91,6 +91,21 @@ function pointerMatch(c: Capability, r: Request) {
   )
     return true
   if (r.interaction !== 'focus') return c.mechanism !== 'CGEventToPid'
+  if (c.mechanism === 'AXPress') {
+    return (
+      c.way === 'focus' &&
+      r.action === 'click' &&
+      'element' in r &&
+      c.observation === r.observation &&
+      c.elements?.includes(r.element) === true &&
+      c.limits.leftOnly === 1 &&
+      c.limits.count === 1 &&
+      r.button === 'left' &&
+      r.count === 1 &&
+      r.holdMs === undefined &&
+      !r.modifiers?.length
+    )
+  }
   if (c.way !== 'focus' || c.mechanism !== 'CGEventToPid' || !c.observation) return false
   if ('element' in r && !c.elements?.includes(r.element)) return false
   if ('space' in r && r.space && c.limits[r.space] !== 1) return false

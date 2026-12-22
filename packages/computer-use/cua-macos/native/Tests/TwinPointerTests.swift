@@ -1,0 +1,179 @@
+import AppKit
+import XCTest
+
+@testable import DesktopRuntime
+
+private final class Counter: NSObject {
+  var hits = 0
+  @objc func toggle(_ sender: NSButton) { hits += 1 }
+}
+
+private final class TwinWindow: NSWindow {
+  var mouseEvents = 0
+  override func sendEvent(_ event: NSEvent) {
+    if [.leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp,
+        .otherMouseDown, .otherMouseUp].contains(event.type) {
+      mouseEvents += 1
+    }
+    super.sendEvent(event)
+  }
+}
+
+final class TwinPointerTests: XCTestCase {
+  func testBindPeerAndRefuseFocusGeometryAndOcclusionChanges() throws {
+    let rect = CGRect(x: 10, y: 30, width: 200, height: 90)
+    let next = rect.offsetBy(dx: 205, dy: 0)
+    let overlap = next.offsetBy(dx: -30, dy: 0)
+    func layer(_ id: CGWindowID, _ bounds: CGRect, _ pid: pid_t = 42) -> WindowLayer {
+      WindowLayer(id: id, pid: pid, bounds: bounds, layer: 0, alpha: 1)
+    }
+    let a = layer(11, rect), b = layer(12, next)
+    func bind(
+      _ layers: [WindowLayer], peers: [Int] = [1, 2], focus: Int? = 1, peer: CGRect? = nil
+    ) throws -> PointerReceiver<Int> {
+      try .resolve(
+        target: 1, focused: focus, id: 11, pid: 42, bounds: rect, peers: peers, layers: layers
+      ) { $0 == 1 ? rect : peer ?? next }
+    }
+    let bound = try bind([a, b])
+    XCTAssertEqual(bound, .paired(2, 12, next))
+    XCTAssertTrue(bound.usesAX)
+    XCTAssertEqual(try bind([b, a], peers: [2, 1]), bound)
+    XCTAssertEqual(try bind([a], peers: [1]), .single)
+    XCTAssertNotEqual(try bind([a, b], peers: [1, 3]), bound)
+    XCTAssertNotEqual(try bind([a, layer(13, next)]), bound)
+    let moved = next.offsetBy(dx: 1, dy: 0)
+    XCTAssertNotEqual(try bind([a, layer(12, moved)], peer: moved), bound)
+    XCTAssertThrowsError(try bind([a, b], peer: moved))
+    XCTAssertThrowsError(try bind([a, b], focus: 2))
+    XCTAssertThrowsError(try bind([a, b], focus: nil))
+    XCTAssertThrowsError(try bind([a, b], peers: [1]))
+    XCTAssertThrowsError(try bind([a, b], peers: [1, 1]))
+    XCTAssertThrowsError(try bind([a, b], peers: [1, 2, 3]))
+    XCTAssertThrowsError(try bind([a]))
+    XCTAssertThrowsError(try bind([a, b, layer(13, moved)]))
+    XCTAssertThrowsError(try bind([a, layer(11, next)]))
+    XCTAssertThrowsError(try bind([layer(12, rect), layer(11, next)]))
+    XCTAssertThrowsError(try bind([a, layer(12, next, 43)]))
+    XCTAssertThrowsError(try bind([a, layer(12, overlap)], peer: overlap))
+    XCTAssertThrowsError(try bind([layer(12, overlap), a], peer: overlap))
+    XCTAssertThrowsError(try bind([layer(13, overlap, 43), a, b]))
+  }
+
+  func testNoSubstitutionForCoordinatesModifiersOrCrossWindowDrag() throws {
+    func plain(_ fields: Object) throws -> Bool {
+      var request: Object = ["target": "doc", "interaction": "focus", "observation": "current"]
+      request.merge(fields) { _, new in new }
+      return PointerPlan.plainClick(try PointerRequest(request), request: request)
+    }
+    let click: Object = ["action": "click", "button": "left", "count": 1, "element": "check"]
+    XCTAssertTrue(try plain(click))
+    for patch: Object in [
+      ["button": "middle"], ["button": "right"], ["holdMs": 35], ["modifiers": ["shift"]], ["count": 2],
+    ] {
+      XCTAssertFalse(try plain(click.merging(patch) { _, new in new }))
+    }
+    XCTAssertFalse(try plain(["action": "mouse_move", "element": "check"]))
+    XCTAssertFalse(try plain(["action": "scroll", "point": [5, 6], "space": "relative",
+      "deltaLinesX": 0, "deltaLinesY": 1]))
+    XCTAssertFalse(try plain(["action": "click", "button": "left", "count": 1,
+      "point": [5, 6], "space": "relative"]))
+    for from: Any in [["element": "check"], [10, 10]] as [Any] {
+      for to: Any in [["element": "peer"], [20, 20]] as [Any] {
+        var drag: Object = ["action": "drag", "durationMs": 400, "button": "left",
+          "from": from, "to": to]
+        if from is [Int] || to is [Int] { drag["space"] = "relative" }
+        XCTAssertFalse(try plain(drag))
+      }
+    }
+  }
+
+  func testFenceRejectsInterruptionAtFinalPressCheck() throws {
+    for reason in ["cancel", "revoke", "takeover", "disconnect", "activity"] {
+      var activity = 0
+      let fence = SessionFence(activity: { activity })
+      try fence.open("lab", 1)
+      let owner = KeyGuardian.Owner(lease: "lab", action: "press", epoch: 1)
+      var attempts = 0
+      try fence.dispatch("lab", epoch: 1, action: "press", activity: 0) {
+        XCTAssertTrue(fence.holding(owner, activity: 0))
+        switch reason {
+        case "cancel": _ = try fence.stop("lab", epoch: 1)
+        case "revoke": _ = try fence.stop("lab", epoch: 2)
+        case "takeover": fence.takeover()
+        case "disconnect": fence.invalidate()
+        default: activity += 1
+        }
+        XCTAssertThrowsError(try fence.checkDispatch("lab", epoch: 1, action: "press", activity: 0))
+        if fence.holding(owner, activity: 0) { attempts += 1 }
+      }
+      XCTAssertEqual(attempts, 0, reason)
+    }
+  }
+
+  // Actual local windows and AppKit actions. Focus is injected into the resolver
+  // here. Only EditLab exercises the system-wide AX hit and remote dispatch.
+  func testLocalTwinWindows() throws {
+    try XCTSkipUnless(ProcessInfo.processInfo.environment["AGH_CUA_POINTER_LAB"] == "1")
+    try MainActor.assumeIsolated {
+      let app = NSApplication.shared
+      func make(_ x: CGFloat) -> (TwinWindow, NSButton, Counter) {
+        let window = TwinWindow(contentRect: CGRect(x: x, y: 200, width: 220, height: 126),
+          styleMask: [.titled], backing: .buffered, defer: false)
+        window.title = "Document"
+        window.isReleasedWhenClosed = false
+        let counter = Counter()
+        let box = NSButton(checkboxWithTitle: "Option", target: counter, action: #selector(Counter.toggle))
+        box.frame = CGRect(x: 15, y: 20, width: 120, height: 26)
+        window.contentView?.addSubview(box)
+        window.orderBack(nil)
+        return (window, box, counter)
+      }
+      let (a, first, target) = make(45)
+      let (b, second, other) = make(285)
+      defer { a.close(); b.close() }
+      XCTAssertEqual(a.title, b.title)
+      RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.2))
+      let key = app.keyWindow, responder = a.firstResponder
+      func bind() throws -> PointerReceiver<NSWindow> {
+        let layers = try WindowLayer.current().filter { $0.pid == getpid() && $0.alpha > 0 }
+        XCTAssertEqual(layers.count, 2)
+        func bounds(_ window: NSWindow) -> CGRect {
+          var rect = window.frame
+          rect.origin.y = CGDisplayBounds(CGMainDisplayID()).maxY - rect.maxY
+          return rect
+        }
+        return try .resolve(target: a, focused: a, id: CGWindowID(a.windowNumber), pid: getpid(),
+          bounds: bounds(a), peers: [b, a], layers: layers, document: bounds)
+      }
+      let route = try bind()
+      guard case .paired(let peer, let id, _) = route, peer === b, id == CGWindowID(b.windowNumber)
+      else { return XCTFail("Wrong receiver") }
+      let center = CGPoint(x: first.frame.midX, y: first.frame.midY)
+      let screen = a.convertPoint(toScreen: center)
+      func press() throws {
+        guard try bind() == route,
+          let button = a.contentView?.hitTest(a.convertPoint(fromScreen: screen)) as? NSButton,
+          button === first, button.window === a
+        else { throw Refusal.stale }
+        // Count the actual target action and read the value even if AppKit
+        // reports no acknowledgement. Never retry an uncertain press.
+        _ = button.accessibilityPerformPress()
+      }
+      let cursor = try XCTUnwrap(CGEvent(source: nil)?.location)
+      try press()
+      XCTAssertTrue(CGEvent(source: nil)?.location == cursor)
+      b.setFrameOrigin(a.frame.origin)
+      RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.2))
+      XCTAssertThrowsError(try press())
+      XCTAssertEqual(target.hits, 1)
+      XCTAssertEqual(other.hits, 0)
+      XCTAssertEqual(a.mouseEvents, 0)
+      XCTAssertEqual(b.mouseEvents, 0)
+      XCTAssertEqual(first.state, .on)
+      XCTAssertEqual(second.state, .off)
+      XCTAssertTrue(key === app.keyWindow)
+      XCTAssertTrue(responder === a.firstResponder)
+    }
+  }
+}

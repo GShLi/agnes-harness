@@ -1,9 +1,10 @@
 import { ok } from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import type { Action, Request } from '@agnes/cua-contract'
-import { proof } from '@agnes/cua-testkit'
+import { proof, syntheticCall, syntheticDesktop } from '@agnes/cua-testkit'
 import { Check } from '@sinclair/typebox/value'
 import { describe, expect, it } from 'vitest'
+import { createRuntime } from '../src/index.js'
 import { macModelSchema, macToolSchema, parseMacRequest, parseRequest } from '../src/tool/index.js'
 import { scenario, signal, workspace } from './action-fixture.js'
 
@@ -295,6 +296,67 @@ it('separates scalar and draft capabilities and never executes after losing the 
     })
   } finally {
     await second.runtime.close()
+  }
+})
+
+it('only matches an explicit focused AX press for an unmodified single element click', async () => {
+  const { ports, helper, state, clock } = syntheticDesktop()
+  state.facts = { ...state.facts, admitted: ['click'] }
+  state.subject = { ...state.subject, effects: ['click'], risk: 'critical' }
+  const request = {
+    action: 'click',
+    target: 'window',
+    observation: 'obs',
+    element: 'check',
+    interaction: 'focus',
+    button: 'left',
+    count: 1,
+  } as const
+  const cap = {
+    action: 'click',
+    backend: 'macos',
+    way: 'focus',
+    mechanism: 'AXPress',
+    status: 'supported',
+    canExecute: true,
+    canRequest: true,
+    observation: 'obs',
+    elements: ['check'],
+    limits: { leftOnly: 1, count: 1 },
+  } as const
+  helper.probe = async () => [cap]
+  const prepare = helper.prepare
+  helper.prepare = async (...args) => ({ ...(await prepare(...args)), way: 'focus', mechanism: 'AXPress' })
+  const runtime = createRuntime(ports, helper, undefined, clock.now)
+  try {
+    for (const patch of [
+      { count: 2 },
+      { button: 'right' },
+      { button: 'middle' },
+      { holdMs: 35 },
+      { modifiers: ['shift'] },
+      { element: 'other' },
+      { observation: 'old' },
+    ]) {
+      const r = parseMacRequest({ ...request, ...patch })
+      expect(await runtime.prepare(syntheticCall, r, signal)).toMatchObject({ kind: 'deny' })
+    }
+    const { element: _, ...point } = request
+    expect(
+      await runtime.prepare(syntheticCall, { ...point, space: 'relative', point: [42, 55] }, signal),
+    ).toMatchObject({ kind: 'deny' })
+    const ready = await runtime.prepare(syntheticCall, request, signal)
+    expect(ready).toMatchObject({
+      kind: 'write',
+      approval: 'human_once',
+      plan: { way: 'focus', mechanism: 'AXPress' },
+    })
+    if (ready.kind !== 'write') throw Error('expected click plan')
+    helper.probe = async () => [{ ...cap, mechanism: 'CGEventToPid' }]
+    await expect(runtime.recheck(syntheticCall, ready.reviewId, signal)).rejects.toThrow()
+    expect(state.accepted).toEqual([])
+  } finally {
+    await runtime.close()
   }
 })
 
