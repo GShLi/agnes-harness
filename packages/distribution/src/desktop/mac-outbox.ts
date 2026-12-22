@@ -46,7 +46,7 @@ export function macOutbox(
   const gate = createMacSubmission({
     key: randomBytes(32),
     current: (_, app, revision) => revision === 1 && current() && app === identity(),
-    canVerifyUncertain: () => current() && !!lane(),
+    canVerifyUncertain: () => ownedSample && current() && !!lane(),
     local(call, basis, request) {
       const row = find(basis)
       // A submission window cannot classify paste as ordinary editing.
@@ -76,6 +76,7 @@ export function macOutbox(
       const row = find(basis)
       const lease = lane()
       if (
+        !ownedSample ||
         !row ||
         !lease ||
         basis.kind !== 'observation' ||
@@ -108,7 +109,9 @@ export function macOutbox(
       assertReadResult(request, raw)
       if (!raw.privateRecord || find(basis) !== row || !current() || !readable()) return []
       const { actionId, effectId, operationId, seq, proof, mayStillSend, ...draft } = raw.privateRecord
-      if (!equal(draft, row.draft)) return []
+      // The isolated receiver has exactly one delivery. Mirror
+      // ReceiverState.proof(after:) instead of accepting a gap in its sequence.
+      if (!equal(draft, row.draft) || seq !== row.draft.baseline + 1 || proof === 'final_rejection') return []
       return [{ ...sampleDraft(row), actionId, effectId, operationId, seq, proof, mayStillSend }]
     },
   })

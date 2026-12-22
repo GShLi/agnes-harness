@@ -77,6 +77,7 @@ type Pending = {
   >
   commit?: Commit
   envelope: string
+  readUntil?: number
   checked?: true
 }
 
@@ -250,12 +251,20 @@ export function createMacSubmission(options: MacSubmissionOptions) {
     return mac('fields', draft) === evidence.fieldsDigest
   }
 
-  function settle(rows: readonly MacInboxEntry[], commit: Commit, e: SendEvidence): SendFacts {
+  function settle(
+    rows: readonly MacInboxEntry[],
+    commit: Commit,
+    e: SendEvidence,
+    envelope: string,
+  ): SendFacts {
+    // A consumed app/nonce cannot belong to a second action, even if all
+    // three operation identifiers differ. Equal text alone is unrelated.
     const related = rows.filter(
       (r) =>
         r.actionId === commit.actionId ||
         r.operationId === commit.operationId ||
-        r.effectId === commit.effectId,
+        r.effectId === commit.effectId ||
+        mac('envelope', [r.appIdentity, r.nonce]) === envelope,
     )
     const r = related[0]
     if (
@@ -407,15 +416,19 @@ export function createMacSubmission(options: MacSubmissionOptions) {
         // Burn before the first possible dispatch, including lost replies.
         for (const id of ids) used.add(id)
         p.commit = structuredClone(commit)
+        p.readUntil = review.expires
         p.card = undefined
         p.reviews.clear()
       },
       async verifySubmission(call, evidence, receipt, signal) {
-        const p = pending.get(digest(call))
+        const id = digest(call)
+        const p = pending.get(id)
         const c = p?.commit
+        const until = p?.readUntil
         check(
           p &&
             c &&
+            until &&
             !p.checked &&
             equal(p.subject.evidence, evidence) &&
             receipt.actionId === c.actionId &&
@@ -427,10 +440,42 @@ export function createMacSubmission(options: MacSubmissionOptions) {
               options.canVerifyUncertain?.(call) === true),
         )
         p.checked = true
-        await authorized(call, p.subject, signal)
-        const rows = await options.readInbox(call, structuredClone(p.basis), signal, p.subject)
-        await authorized(call, p.subject, signal)
-        return settle(rows, c, evidence)
+        // One lookup inside the original budget. Even an observer ignoring
+        // cancellation cannot keep the call open or settle a later action.
+        const remaining = Math.min(5000, until - Date.now())
+        if (remaining <= 0) return unknown
+        const deadline = performance.now() + remaining
+        const inBudget = () => pending.get(id) === p && Date.now() < until && performance.now() < deadline
+        const timeout = new AbortController()
+        const active = AbortSignal.any([signal, timeout.signal])
+        active.throwIfAborted()
+        const timer = setTimeout(() => timeout.abort(), remaining)
+        let abort: (() => void) | undefined
+        const stopped = new Promise<never>((_, reject) => {
+          abort = () => reject(active.reason)
+          active.addEventListener('abort', abort, { once: true })
+        })
+        try {
+          const lookup = async () => {
+            await authorized(call, p.subject, active)
+            check(inBudget())
+            const { operationId, targetDigest, argumentDigest } = p.subject
+            const rows = await options.readInbox(call, structuredClone(p.basis), active, {
+              operationId,
+              targetDigest,
+              argumentDigest,
+            })
+            active.throwIfAborted()
+            const facts = settle(rows, c, p.subject.evidence, p.envelope)
+            await authorized(call, p.subject, active)
+            check(inBudget())
+            return facts
+          }
+          return await Promise.race([lookup(), stopped])
+        } finally {
+          clearTimeout(timer)
+          if (abort) active.removeEventListener('abort', abort)
+        }
       },
     }
   }
