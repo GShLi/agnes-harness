@@ -22,23 +22,57 @@ struct PointerDisplay: Equatable {
   }
 }
 
-// postToPid targets a process. Narrow it to a single visible, focused
-// receiver and require agreement between WindowServer and the AX hit.
+// A PID tap cannot identify the receiving window. Keep process events
+// exclusive to one window. With two documents bind the peer as well and
+// permit only an independently addressed AX action on the selected node.
+enum PointerReceiver<Node: Equatable>: Equatable {
+  case single
+  case paired(Node, CGWindowID, CGRect)
+
+  var usesAX: Bool { self != .single }
+
+  static func resolve(
+    target: Node, focused: Node?, id: CGWindowID, pid: pid_t, bounds: CGRect,
+    peers: [Node], layers: [WindowLayer], document: (Node) throws -> CGRect
+  ) throws -> Self {
+    let visible = layers.filter { $0.pid == pid && $0.alpha > 0 }
+    guard focused == target, id != kCGNullWindowID,
+      WindowLayer.visibility(layers, pid: pid, bounds: bounds, id: id) == .visible,
+      visible.count == peers.count
+    else { throw Refusal.ambiguous }
+    if peers == [target] { return .single }
+    guard peers.count == 2, peers.contains(target), let other = peers.first(where: { $0 != target }),
+      let sibling = visible.first(where: { $0.id != id }), sibling.id != kCGNullWindowID,
+      sibling.layer == 0, sibling.alpha == 1, sibling.bounds.isFiniteRect, !sibling.bounds.isEmpty,
+      !sibling.bounds.intersects(bounds),
+      try document(target) == bounds, try document(other) == sibling.bounds
+    else { throw Refusal.ambiguous }
+    return .paired(other, sibling.id, sibling.bounds)
+  }
+}
+
 extension WindowIdentity {
-  func pointerWindow() throws {
+  func pointerWindow() throws -> PointerReceiver<AXUIElement> {
     try check()
     let app = try window.owner.validate()
+    let root = AXUIElementCreateApplication(window.owner.pid)
     guard let id = screenID, id != kCGNullWindowID, app.isActive,
       let pointerDisplay, pointerDisplay == PointerDisplay(rect),
       NSWorkspace.shared.frontmostApplication == app,
-      AXUIElementCreateApplication(window.owner.pid).same(kAXFocusedWindowAttribute, window.ax),
-      let peers = try AXUIElementCreateApplication(window.owner.pid).checkedRead(
-        kAXWindowsAttribute) as? [AXUIElement],
-      peers == [window.ax],
-      try WindowLayer.current().filter({ $0.pid == window.owner.pid && $0.alpha > 0 }).map({ $0.id }
-      ) == [id]
+      let peers = try root.checkedRead(kAXWindowsAttribute) as? [AXUIElement]
     else { throw Refusal.ambiguous }
-    try WindowLayer.requireVisible(id: id, pid: window.owner.pid, bounds: rect)
+    return try .resolve(
+      target: window.ax, focused: root.element(kAXFocusedWindowAttribute), id: id,
+      pid: window.owner.pid, bounds: rect, peers: peers, layers: WindowLayer.current()
+    ) { node in
+      guard node.belongs(to: window.owner.pid),
+        node.read(kAXRoleAttribute) as? String == kAXWindowRole,
+        try node.subrole() == kAXStandardWindowSubrole,
+        node.read(kAXModalAttribute) as? Bool == false,
+        node.read(kAXMinimizedAttribute) as? Bool == false, let bounds = node.bounds
+      else { throw Refusal.ambiguous }
+      return bounds
+    }
   }
 
   func hit(_ point: CGPoint) throws -> AXUIElement {
@@ -62,9 +96,13 @@ struct PointerPlan {
     let point: CGPoint
     let element: ElementState
     let path: AXPath
-    func check(_ identity: WindowIdentity, unchanged: Bool) throws {
+    func check(_ observation: Observation, unchanged: Bool) throws {
       let control = element.control
-      guard try identity.hit(point) == control.node, try AXPath(control) == path,
+      if !observation.elements.isEmpty {
+        guard observation.complete else { throw Refusal.stale }
+        try observation.checkTreePath(element)
+      }
+      guard try observation.window.hit(point) == control.node, try AXPath(control) == path,
         control.node.bounds == element.frame,
         control.node.read(kAXRoleAttribute) as? String == control.role
       else { throw Refusal.stale }
@@ -73,11 +111,37 @@ struct PointerPlan {
   }
 
   let input: PointerRequest
+  let receiver: PointerReceiver<AXUIElement>
   let start: Anchor
   let end: Anchor?
   let bars: [(ScrollBar, Int)]
   let scrollArea: ElementState?
   let observation: Observation
+
+  static func plainClick(_ r: PointerRequest, request: Object) -> Bool {
+    r.action == "click" && r.start.isElement && r.button == .left && r.count == 1
+      && request["holdMs"] == nil && r.flags.isEmpty
+  }
+
+  static func pressable(_ el: ElementState) -> Bool {
+    el.control.role == kAXCheckBoxRole && el.catalog.command?.mechanism == kAXPressAction
+      && el.pressed && allowed(el)
+  }
+
+  // Probe and prepare must agree on the hit, including the center of a
+  // numbered region when the element comes from a marked capture.
+  static func elementPoint(_ item: ElementState, in obs: Observation) throws -> CGPoint {
+    guard let frame = item.frame else { throw Refusal.stale }
+    guard let visual = obs.visual else { return CGPoint(x: frame.midX, y: frame.midY) }
+    guard let inspection = visual.inspection,
+      let index = inspection.regions.firstIndex(where: {
+        inspection.controls[$0.index].node == item.control.node
+      }), visual.regions.indices.contains(index)
+    else { throw Refusal.stale }
+    let box = visual.regions[index]
+    return try visual.geometry.pointer(
+      Int(box.midX), Int(box.midY), pixel: true, revealed: visual.regions)
+  }
 
   static func allowed(_ el: ElementState) -> Bool {
     guard el.enabled, let frame = el.frame, frame.isFiniteRect, !frame.isEmpty,
@@ -98,7 +162,10 @@ struct PointerPlan {
     try demand(request["target"] as? String == obs.target && obs.expires > .now)
     if request["observation"] != nil { try demand(request["observation"] as? String == obs.id) }
     let identity = obs.window
-    try identity.pointerWindow()
+    receiver = try identity.pointerWindow()
+    if receiver.usesAX {
+      guard Self.plainClick(r, request: request), obs.focusedDocument else { throw Refusal.forbidden }
+    }
     try obs.context.check(identity.window)
     guard obs.context.window == identity.window.ax, !PixelControl.sensitive(identity.title),
       !obs.restrictedWrite || (r.pixel && obs.elements.isEmpty && obs.visual?.inspection != nil)
@@ -120,22 +187,10 @@ struct PointerPlan {
       let el: ElementState
       switch endpoint {
       case .element(let id):
-        guard let item = obs.elements.first(where: { $0.id == id }), let frame = item.frame
+        guard let item = obs.elements.first(where: { $0.id == id })
         else { throw Refusal.stale }
         el = item
-        if let visual, let inspection = visual.inspection {
-          guard
-            let index = inspection.regions.firstIndex(where: {
-              inspection.controls[$0.index].node == item.control.node
-            }),
-            visual.regions.indices.contains(index)
-          else { throw Refusal.stale }
-          let box = visual.regions[index]
-          point = try geometry.pointer(
-            Int(box.midX), Int(box.midY), pixel: true, revealed: visual.regions)
-        } else {
-          point = CGPoint(x: frame.midX, y: frame.midY)
-        }
+        point = try Self.elementPoint(item, in: obs)
       case .point(let x, let y):
         point = try geometry.pointer(x, y, pixel: r.pixel, revealed: visual?.regions ?? [])
         let hit = try identity.hit(point)
@@ -161,10 +216,11 @@ struct PointerPlan {
       guard Self.allowed(el), el.frame?.contains(point) == true, el.id != obs.submission?.element.id
       else { throw Refusal.forbidden }
       let anchor = Anchor(point: point, element: el, path: try AXPath(el.control))
-      try anchor.check(identity, unchanged: true)
+      try anchor.check(obs, unchanged: true)
       return anchor
     }
     let source = try resolve(r.start)
+    if receiver.usesAX && !Self.pressable(source.element) { throw Refusal.forbidden }
     let destination = try r.end.map(resolve)
     if let destination {
       try demand(
@@ -201,10 +257,11 @@ struct PointerPlan {
 
   func check(unchanged: Bool) throws {
     let identity = observation.window
-    try identity.pointerWindow()
+    guard try identity.pointerWindow() == receiver, !receiver.usesAX || observation.focusedDocument
+    else { throw Refusal.stale }
     try observation.context.check(identity.window)
-    try start.check(identity, unchanged: unchanged)
-    try end?.check(identity, unchanged: unchanged)
+    try start.check(observation, unchanged: unchanged)
+    try end?.check(observation, unchanged: unchanged)
     if unchanged {
       try scrollArea?.validate()
       if let inspection = observation.visual?.inspection {
@@ -251,6 +308,20 @@ struct PointerPlan {
   }
 }
 
+extension Observation {
+  var focusedDocument: Bool {
+    guard complete, !restrictedWrite, let snapshot = windowBaseline,
+      snapshot.id == id, snapshot.expires > .now, let row = snapshot.rows[target],
+      row.focus == .init(active: true, receiver: true), row.state.visibility == "visible",
+      row.identity.screenID == window.screenID, row.identity.window.ax == window.window.ax,
+      context.window == window.window.ax, let focus = context.focus,
+      let field = elements.first(where: { $0.control.node == focus }),
+      (try? checkTreePath(field)) != nil
+    else { return false }
+    return true
+  }
+}
+
 extension Desktop {
   func pointerRows(_ obs: Observation?, reason: String?) -> [Object] {
     let views = obs?.visual?.inspection
@@ -261,15 +332,35 @@ extension Desktop {
         && (views?.regions.contains { views?.controls[$0.index].node == el.control.node } ?? true)
     }
     var refusal = reason
+    var pressRow: Object?
     if refusal == nil {
       if let obs, !ownedSample, authorizedDesktop, !needsCreatedEditor, !access.keys.blocked,
         access.pressMarker != nil, !obs.restrictedWrite || onlyPixels,
         !PixelControl.sensitive(obs.window.title),
-        (try? obs.window.pointerWindow()) != nil, obs.context.window == obs.window.window.ax,
-        (try? obs.context.check(obs.window.window)) != nil,
-        CGPreflightPostEventAccess(), CGPreflightListenEventAccess()
+        let receiver = try? obs.window.pointerWindow(), obs.context.window == obs.window.window.ax,
+        (try? obs.context.check(obs.window.window)) != nil
       {
-        refusal = eligible.isEmpty ? "NO_MATCHING_CONTROL" : nil
+        if !CGPreflightPostEventAccess() || !CGPreflightListenEventAccess() {
+          refusal = "UNAVAILABLE"
+        } else if receiver.usesAX {
+          refusal = "UNAVAILABLE"
+          let ids = obs.focusedDocument ? eligible.compactMap { el -> String? in
+            guard PointerPlan.pressable(el), el.id != obs.submission?.element.id,
+              (try? obs.checkTreePath(el)) != nil,
+              let point = try? PointerPlan.elementPoint(el, in: obs),
+              el.frame?.contains(point) == true,
+              (try? obs.window.hit(point)) == el.control.node
+            else { return nil }
+            return el.id
+          } : []
+          if !ids.isEmpty {
+            var click = MacCapability.row("click", kAXPressAction, elements: ids, observation: obs.id)
+            click["way"] = "focus"
+            pressRow = click
+          }
+        } else {
+          refusal = eligible.isEmpty ? "NO_MATCHING_CONTROL" : nil
+        }
       } else {
         refusal = "UNAVAILABLE"
       }
@@ -300,7 +391,7 @@ extension Desktop {
     var limits = wheel["limits"] as? [String: Int] ?? [:]
     limits["axes"] = elements.map { $0.scrollBars.count }.max() ?? 0
     wheel["limits"] = limits
-    var rows = [row("mouse_move"), row("click", nil, press), wheel]
+    var rows = [row("mouse_move"), pressRow ?? row("click", nil, press), wheel]
     for variant in ["element_element", "element_point", "point_element", "point_point"] {
       let count = variant == "point_point" ? 0 : variant == "element_element" ? 2 : 1
       rows.append(row("drag", variant, ids.count < count ? "NO_MATCHING_CONTROL" : press))
