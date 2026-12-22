@@ -21,6 +21,14 @@ func axValue<T>(_ response: (AXError, T?)) throws -> T? {
   return value
 }
 
+func selectionAttribute(_ role: String) -> String? {
+  switch role {
+  case kAXTableRole, kAXOutlineRole: return kAXSelectedRowsAttribute
+  case kAXListRole: return kAXSelectedChildrenAttribute
+  default: return nil
+  }
+}
+
 struct AXSnapshot<Element> {
   var controls = [Element]()
   var hasUnreadableElements = false
@@ -74,19 +82,37 @@ struct AXTreeReader<Node: Equatable> {
   }
 
   private func children(
-    _ node: Node, room: Int, budget: AXReadBudget, required: Bool = false, preferred: Node? = nil
+    _ node: Node, room: Int, budget: AXReadBudget, required: Bool = false, preferred: Node? = nil,
+    collection: Bool = false
   )
     throws
     -> (nodes: [Node], total: Int)
   {
-    try budget.spend()
-    let raw = attribute(node, kAXChildrenAttribute)
+    // Prefer slices on virtualized collections. Never materialize a whole large
+    // list just to verify the selected child or a depth cutoff.
+    var knownSize: Int?
+    if collection {
+      try budget.spend()
+      let response = count(node)
+      if response.0 != .failure && response.0 != .cannotComplete {
+        knownSize = try value(response)
+        if let knownSize, knownSize < 0 { throw BranchFailure() }
+      }
+    }
+    let raw: (AXError, Any?)
+    if (knownSize ?? 0) > room {
+      raw = (.cannotComplete, nil)
+    } else {
+      try budget.spend()
+      raw = attribute(node, kAXChildrenAttribute)
+    }
     guard raw.0 == .failure || raw.0 == .cannotComplete else {
       guard let list = try value(raw) else {
-        if required { throw BranchFailure() }
+        if required || (knownSize ?? 0) > 0 { throw BranchFailure() }
         return ([], 0)
       }
       guard let nodes = list as? [Node] else { throw BranchFailure() }
+      if let knownSize, knownSize != nodes.count { throw BranchFailure() }
       var chosen = Array(nodes.prefix(room))
       if let preferred, room > 0, !chosen.contains(preferred), nodes.contains(preferred) {
         chosen[room - 1] = preferred
@@ -99,7 +125,8 @@ struct AXTreeReader<Node: Equatable> {
       guard let n = try value(count(node)), n >= 0 else { throw BranchFailure() }
       return n
     }
-    let total = try size()
+    let total = try knownSize ?? size()
+    guard total >= 0 else { throw BranchFailure() }
     var slices = [(Range<Int>, [Node])]()
     var focus: Node?
     // A failed large range may split down to individual children. Bound the
@@ -136,6 +163,23 @@ struct AXTreeReader<Node: Equatable> {
     try collect(0..<next)
     var chosen = slices.flatMap { $0.1 }
     if let preferred, room > 0, !chosen.contains(preferred) {
+      // AXIndex is only a hint. Match the actual child in this window and
+      // replay the range below, even if the provider recycles a row object.
+      if collection && canProbe {
+        try budget.spend(2)
+        let verified = try value((verify(preferred), true))
+        try budget.spend()
+        if verified == true, try value(attribute(preferred, kAXWindowAttribute)) as? Node == root {
+          try budget.spend()
+          let hint = attribute(preferred, kAXIndexAttribute)
+          if hint.0 == .apiDisabled { throw AXPermissionDenied() }
+          if hint.0 == .success, let index = hint.1 as? Int, index >= next && index < total {
+            try collect(index..<(index + 1), searching: true)
+          }
+        } else {
+          probes = 0
+        }
+      }
       while next < total && canProbe {
         let end = next + min(64, total - next)
         try collect(next..<end, searching: true)
@@ -170,22 +214,33 @@ struct AXTreeReader<Node: Equatable> {
     depth: Int, limit: Int, budget: AXReadBudget = AXReadBudget(),
     focusPath: [Node] = [], make: (Node, String, Int) -> Element
   ) throws -> AXSnapshot<Element> {
-    guard (0...12).contains(depth), (1...500).contains(limit) else { throw Refusal.forbidden }
+    try project(depth: depth, limit: limit, budget: budget, focusPath: focusPath) {
+      make($0.node, $0.role, $1)
+    }
+  }
+
+  func project<Element>(
+    depth: Int, limit: Int, budget: AXReadBudget, focusPath: [Node],
+    make: (TreeIdentity<Node>, Int) -> Element
+  ) throws -> AXSnapshot<Element> {
+    guard (0...12).contains(depth), (1...200).contains(limit) else { throw Refusal.forbidden }
     // Reserve slots only for the chain back to this root. Every edge must
     // still occur in the actual children of a fully verified parent.
     let path = Array(focusPath.prefix(min(depth, limit - 1)))
     var reserved = path.count
-    var queue = [(root, 0)]
+    var queue = [(root, [Int](), Node?.none)]
+    var output = [(path: [Int], evidence: TreeIdentity<Node>)]()
     var result = AXSnapshot<Element>()
     var index = 0
     while index < queue.count {
-      let (node, level) = queue[index]
+      let (node, address, parent) = queue[index]
+      let level = address.count
       index += 1
       func read(_ name: String) throws -> Any? {
         try budget.spend()
         return try value(attribute(node, name))
       }
-      var verifiedRole: String?
+      var verified: TreeIdentity<Node>?
       do {
         try budget.spend(2)  // PID and messaging timeout
         guard try value((verify(node), true)) == true,
@@ -198,13 +253,50 @@ struct AXTreeReader<Node: Equatable> {
             throw BranchFailure(.stale)
           }
         }
-        verifiedRole = role
+        if level > 0 {
+          guard try read(kAXParentAttribute) as? Node == parent else { throw BranchFailure(.stale) }
+        }
+        var evidence = TreeIdentity(node: node, role: role, parent: parent)
+        if role == kAXRowRole,
+          let id = try read(kAXIdentifierAttribute) as? String, id.utf8.count <= 512
+        {
+          evidence.rowID = Data(id.utf8)
+        }
         let onPath = level < path.count && (level == 0 || node == path[level - 1])
-        let preferred = onPath ? path[level] : nil
+        var preferred = onPath ? path[level] : nil
         if onPath { reserved = path.count - level - 1 }
         let room = level < depth ? max(0, limit - queue.count - reserved) : 0
-        let list = try children(node, room: room, budget: budget, preferred: preferred)
-        if let preferred, !list.nodes.contains(preferred) {
+        let selection = selectionAttribute(role)
+        if let selection {
+          do {
+            if let raw = try read(selection) {
+              guard let selected = raw as? [Node] else { throw BranchFailure() }
+              evidence.selection = selected
+              if selected.count == 1 && node == focusPath.last && level < depth {
+                preferred = selected.first
+              }
+              if selected.count > 1 { result.hasUnreadableElements = true }
+            }
+          } catch let failure as BranchFailure {
+            if failure.reason == .stale { throw failure }
+            result.hasUnreadableElements = true
+          }
+        }
+        verified = evidence
+        // A focused collection can consume the last slot with a pending
+        // sibling. Replace it only when its unique selection is verified.
+        let borrow = preferred != nil && room == 0 && level < depth && index < queue.count
+        let list = try children(
+          node, room: borrow ? 1 : room, budget: budget, preferred: preferred,
+          collection: selection != nil)
+        if let selection, let selected = evidence.selection, preferred != nil,
+          try read(selection) as? [Node] != selected
+        {
+          throw BranchFailure(.stale)
+        }
+        let found = preferred.map { list.nodes.contains($0) } ?? false
+        if borrow && found { queue.removeLast() }
+        if preferred != nil && !found {
           reserved = 0
           result.hasUnreadableElements = true
         }
@@ -213,11 +305,13 @@ struct AXTreeReader<Node: Equatable> {
           if !result.limits.contains(reason) { result.limits.append(reason) }
         }
         if list.nodes.count < min(room, list.total) { result.hasUnreadableElements = true }
-        for child in list.nodes {
+        for (offset, child) in list.nodes.enumerated() where !borrow || found {
           if queue.contains(where: { $0.0 == child }) {
             result.hasUnreadableElements = true
           } else {
-            queue.append((child, level + 1))
+            // Reserve time as well as node slots for the verified focus chain.
+            let entry = (child, address + [offset], Optional(node))
+            if child == preferred { queue.insert(entry, at: index) } else { queue.append(entry) }
           }
         }
       } catch let failure as BranchFailure {
@@ -226,14 +320,21 @@ struct AXTreeReader<Node: Equatable> {
         // The receiver can become invalid even after its role was verified.
         if failure.reason == .stale { continue }
       } catch is AXReadBudget.Exhausted {
-        guard !result.controls.isEmpty else { throw Refusal.unavailable }
+        guard !output.isEmpty else { throw Refusal.unavailable }
         result.hasUnreadableElements = true
         break
       }
-      if let verifiedRole { result.controls.append(make(node, verifiedRole, level)) }
+      if let verified { output.append((address, verified)) }
     }
     try Task.checkCancellation()
     try budget.check()
+    // Scheduling must not turn a focus change into a sibling reorder.
+    output.sort { a, b in
+      a.path.count == b.path.count
+        ? a.path.lexicographicallyPrecedes(b.path) : a.path.count < b.path.count
+    }
+    result.controls = output.map { make($0.evidence, $0.path.count) }
+    if !TreeIdentity.reliable(output.map(\.evidence)) { result.hasUnreadableElements = true }
     result.limits.sort()
     return result
   }
@@ -251,9 +352,12 @@ extension WindowRef {
         return AXUIElementSetMessagingTimeout(node, 0.25)
       },
       attribute: { node, name in
+        if name == kAXSelectedRowsAttribute || name == kAXSelectedChildrenAttribute {
+          return node.selectionSample(name)
+        }
         var raw: CFTypeRef?
         let status = AXUIElementCopyAttributeValue(node, name as CFString, &raw)
-        if status == .success, name == kAXWindowAttribute, let raw,
+        if status == .success, name == kAXWindowAttribute || name == kAXParentAttribute, let raw,
           CFGetTypeID(raw) != AXUIElementGetTypeID()
         {
           return (.illegalArgument, nil)
@@ -272,5 +376,15 @@ extension WindowRef {
           node, kAXChildrenAttribute as CFString, indices.lowerBound, indices.count, &raw)
         return (status, raw as? [AXUIElement])
       })
+  }
+}
+
+// One item is useful for localization. A second establishes ambiguity without
+// reading an unbounded selection. No selected object is exposed by this query.
+extension AXUIElement {
+  func selectionSample(_ name: String) -> (AXError, [AXUIElement]?) {
+    var values: CFArray?
+    let status = AXUIElementCopyAttributeValues(self, name as CFString, 0, 2, &values)
+    return (status, values as? [AXUIElement])
   }
 }

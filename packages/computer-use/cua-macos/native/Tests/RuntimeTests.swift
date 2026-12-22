@@ -19,6 +19,7 @@ final class RuntimeTests: XCTestCase {
         case kAXRoleAttribute:
           return (.success, roles[node] ?? (node == 0 ? kAXWindowRole : kAXButtonRole))
         case kAXSubroleAttribute: return (.attributeUnsupported, nil)
+        case kAXParentAttribute: return (.success, children.first { $0.value.contains(node) }?.key)
         case kAXChildrenAttribute: return (.success, children[node] ?? [])
         default:
           XCTFail("Unexpected AX attribute")
@@ -344,6 +345,211 @@ extension RuntimeTests {
     let foreign = try reader.snapshot(depth: 2, limit: 3, focusPath: [251]) { n, _, _ in n }
     XCTAssertFalse(foreign.controls.contains(251))
     XCTAssertFalse(foreign.complete)
+  }
+
+  func testBoundedPriorityPreservesNestedEditorBeforeSiblingTimeouts() throws {
+    var children = [0: Array(1...200)]
+    for n in 200...210 { children[n] = [n + 1] }
+    let reader = tree(children: children, roles: [211: kAXTextAreaRole])
+    let path = Array(200...211)
+    let result = try reader.snapshot(
+      depth: 12, limit: 200, budget: AXReadBudget(calls: 120), focusPath: path
+    ) { n, _, _ in n }
+    XCTAssertEqual(result.controls.filter { $0 >= 200 }, path)
+    XCTAssertLessThanOrEqual(result.controls.count, 200)
+    let fullBudget = try reader.snapshot(depth: 12, limit: 200, focusPath: path) { n, _, _ in n }
+    XCTAssertEqual(fullBudget.controls.count, 200)
+    XCTAssertEqual(fullBudget.controls.filter { $0 >= 200 }, path)
+    XCTAssertFalse(fullBudget.complete)
+    XCTAssertFalse(result.complete)
+    let strict = try reader.snapshot(depth: 3, limit: 4, focusPath: path) { n, _, _ in n }
+    XCTAssertEqual(strict.controls, [0, 200, 201, 202])
+    XCTAssertThrowsError(try reader.snapshot(depth: 12, limit: 201) { n, _, _ in n })
+    XCTAssertThrowsError(try reader.snapshot(depth: 13, limit: 200) { n, _, _ in n })
+    let small = tree(children: [0: [1, 2], 1: [3], 2: [4]])
+    let ordered = try small.snapshot(depth: 3, limit: 5, focusPath: [2, 4]) { n, _, _ in n }
+    XCTAssertEqual(ordered.controls, [0, 1, 2, 3, 4])
+    XCTAssertTrue(ordered.complete)
+  }
+
+  func testFocusedTableSelectsVerifiedTailWithinThreeSlots() throws {
+    let children = [0: [1], 1: Array(2...10001)]
+    var selection = [10001]
+    var foreign = false
+    var bulk = false
+    let reader = tree(children: children, roles: [1: kAXTableRole]) { n, name in
+      if n == 1 && name == kAXSelectedRowsAttribute { return (.success, selection) }
+      if n == 1 && name == kAXChildrenAttribute {
+        bulk = true
+        return (.cannotComplete, nil)
+      }
+      if n == 10001 && name == kAXWindowAttribute && foreign { return (.success, 99) }
+      if name == kAXIndexAttribute { return (.success, n - 2) }
+      return nil
+    }
+    func read() throws -> [Int] {
+      let sample = try reader.snapshot(
+        depth: 12, limit: 3, budget: AXReadBudget(calls: 60), focusPath: [1]
+      ) { n, _, _ in n }
+      XCTAssertFalse(sample.complete)
+      XCTAssertEqual(sample.limits, ["elements"])
+      return sample.controls
+    }
+    XCTAssertEqual(try read(), [0, 1, 10001])
+    XCTAssertFalse(bulk)
+    selection = [10000]
+    XCTAssertEqual(try read(), [0, 1, 10000])
+    selection = [10000, 10001]
+    XCTAssertEqual(try read(), [0, 1, 2])
+    selection = [10001]
+    foreign = true
+    XCTAssertFalse(try read().contains(10001))
+  }
+
+  func testFocusedListUsesOnlyVerifiedSelectionAndRetiresChangedEdges() throws {
+    var moved = false
+    var wrongParent = false
+    var reads = 0
+    let reader = tree(children: [0: [1, 2], 2: [3, 4]], roles: [2: kAXListRole]) { node, name in
+      if node == 2 && name == kAXSelectedChildrenAttribute {
+        reads += 1
+        return (.success, moved && reads > 1 ? [3] : [4])
+      }
+      if name == kAXIndexAttribute { return (.success, 0) }  // stale hint
+      if node == 4 && name == kAXParentAttribute && wrongParent { return (.success, 1) }
+      return nil
+    }
+    func capture() throws -> AXSnapshot<Int> {
+      reads = 0
+      return try reader.snapshot(depth: 2, limit: 3, focusPath: [2]) { n, _, _ in n }
+    }
+    let projected = try capture()
+    XCTAssertEqual(projected.controls, [0, 2, 4])
+    XCTAssertEqual(projected.limits, ["elements"])
+    wrongParent = true
+    XCTAssertFalse(try capture().controls.contains(4))
+    wrongParent = false
+    moved = true
+    let changed = try capture()
+    XCTAssertFalse(changed.controls.contains(4))
+    XCTAssertFalse(changed.complete)
+  }
+
+  func testDeltaRejectsAmbiguousMembershipAndDoesNotAliasUpdates() throws {
+    for (a, b) in [([1, 2, 2], [1, 2, 3]), ([1, 2, 3], [1, 2, 2])] {
+      let delta = TreeDelta.compare(a, b, completeBefore: true, completeAfter: true) { i, _ in
+        "old-\(i)"
+      }
+      XCTAssertTrue(delta.partial)
+      XCTAssertEqual(delta.added, 0)
+      XCTAssertEqual(delta.removed, 0)
+      XCTAssertFalse(delta.reordered)
+      XCTAssertEqual(delta.updated, ["old-0"])
+    }
+    let delta = TreeDelta.compare(
+      [1, 2, 3, 4], [4, 5, 2, 1], completeBefore: true, completeAfter: true
+    ) { i, j in
+      i == 3 && j == 0 ? "old-4" : nil
+    }
+    XCTAssertEqual(delta.added, 1)
+    XCTAssertEqual(delta.removed, 1)
+    XCTAssertTrue(delta.reordered)
+    XCTAssertEqual(delta.updated, ["old-4"])
+    XCTAssertFalse(delta.partial)
+    XCTAssertThrowsError(
+      try TreeDelta.compare([1, 2], [2, 1], completeBefore: true, completeAfter: true) { _, _ in
+        throw CancellationError()
+      })
+  }
+
+  func testVirtualRowsSelectionMovementAndWindowIsolation() throws {
+    typealias Entry = TreeIdentity<Int>
+    let original = [
+      Entry(node: 0, role: kAXWindowRole, parent: nil),
+      Entry(node: 1, role: kAXTableRole, parent: 0, selection: [2]),
+      Entry(node: 2, role: kAXRowRole, parent: 1, rowID: Data([1])),
+      Entry(node: 3, role: kAXRowRole, parent: 1, rowID: Data([2])),
+      Entry(node: 4, role: kAXTextFieldRole, parent: 2),
+    ]
+    func compare(_ next: [Entry], complete: Bool = true) -> TreeDelta {
+      Entry.delta(original, next, complete: complete, reference: { "old-\($0)" }) { _, _ in nil }
+    }
+    var sent = [Int]()
+    func attempt(_ current: [Entry]) throws {
+      try Entry.checkPath(4, in: original) { old in
+        guard let match = current.first(where: { $0.node == old.node }) else { throw Refusal.stale }
+        return match
+      }
+      sent.append(4)
+    }
+    try attempt(original)
+    var next = original
+    next[1].selection = [3]
+    XCTAssertEqual(compare(next).updated, ["old-1"])
+    XCTAssertThrowsError(try attempt(next))
+    next = original
+    next[4] = Entry(node: 4, role: kAXTextFieldRole, parent: 3)
+    XCTAssertEqual(compare(next).updated, ["old-4"])
+    XCTAssertFalse(compare(next).partial)
+    XCTAssertFalse(compare(next, complete: false).changed)
+    XCTAssertThrowsError(try attempt(next))
+    for key: Data? in [nil, Data([2]), Data([9])] {
+      next = original
+      next[2].rowID = key
+      next.remove(at: 3)
+      let diff = Entry.delta(original, next, complete: true, reference: { _ in "old" }) { i, _ in
+        i == 4 ? "alias" : nil
+      }
+      XCTAssertTrue(diff.partial)
+      XCTAssertFalse(diff.changed)
+      XCTAssertThrowsError(try attempt(next))
+    }
+    // Same fields and labels in another window must not bind the editor.
+    next = original
+    next[0] = Entry(node: 99, role: kAXWindowRole, parent: nil)
+    next[1] = Entry(node: 1, role: kAXTableRole, parent: 99, selection: [2])
+    XCTAssertTrue(compare(next).partial)
+    XCTAssertThrowsError(try attempt(next))
+    XCTAssertEqual(sent, [4])
+    next = original
+    next[1].selection = [2, 3]
+    XCTAssertFalse(Entry.reliable(next))
+    next = original
+    next[3].rowID = next[2].rowID
+    XCTAssertFalse(Entry.reliable(next))
+  }
+
+  func testTreeWaitRetiresWriteRefsOnChangeTimeoutPartialAndInterruption() throws {
+    for scenario in ["change", "timeout", "partial", "cancel", "revoked"] {
+      var active = ["target": "old", "other": "same-label"]
+      var comparisons = [String: String]()
+      func wait() throws -> TreeDelta {
+        try TreeDelta.consume("target", active: &active, comparisons: &comparisons) { baseline in
+          XCTAssertEqual(baseline, "old")
+          if scenario == "cancel" { throw CancellationError() }
+          if scenario == "revoked" { throw AXPermissionDenied() }
+          return TreeDelta(
+            updated: scenario == "change" ? ["old-ref"] : [], partial: scenario == "partial")
+        }
+      }
+      if ["cancel", "revoked"].contains(scenario) {
+        XCTAssertThrowsError(try wait())
+      } else {
+        _ = try wait()
+      }
+      XCTAssertEqual(active, ["other": "same-label"])
+      if scenario == "timeout" {
+        XCTAssertEqual(comparisons, ["target": "old"])
+      } else {
+        XCTAssertThrowsError(try wait())
+      }
+    }
+    // Two distinct insertions have the same wire summary. It cannot be replayed.
+    let summaries = [[1, 3, 2], [1, 2, 4]].map { nodes in
+      TreeDelta.compare([1, 2], nodes, completeBefore: true, completeAfter: true) { _, _ in nil }
+        .row as NSDictionary
+    }
+    XCTAssertEqual(summaries[0], summaries[1])
   }
 
   func testIncompleteDiffCannotInventDeletionOrReordering() throws {

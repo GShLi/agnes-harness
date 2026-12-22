@@ -243,12 +243,20 @@ extension Observation {
     let app = AXUIElementCreateApplication(window.window.owner.pid)
     let focus = app.element(kAXFocusedUIElementAttribute)
     let currentContext = (try? context.check(window.window)) != nil
+    // Captures are parent-first. Validate each edge once per probe. Dispatch
+    // independently rechecks the full path of the chosen element.
+    var verified = [AXUIElement]()
     for el in elements {
       func allow(_ action: String) { results[action, default: []].append(el.id) }
       let role = el.control.role
       let editing = el.text != nil
       guard (try? el.validate(editing: editing)) != nil else { continue }
       allow("list_actions")
+      guard complete, let identity = el.control.identity,
+        identity.parent.map({ verified.contains($0) }) ?? (identity.node == window.window.ax),
+        (try? TreeIdentity.read(identity.node, role: role, window: window.window)) == identity
+      else { continue }
+      verified.append(identity.node)
       let ordinary = currentContext && !restrictedWrite && !PixelControl.sensitive(window.title)
       if let submission, submission.element.id == el.id {
         if ordinary, (try? submission.check()) != nil {
