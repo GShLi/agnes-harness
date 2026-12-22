@@ -18,6 +18,7 @@ import { computerTransport } from './computer-transport.mjs'
 import { computerUseController } from './computer-use.mjs'
 import { bindHandoffs } from './handoff.mjs'
 import { prepareWorkbench, rememberPort, startWorkbench, workbenchPaths, workbenchPort } from './runtime.mjs'
+import { bindSubmissionReview, reviewArgument } from './submission-preview.mjs'
 
 const APP_NAME = 'Agnes Harness'
 const APP_ID = 'com.agnesai.harness.desktop'
@@ -268,7 +269,7 @@ function focusWorkbench() {
       additionalArguments: [
         `--agh-desktop-origin=${origin}`,
         ...(windowConfig.control ? ['--agh-control'] : []),
-        ...(windowConfig.sampleReview ? ['--agh-sample-review'] : []),
+        ...(windowConfig.review ? [windowConfig.review] : []),
       ],
     },
   })
@@ -454,15 +455,14 @@ async function installComputerAccess(paths, origin, transport) {
   )
   const controller = computerUseController(paths, dialog, app.getLocale().startsWith('zh'), access)
   await controller.defaults().catch(() => console.warn('Could not stage Computer Use. Retry from Plugins.'))
-  if (paths.macDevelopment) {
-    ipcMain.handle('agh:control:preview', (event, ref) => {
-      if (local(event) && !pending && visible(ref?.session)) return access.samplePreview(ref)
-    })
-    ipcMain.on('agh:control:sample-click', (event, ref) => {
-      if (local(event) && mainWindow.isFocused() && !pending) access.sampleClick(ref)
-    })
-  }
-  const close = access.listen(controller.enabled, transport, paths.macDevelopment === true)
+  const close = bindSubmissionReview(paths, ipcMain, access, {
+    enabled: controller.enabled,
+    transport,
+    local,
+    visible,
+    pending: () => !!pending,
+    focused: () => mainWindow.isFocused(),
+  })
   bindHistoryRequests(
     electronSession.defaultSession.webRequest,
     origin,
@@ -542,7 +542,7 @@ async function launch() {
   let access
   if (transport && (paths.macDevelopment || paths.macRelease)) {
     windowConfig.control = true
-    windowConfig.sampleReview = paths.macDevelopment === true
+    windowConfig.review = reviewArgument(paths)
     access = await installComputerAccess(paths, origin, transport)
   }
   installMenu(access)
