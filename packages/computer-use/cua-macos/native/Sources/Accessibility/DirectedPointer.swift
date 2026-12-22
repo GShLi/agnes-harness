@@ -30,7 +30,8 @@ extension PointerPlan {
   )
     -> KeyGuardian.Result
   {
-    guard !Thread.isMainThread, let marker = plan.fence.pressMarker,
+    guard plan.mechanism == (receiver.usesAX ? kAXPressAction : "CGEventToPid"),
+      !Thread.isMainThread, let marker = plan.fence.pressMarker,
       let cursor = CGEvent(source: nil)?.location
     else { return .refused }
     let process = observation.window.window.owner
@@ -58,7 +59,17 @@ extension PointerPlan {
     }
     var sent = false
     do {
-      if input.duration == 0 {
+      if receiver.usesAX {
+        guard Self.pressable(start.element), let command = start.element.catalog.command
+        else { return .refused }
+        let confirmed = try start.element.executeCommand(command) {
+          try beforeSend()
+          try demand(live())
+          sent = true
+        }
+        guard confirmed else { return .interrupted }
+        evidence.delivered = true
+      } else if input.duration == 0 {
         let event = try input.singleEvent(at: start.point)
         let received = try PointerDelivery(event).receive(process.pid) {
           try beforeSend()
@@ -116,7 +127,8 @@ extension PointerPlan {
                   watch.drag(
                     to: point,
                     check: {
-                      (try? self.check(unchanged: false)) != nil && motion.inTime && live()
+                      (try? self.check(unchanged: false)) != nil
+                        && (try? self.observation.window.hit(point)) != nil && motion.inTime && live()
                     })
                 else {
                   plan.fence.keys.cancel(action)
